@@ -1,0 +1,6 @@
+{
+  "name": "webhook-1773",
+  "main": "index.js",
+  "dependencies": { "express": "^4.18.2" },
+  "scripts": { "start": "node index.js" }
+}
