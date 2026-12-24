@@ -111,6 +111,16 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 
+app.get('/encoderWorker.js', async (req, res) => {
+  const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
+  res.type('application/javascript').send(await r.text());
+});
+
+app.get('/OggOpusEncoder.wasm', async (req, res) => {
+  const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm');
+  res.type('application/wasm').send(Buffer.from(await r.arrayBuffer()));
+});
+
 app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -365,9 +375,9 @@ async function alternarGravacao(){
     }else if(window.OpusMediaRecorder){
       gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 }, {
         encoderWorkerFactory: function(){
-          return new Worker('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
+          return new Worker('/encoderWorker.js');
         },
-        OggOpusEncoderWasmPath: 'https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'
+        OggOpusEncoderWasmPath: '/OggOpusEncoder.wasm'
       });
     }else{
       fluxoMic.getTracks().forEach(function(t){ t.stop(); });
