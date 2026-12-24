@@ -1,9 +1,13 @@
 {
-  "name": "webhook-1773",
+  "name": "painel-1773",
+  "version": "1.0.0",
   "main": "painel.js",
+  "scripts": { "start": "node painel.js" },
+  "engines": { "node": ">=18" },
   "dependencies": {
-    "express": "^4.18.2",
-    "axios": "^1.6.0"
-  },
-  "scripts": { "start": "node painel.js" }
+    "axios": "^1.7.0",
+    "express": "^4.19.0",
+    "ffmpeg-static": "^5.2.0",
+    "pg": "^8.12.0"
+  }
 }
