@@ -87,6 +87,21 @@ async function enviarWhats(payload) {
   if (!r.ok) throw new Error(dados.error?.message || 'erro ao enviar');
 }
 
+async function subirMidia(buffer, tipoMime, nomeArquivo) {
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', tipoMime);
+  form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
+  const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
+    body: form
+  });
+  const dados = await up.json();
+  if (!up.ok) throw new Error(dados.error?.message || 'erro ao subir o arquivo');
+  return dados.id;
+}
+
 app.post('/api/enviar', async (req, res) => {
   try {
     await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
@@ -108,22 +123,37 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     const telefone = req.query.telefone;
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
-    const form = new FormData();
-    form.append('messaging_product', 'whatsapp');
-    form.append('type', 'audio/ogg');
-    form.append('file', new Blob([req.body], { type: 'audio/ogg' }), 'audio.ogg');
-    const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
-      body: form
-    });
-    const dadosUp = await up.json();
-    if (!up.ok) throw new Error(dadosUp.error?.message || 'erro ao subir o áudio');
+    const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
     await enviarWhats({
       messaging_product: 'whatsapp', to: telefone, type: 'audio',
-      audio: { id: dadosUp.id, voice: true }
+      audio: { id: midiaId, voice: true }
     });
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId: dadosUp.id, ts: Date.now() });
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now() });
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
+app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
+  try {
+    const telefone = req.query.telefone;
+    const nome = req.query.nome || 'arquivo';
+    const legenda = req.query.legenda || '';
+    const tipoMime = req.headers['content-type'] || 'application/octet-stream';
+    if (!telefone) throw new Error('sem telefone');
+    if (!req.body || !req.body.length) throw new Error('arquivo vazio');
+    const ehFoto = tipoMime === 'image/jpeg' || tipoMime === 'image/png';
+    const ehVideo = tipoMime === 'video/mp4' || tipoMime === 'video/3gpp';
+    const tipo = ehFoto ? 'image' : (ehVideo ? 'video' : 'document');
+    const midiaId = await subirMidia(req.body, tipoMime, nome);
+    const payload = { messaging_product: 'whatsapp', to: telefone, type: tipo };
+    payload[tipo] = { id: midiaId };
+    if (legenda && tipo !== 'document') payload[tipo].caption = legenda;
+    if (tipo === 'document') payload[tipo].filename = nome;
+    await enviarWhats(payload);
+    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada')
+      : tipo === 'video' ? (legenda || '🎥 Vídeo enviado')
+      : '📄 ' + nome;
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
@@ -166,6 +196,7 @@ input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
 #btnGravar{background:#128c7e}
 #btnGravar.gravando{background:#e53935}
+#btnAnexar{background:#546e7a}
 #topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
@@ -209,6 +240,8 @@ button:disabled{opacity:.5;cursor:default}
 <input id="telefone" placeholder="5511999999999" style="width:150px">
 <input id="texto" placeholder="Digite a mensagem">
 <button onclick="enviar()">Enviar</button>
+<button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
+<input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
 <button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
 <input id="modelo" placeholder="nome do modelo" style="width:140px">
 <button onclick="enviarModelo()">Enviar modelo</button>
@@ -380,6 +413,36 @@ async function enviarModelo(){
   const d = await r.json();
   if(d.erro) return alert(d.erro);
   abrir(telefone); carregarLista();
+}
+async function enviarArquivo(input){
+  const arq = input.files[0];
+  input.value = '';
+  if(!arq) return;
+  const telefone = document.getElementById('telefone').value.trim();
+  if(!telefone) return alert('Abre uma conversa ou digita o número primeiro');
+  const legenda = document.getElementById('texto').value.trim();
+  if(!confirm('Enviar "' + arq.name + '" pra ' + telefone + '?' + (legenda ? '\\nLegenda: ' + legenda : ''))) return;
+  const btn = document.getElementById('btnAnexar');
+  btn.disabled = true;
+  btn.textContent = 'Enviando...';
+  try{
+    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) +
+      '&nome=' + encodeURIComponent(arq.name) +
+      '&legenda=' + encodeURIComponent(legenda);
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': arq.type || 'application/octet-stream' },
+      body: arq
+    });
+    const d = await r.json();
+    if(d.erro) alert(d.erro);
+    else {
+      document.getElementById('texto').value = '';
+      abrir(telefone); carregarLista();
+    }
+  }catch(e){ alert(e.message); }
+  btn.disabled = false;
+  btn.textContent = '📎 Anexar';
 }
 let gravador = null;
 let pedacos = [];
