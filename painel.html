@@ -2,263 +2,271 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<title>Corretor Guaraci Mariano</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box;font-family:"Segoe UI",Arial,sans-serif}
-body{height:100vh;display:flex;background:#111b21;color:#111b21}
-.trilho{width:64px;background:#f0f2f5;border-right:1px solid #d9dee2;display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:8px}
-.trilho button{width:42px;height:42px;border:0;border-radius:50%;background:none;font-size:20px;cursor:pointer}
-.trilho button.ativo{background:#d9fdd3}
-.trilho .fim{margin-top:auto}
-.avatar{width:40px;height:40px;border-radius:50%;background:#00a884;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0}
-.esquerda{width:400px;background:#fff;display:flex;flex-direction:column;border-right:1px solid #d9dee2}
-.topo{padding:16px 16px 8px;display:flex;align-items:center}
-.topo h1{font-size:22px;flex:1}
-.topo button{width:40px;height:40px;border:0;border-radius:50%;background:none;font-size:20px;cursor:pointer}
-.topo button:hover{background:#f0f2f5}
-.busca{padding:8px 14px}
-.busca input{width:100%;padding:11px 16px;border:0;border-radius:10px;background:#f0f2f5;font-size:14px;outline:none}
-.filtros{padding:4px 14px 10px;display:flex;gap:8px}
-.filtros button{border:0;background:#f0f2f5;color:#54656f;padding:7px 13px;border-radius:18px;cursor:pointer;font-size:13px}
-.filtros button.ativo{background:#d9fdd3;color:#008069;font-weight:600}
-#contatos{flex:1;overflow-y:auto}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Segoe UI",Helvetica,Arial,sans-serif;background:#d1d7db;height:100vh}
+#faixa{position:fixed;top:0;left:0;right:0;height:127px;background:#00a884;z-index:0}
+#app{position:relative;z-index:1;display:flex;max-width:1600px;height:calc(100vh - 38px);
+  margin:19px auto;background:#fff;box-shadow:0 6px 18px rgba(0,0,0,.15)}
+@media(max-width:1600px){#app{margin:0;height:100vh}}
+
+/* esquerda */
+#lado{width:30%;min-width:300px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
+#meu-topo{background:#f0f2f5;padding:10px 16px;display:flex;align-items:center;gap:12px}
+.avatar{width:40px;height:40px;border-radius:50%;background:#00a884;color:#fff;
+  display:flex;align-items:center;justify-content:center;font-weight:600;font-size:17px;flex-shrink:0}
+#meu-topo .nome{flex:1;font-weight:600;color:#111b21}
+.icone{background:none;border:0;font-size:20px;cursor:pointer;color:#54656f;padding:6px}
+#busca-caixa{padding:8px 12px;background:#fff}
+#busca{width:100%;background:#f0f2f5;border:0;border-radius:8px;padding:9px 14px;
+  font-size:14px;outline:none}
+#lista{flex:1;overflow-y:auto}
 .contato{display:flex;gap:13px;padding:12px 16px;cursor:pointer;align-items:center}
-.contato:hover,.contato.sel{background:#f5f6f6}
-.contato .avatar{width:49px;height:49px;background:#dfe5e7;color:#54656f;font-size:19px}
-.info{flex:1;min-width:0;border-bottom:1px solid #f0f2f5;padding-bottom:12px}
-.linha1{display:flex;justify-content:space-between;align-items:baseline}
-.nome{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hora{font-size:12px;color:#667781}
-.hora.nova{color:#25d366;font-weight:700}
-.linha2{display:flex;justify-content:space-between;align-items:center;margin-top:3px}
-.previa{font-size:13.5px;color:#667781;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bolinha{background:#25d366;color:#fff;border-radius:50%;min-width:20px;height:20px;font-size:12px;display:inline-flex;align-items:center;justify-content:center;font-weight:700}
-.direita{flex:1;display:flex;flex-direction:column;background:#efeae2;min-width:0}
-.vazio{flex:1;background:#f8f9fa;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:30px;border-bottom:6px solid #25d366}
-.vazio .icone{font-size:90px}
-.vazio h2{font-weight:300;font-size:32px;margin:22px 0 12px}
-.vazio p{color:#667781;font-size:14px;line-height:1.6;max-width:480px}
-.chat-topo{height:64px;background:#f0f2f5;display:none;align-items:center;padding:0 16px;gap:13px}
-.chat-topo .nome{font-size:16px}
-.chat-topo .sub{font-size:13px;color:#667781}
-.chat-topo .acoes{margin-left:auto;display:flex;gap:6px;align-items:center}
-.chat-topo button{border:0;background:none;font-size:19px;width:42px;height:42px;border-radius:50%;cursor:pointer}
-.chat-topo button:hover{background:#e2e6e9}
-.btn-modelo{background:#00a884!important;color:#fff;font-size:13px!important;font-weight:700;width:auto!important;border-radius:20px!important;padding:0 16px}
-#mensagens{flex:1;overflow-y:auto;padding:24px 9%;display:none}
-.balao{max-width:65%;padding:7px 9px 5px;border-radius:8px;margin-bottom:5px;font-size:14.5px;line-height:1.4;box-shadow:0 1px 1px rgba(0,0,0,.13);white-space:pre-wrap;word-break:break-word;position:relative}
-.balao.cliente{background:#fff;margin-right:auto;border-top-left-radius:0}
-.balao.eu{background:#d9fdd3;margin-left:auto;border-top-right-radius:0}
-.balao small{float:right;color:#667781;font-size:11px;margin:9px 0 0 12px}
-.data{text-align:center;margin:14px auto;background:#fff;color:#54656f;padding:6px 13px;border-radius:8px;font-size:12.5px;width:fit-content;box-shadow:0 1px 1px rgba(0,0,0,.1)}
-#aviso{margin:0 9% 8px;background:#fdf3c6;color:#54656f;padding:10px 14px;border-radius:8px;font-size:13px;text-align:center;display:none;box-shadow:0 1px 1px rgba(0,0,0,.1)}
-#aviso.expirado{background:#fde8e8;color:#842029}
-.escrever{background:#f0f2f5;padding:9px 14px;display:none;gap:8px;align-items:center}
-.escrever input{flex:1;padding:13px 16px;border:0;border-radius:10px;font-size:15px;outline:none}
-.escrever button{width:44px;height:44px;border:0;border-radius:50%;background:none;font-size:21px;cursor:pointer;flex-shrink:0}
-.escrever button:hover{background:#e2e6e9}
-#mic.gravando{background:#e53935}
-.nada{text-align:center;color:#667781;padding:34px;font-size:14px}
+.contato:hover{background:#f5f6f6}
+.contato.ativo{background:#f0f2f5}
+.contato .avatar{width:49px;height:49px;font-size:20px}
+.contato .meio{flex:1;min-width:0;border-bottom:1px solid #e9edef;padding-bottom:12px}
+.contato .linha1{display:flex;justify-content:space-between}
+.contato .nome{font-size:16px;color:#111b21;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.contato .hora{font-size:12px;color:#667781}
+.contato .ultima{font-size:14px;color:#667781;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.etiq{display:inline-block;background:#d9fdd3;color:#008069;border-radius:10px;
+  padding:0 7px;font-size:11px;margin-left:6px;vertical-align:middle}
+
+/* direita */
+#chat{flex:1;display:flex;flex-direction:column;background:#efeae2}
+#vazio{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  background:#f0f2f5;color:#41525d;text-align:center;padding:30px}
+#vazio h1{font-weight:300;font-size:32px;margin-bottom:14px;color:#41525d}
+#vazio p{font-size:14px;line-height:1.6}
+#chat-topo{background:#f0f2f5;padding:10px 16px;display:none;align-items:center;gap:13px}
+#chat-topo .nome{font-size:16px;color:#111b21}
+#chat-topo .sub{font-size:13px;color:#667781}
+#mensagens{flex:1;overflow-y:auto;padding:20px 7%;display:none;flex-direction:column;gap:3px;
+  background-color:#efeae2;
+  background-image:radial-gradient(rgba(0,0,0,.045) 1px,transparent 1px);
+  background-size:22px 22px}
+.balao{max-width:65%;padding:6px 9px 8px;border-radius:8px;font-size:14.5px;
+  color:#111b21;line-height:1.4;box-shadow:0 1px 1px rgba(0,0,0,.13);position:relative}
+.balao .hora{font-size:11px;color:#667781;float:right;margin:10px 0 0 10px}
+.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}
+.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}
+#rodape{display:none;align-items:center;gap:8px;padding:10px 16px;background:#f0f2f5}
+#texto{flex:1;border:0;border-radius:24px;padding:12px 18px;font-size:15px;outline:none}
+.botao-redondo{width:46px;height:46px;border-radius:50%;border:0;background:#00a884;
+  color:#fff;font-size:20px;cursor:pointer;flex-shrink:0}
+.botao-redondo.gravando{background:#ea0038}
+#modelo{background:#fff;border:1px solid #00a884;color:#008069;border-radius:20px;
+  padding:9px 14px;cursor:pointer;font-size:13px;font-weight:600;flex-shrink:0}
 </style>
 </head>
 <body>
+<div id="faixa"></div>
+<div id="app">
 
-<div class="trilho">
-  <button class="ativo" title="Conversas">💬</button>
-  <button title="Status">⭕</button>
-  <button title="Canais">📢</button>
-  <button title="Comunidades">👥</button>
-  <div class="fim"></div>
-  <button title="Configurações">⚙️</button>
-  <div class="avatar">GM</div>
+  <div id="lado">
+    <div id="meu-topo">
+      <div class="avatar">G</div>
+      <div class="nome">Meu painel</div>
+      <button class="icone" title="CRM" onclick="location.href='/crm'">▦</button>
+      <button class="icone" title="Importar contatos" onclick="location.href='/importar'">⬆</button>
+      <button class="icone" title="Nova conversa" onclick="novaConversa()">✎</button>
+    </div>
+    <div id="busca-caixa">
+      <input id="busca" placeholder="Pesquisar ou começar uma nova conversa" oninput="desenharLista()">
+    </div>
+    <div id="lista"></div>
+  </div>
+
+  <div id="chat">
+    <div id="vazio">
+      <h1>Painel de atendimento</h1>
+      <p>Escolha uma conversa ao lado para começar.<br>
+      Suas conversas e contatos ficam salvos no banco de dados.</p>
+    </div>
+
+    <div id="chat-topo">
+      <div class="avatar" id="chat-avatar">?</div>
+      <div style="flex:1">
+        <div class="nome" id="chat-nome"></div>
+        <div class="sub" id="chat-sub"></div>
+      </div>
+    </div>
+
+    <div id="mensagens"></div>
+
+    <div id="rodape">
+      <button id="modelo" onclick="enviarModelo()" title="Enviar modelo aprovado">Modelo</button>
+      <input id="texto" placeholder="Digite uma mensagem"
+        onkeydown="if(event.key==='Enter')enviar()">
+      <button class="botao-redondo" id="mic" onclick="microfone()" title="Gravar áudio">🎤</button>
+      <button class="botao-redondo" onclick="enviar()" title="Enviar">➤</button>
+    </div>
+  </div>
+
 </div>
 
-<section class="esquerda">
-  <div class="topo">
-    <h1>Conversas</h1>
-    <button onclick="novoContato()" title="Nova conversa">✏️</button>
-    <button title="Menu">⋮</button>
-  </div>
-  <div class="busca"><input id="busca" placeholder="Pesquisar ou começar uma nova conversa" oninput="desenharLista()"></div>
-  <div class="filtros">
-    <button class="ativo" onclick="trocarFiltro('todas',this)">Todas</button>
-    <button onclick="trocarFiltro('naolidas',this)">Não lidas</button>
-    <button onclick="trocarFiltro('favoritos',this)">Favoritos</button>
-    <button onclick="trocarFiltro('grupos',this)">Grupos</button>
-  </div>
-  <div id="contatos"></div>
-</section>
-
-<section class="direita">
-  <div class="vazio" id="vazio">
-    <div class="icone">💬</div>
-    <h2>Corretor Guaraci Mariano</h2>
-    <p>Envie e receba mensagens sem precisar manter o celular conectado.<br>
-    Selecione uma conversa na esquerda para começar.</p>
-  </div>
-
-  <div class="chat-topo" id="chat-topo">
-    <div class="avatar" id="chat-avatar">?</div>
-    <div>
-      <div class="nome" id="chat-nome"></div>
-      <div class="sub" id="chat-numero"></div>
-    </div>
-    <div class="acoes">
-      <button class="btn-modelo" onclick="enviarModelo()">Enviar modelo</button>
-      <button id="fav" onclick="favoritar()" title="Favoritar">☆</button>
-      <button title="Buscar">🔍</button>
-      <button title="Menu">⋮</button>
-    </div>
-  </div>
-
-  <div id="mensagens"></div>
-  <div id="aviso"></div>
-
-  <div class="escrever" id="escrever">
-    <button onclick="emoji()">😊</button>
-    <button onclick="alert('Anexo é o próximo passo, junto com o áudio.')">📎</button>
-    <input id="texto" placeholder="Digite uma mensagem" onkeydown="if(event.key==='Enter')enviar()">
-    <button id="mic" onclick="gravar()">🎤</button>
-    <button onclick="enviar()">➤</button>
-  </div>
-</section>
-
 <script>
-let conversas={}, selecionado=null, filtro='todas';
-let locais=JSON.parse(localStorage.getItem('locais')||'{}');
-let favoritos=JSON.parse(localStorage.getItem('favoritos')||'[]');
+let conversas = {};
+let atual = null;
 
-const hora=t=>new Date(t).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
-const ultima=c=>c.mensagens[c.mensagens.length-1];
-const pendente=c=>ultima(c)&&ultima(c).de==='cliente';
+function iniciais(nome) {
+  const p = String(nome || '?').trim().split(/\s+/);
+  return (p[0][0] + (p[1] ? p[1][0] : '')).toUpperCase();
+}
+function corDoNome(nome) {
+  const cores = ['#00a884','#7f66ff','#ff7a59','#009de2','#e91e63','#f0b429','#25d366','#6a7ba2'];
+  let s = 0;
+  for (const ch of String(nome)) s += ch.charCodeAt(0);
+  return cores[s % cores.length];
+}
+function horaCurta(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), hoje = new Date();
+  if (d.toDateString() === hoje.toDateString())
+    return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
+function escapar(t) {
+  return String(t || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
 
-async function carregar(){
-  try{
-    const r=await fetch('/conversas'); conversas=await r.json();
-    for(const n in locais) if(!conversas[n]) conversas[n]=locais[n];
-    desenharLista(); desenharChat();
-  }catch(e){}
+async function carregar() {
+  try {
+    const r = await fetch('/conversas');
+    conversas = await r.json();
+    desenharLista();
+    if (atual) desenharMensagens();
+  } catch (e) { console.log(e); }
 }
-function trocarFiltro(f,btn){
-  filtro=f;
-  document.querySelectorAll('.filtros button').forEach(b=>b.classList.remove('ativo'));
-  btn.classList.add('ativo'); desenharLista();
-}
-function desenharLista(){
-  const busca=document.getElementById('busca').value.toLowerCase();
-  let nums=Object.keys(conversas).filter(n=>{
-    const c=conversas[n];
-    if(!(c.nome+' '+n).toLowerCase().includes(busca)) return false;
-    if(filtro==='naolidas') return pendente(c);
-    if(filtro==='favoritos') return favoritos.includes(n);
-    if(filtro==='grupos') return false;
-    return true;
+
+function desenharLista() {
+  const busca = document.getElementById('busca').value.toLowerCase();
+  const numeros = Object.keys(conversas).filter(n => {
+    const c = conversas[n];
+    return c.nome.toLowerCase().includes(busca) || n.includes(busca);
+  }).sort((a, b) => {
+    const ma = conversas[a].mensagens, mb = conversas[b].mensagens;
+    const ha = ma.length ? ma[ma.length - 1].hora : 0;
+    const hb = mb.length ? mb[mb.length - 1].hora : 0;
+    return hb - ha;
   });
-  nums.sort((a,b)=>(ultima(conversas[b])?.hora||0)-(ultima(conversas[a])?.hora||0));
 
-  document.getElementById('contatos').innerHTML=nums.map(n=>{
-    const c=conversas[n], u=ultima(c), nova=pendente(c);
-    return `<div class="contato ${n===selecionado?'sel':''}" onclick="selecionar('${n}')">
-      <div class="avatar">${(c.nome||n).slice(0,1).toUpperCase()}</div>
-      <div class="info">
-        <div class="linha1"><span class="nome">${c.nome||n}</span>
-        <span class="hora ${nova?'nova':''}">${u?hora(u.hora):''}</span></div>
-        <div class="linha2"><span class="previa">${u?(u.de==='eu'?'✓✓ ':'')+u.texto:'Sem mensagens'}</span>
-        ${nova?'<span class="bolinha">1</span>':''}</div>
-      </div></div>`;
-  }).join('')||'<div class="nada">Nenhuma conversa aqui</div>';
+  document.getElementById('lista').innerHTML = numeros.map(n => {
+    const c = conversas[n];
+    const ult = c.mensagens[c.mensagens.length - 1];
+    const previa = ult ? (ult.de === 'eu' ? '✓✓ ' : '') + escapar(ult.texto) : 'Sem mensagens';
+    return '<div class="contato' + (n === atual ? ' ativo' : '') +
+      '" onclick="abrir(\'' + n + '\')">' +
+      '<div class="avatar" style="background:' + corDoNome(c.nome) + '">' + iniciais(c.nome) + '</div>' +
+      '<div class="meio"><div class="linha1">' +
+      '<span class="nome">' + escapar(c.nome) +
+      (c.etiqueta ? '<span class="etiq">' + escapar(c.etiqueta) + '</span>' : '') + '</span>' +
+      '<span class="hora">' + (ult ? horaCurta(ult.hora) : '') + '</span></div>' +
+      '<div class="ultima">' + previa + '</div></div></div>';
+  }).join('') || '<p style="padding:24px;color:#667781">Nenhum contato ainda. Importe sua planilha no botão ⬆</p>';
 }
-function selecionar(n){
-  selecionado=n;
-  document.getElementById('vazio').style.display='none';
-  document.getElementById('chat-topo').style.display='flex';
-  document.getElementById('mensagens').style.display='block';
-  document.getElementById('escrever').style.display='flex';
-  desenharLista(); desenharChat();
+
+function abrir(numero) {
+  atual = numero;
+  const c = conversas[numero];
+  document.getElementById('vazio').style.display = 'none';
+  document.getElementById('chat-topo').style.display = 'flex';
+  document.getElementById('mensagens').style.display = 'flex';
+  document.getElementById('rodape').style.display = 'flex';
+  const av = document.getElementById('chat-avatar');
+  av.textContent = iniciais(c.nome);
+  av.style.background = corDoNome(c.nome);
+  document.getElementById('chat-nome').textContent = c.nome;
+  document.getElementById('chat-sub').textContent = '+' + numero;
+  desenharLista();
+  desenharMensagens();
+  document.getElementById('texto').focus();
 }
-function desenharChat(){
-  if(!selecionado||!conversas[selecionado]) return;
-  const c=conversas[selecionado];
-  document.getElementById('chat-nome').textContent=c.nome||selecionado;
-  document.getElementById('chat-numero').textContent='+'+selecionado;
-  document.getElementById('chat-avatar').textContent=(c.nome||selecionado).slice(0,1).toUpperCase();
-  document.getElementById('fav').textContent=favoritos.includes(selecionado)?'★':'☆';
 
-  const caixa=document.getElementById('mensagens');
-  caixa.innerHTML='<div class="data">Hoje</div>'+c.mensagens.map(m=>
-    `<div class="balao ${m.de}">${m.texto}<small>${hora(m.hora)}${m.de==='eu'?' ✓✓':''}</small></div>`).join('');
-  caixa.scrollTop=caixa.scrollHeight;
+function desenharMensagens() {
+  const c = conversas[atual];
+  if (!c) return;
+  const caixa = document.getElementById('mensagens');
+  const noFim = caixa.scrollHeight - caixa.scrollTop - caixa.clientHeight < 120;
+  caixa.innerHTML = c.mensagens.map(m =>
+    '<div class="balao ' + m.de + '">' + escapar(m.texto) +
+    '<span class="hora">' + horaCurta(m.hora) + (m.de === 'eu' ? ' ✓✓' : '') + '</span></div>'
+  ).join('');
+  if (noFim) caixa.scrollTop = caixa.scrollHeight;
+}
 
-  const doCliente=[...c.mensagens].reverse().find(m=>m.de==='cliente');
-  const aviso=document.getElementById('aviso'); aviso.style.display='block';
-  if(!doCliente){
-    aviso.className='expirado';
-    aviso.textContent='Cliente ainda não respondeu. Só dá pra enviar modelo.';
-  }else{
-    const resta=24-(Date.now()-doCliente.hora)/3600000;
-    if(resta>0){
-      aviso.className='';
-      aviso.textContent=Math.floor(resta)+' horas restantes nesta sessão devido a limitações da API do WhatsApp.';
-    }else{
-      aviso.className='expirado';
-      aviso.textContent='Sessão de 24h expirada. Só dá pra enviar modelo.';
-    }
+async function enviar() {
+  const campo = document.getElementById('texto');
+  const texto = campo.value.trim();
+  if (!texto || !atual) return;
+  campo.value = '';
+  conversas[atual].mensagens.push({ de: 'eu', texto: texto, hora: Date.now() });
+  desenharMensagens(); desenharLista();
+  const r = await fetch('/enviar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ para: atual, texto: texto })
+  });
+  if (!r.ok) alert('Não enviou. Se faz mais de 24h que o cliente não responde, use o botão Modelo.');
+  carregar();
+}
+
+async function enviarModelo() {
+  if (!atual) return;
+  if (!confirm('Enviar o modelo aprovado para ' + conversas[atual].nome + '?')) return;
+  const r = await fetch('/enviar-template', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ para: atual })
+  });
+  alert(r.ok ? 'Modelo enviado.' : 'Não enviou. Confira o cartão cadastrado na Meta.');
+  carregar();
+}
+
+function novaConversa() {
+  const nome = prompt('Nome do contato:');
+  if (!nome) return;
+  let tel = prompt('Telefone com DDD, só números. Ex: 11999998888');
+  if (!tel) return;
+  tel = tel.replace(/\D/g, '');
+  if (tel.length === 10 || tel.length === 11) tel = '55' + tel;
+  if (!conversas[tel]) conversas[tel] = { nome: nome, etiqueta: '', mensagens: [] };
+  abrir(tel);
+}
+
+let gravador = null, pedacos = [];
+async function microfone() {
+  const botao = document.getElementById('mic');
+  if (gravador && gravador.state === 'recording') { gravador.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    gravador = new MediaRecorder(stream);
+    pedacos = [];
+    gravador.ondataavailable = e => pedacos.push(e.data);
+    gravador.onstop = async () => {
+      botao.classList.remove('gravando');
+      botao.textContent = '🎤';
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(pedacos, { type: gravador.mimeType });
+      conversas[atual].mensagens.push({ de: 'eu', texto: '[áudio enviado]', hora: Date.now() });
+      desenharMensagens();
+      const r = await fetch('/enviar-audio?para=' + atual, { method: 'POST', body: blob });
+      if (!r.ok) alert('O áudio não foi. Tente de novo.');
+      carregar();
+    };
+    gravador.start();
+    botao.classList.add('gravando');
+    botao.textContent = '⏹';
+  } catch (e) {
+    alert('O navegador não liberou o microfone. Clique no cadeado da barra de endereço e permita.');
   }
 }
-async function enviar(){
-  const campo=document.getElementById('texto'), texto=campo.value.trim();
-  if(!selecionado||!texto) return;
-  campo.value='';
-  const r=await fetch('/enviar',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({para:selecionado,texto})});
-  if(!r.ok) alert('Não enviou. Provavelmente a janela de 24h fechou, use Enviar modelo.');
-  carregar();
-}
-async function enviarModelo(){
-  if(!selecionado) return;
-  const r=await fetch('/enviar-template',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({para:selecionado})});
-  alert(r.ok?'Modelo enviado.':'Erro ao enviar o modelo.');
-  carregar();
-}
-function favoritar(){
-  if(!selecionado) return;
-  favoritos=favoritos.includes(selecionado)
-    ? favoritos.filter(n=>n!==selecionado)
-    : [...favoritos,selecionado];
-  localStorage.setItem('favoritos',JSON.stringify(favoritos));
-  desenharChat();
-}
-function novoContato(){
-  const numero=prompt('Número com DDD, só dígitos. Ex: 5511999998888');
-  if(!numero) return;
-  const nome=prompt('Nome do contato')||numero;
-  locais[numero]={nome,mensagens:[]};
-  localStorage.setItem('locais',JSON.stringify(locais));
-  carregar().then(()=>selecionar(numero));
-}
-function emoji(){ const c=document.getElementById('texto'); c.value+='🙂'; c.focus(); }
 
-let gravador=null, pedacos=[];
-async function gravar(){
-  const btn=document.getElementById('mic');
-  if(gravador&&gravador.state==='recording'){ gravador.stop(); return; }
-  if(!selecionado) return;
-  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  gravador=new MediaRecorder(stream); pedacos=[];
-  gravador.ondataavailable=e=>pedacos.push(e.data);
-  gravador.onstop=async()=>{
-    btn.classList.remove('gravando');
-    stream.getTracks().forEach(t=>t.stop());
-    const audio=new Blob(pedacos,{type:gravador.mimeType});
-    const r=await fetch('/enviar-audio?para='+selecionado,
-      {method:'POST',headers:{'Content-Type':gravador.mimeType},body:audio});
-    alert(r.ok?'Áudio enviado.':'Áudio ainda não funciona: falta atualizar o servidor.');
-    carregar();
-  };
-  gravador.start(); btn.classList.add('gravando');
-}
-carregar(); setInterval(carregar,3000);
+carregar();
+setInterval(carregar, 5000);
 </script>
 </body>
 </html>
