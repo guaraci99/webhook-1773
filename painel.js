@@ -115,7 +115,7 @@ body{font-family:"Segoe UI",Helvetica,Arial,sans-serif;background:linear-gradien
 .vazio{padding:30px;text-align:center;color:#667781;font-size:14px}
 #chat{flex:1;display:flex;flex-direction:column;background:#efeae2;min-width:0}
 #msgs{flex:1;overflow-y:auto;padding:20px 8%;background-image:radial-gradient(rgba(0,0,0,.045) 1px,transparent 1px);background-size:18px 18px}
-.balao{max-width:65%;width:fit-content;padding:6px 8px 5px 9px;border-radius:7.5px;margin:3px 0;box-shadow:0 1px .5px rgba(11,20,26,.13);font-size:14.5px;line-height:19px;position:relative;word-wrap:break-word}
+.balao{max-width:65%;width:fit-content;padding:6px 8px 5px 9px;border-radius:7.5px;margin:3px 0;box-shadow:0 1px .5px rgba(11,20,26,.13);font-size:14.5px;line-height:19px;word-wrap:break-word}
 .cliente{background:#fff;margin-right:auto;border-top-left-radius:0}
 .eu{background:#d9fdd3;margin-left:auto;border-top-right-radius:0}
 .meta{float:right;font-size:11px;color:#667781;margin:8px 0 0 10px}
@@ -189,8 +189,7 @@ async function abrir(tel){
   atual=tel;
   const c=await (await fetch('/api/conversas/'+tel)).json();
   document.getElementById('bemvindo').style.display='none';
-  const conv=document.getElementById('conversa');
-  conv.style.display='flex';
+  document.getElementById('conversa').style.display='flex';
   document.getElementById('chat').classList.add('aberto');
   document.getElementById('chatNome').textContent=c.nome;
   document.getElementById('chatSub').textContent='+' + c.telefone;
