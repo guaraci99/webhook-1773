@@ -86,6 +86,31 @@ app.post('/api/modelo', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 
+app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
+  try {
+    const telefone = req.query.telefone;
+    if (!telefone) throw new Error('sem telefone');
+    if (!req.body || !req.body.length) throw new Error('áudio vazio');
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', 'audio/ogg');
+    form.append('file', new Blob([req.body], { type: 'audio/ogg' }), 'audio.ogg');
+    const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
+      body: form
+    });
+    const dadosUp = await up.json();
+    if (!up.ok) throw new Error(dadosUp.error?.message || 'erro ao subir o áudio');
+    await enviarWhats({
+      messaging_product: 'whatsapp', to: telefone, type: 'audio',
+      audio: { id: dadosUp.id, voice: true }
+    });
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', ts: Date.now() });
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
 app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -106,10 +131,12 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both}
 .cliente{background:#fff;float:left}
 .eu{background:#dcf8c6;float:right}
-#rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #ddd;flex-wrap:wrap}
+#rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #ddd;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
+#btnGravar{background:#128c7e}
+#btnGravar.gravando{background:#e53935}
 #topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
@@ -153,6 +180,7 @@ button:disabled{opacity:.5;cursor:default}
 <input id="telefone" placeholder="5511999999999" style="width:150px">
 <input id="texto" placeholder="Digite a mensagem">
 <button onclick="enviar()">Enviar</button>
+<button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
 <input id="modelo" placeholder="nome do modelo" style="width:140px">
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
@@ -172,11 +200,9 @@ button:disabled{opacity:.5;cursor:default}
 <div class="caixa">
 <h2>📣 Disparo em massa</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
-
 <label>🎯 Disparar para</label>
 <select id="destinoDisparo" onchange="mudouDestino()"></select>
 <p id="avisoDestino" style="margin-top:6px"></p>
-
 <div id="parteManual">
 <label>📋 Minhas listas salvas</label>
 <div class="linhaLista">
@@ -194,10 +220,8 @@ button:disabled{opacity:.5;cursor:default}
 <button onclick="salvarLista()">💾 Salvar lista</button>
 </div>
 </div>
-
 <label>Nome exato do modelo aprovado</label>
 <input id="modeloDisparo" placeholder="ex: promo_julho">
-
 <div id="barraFundo"><div id="barra"></div></div>
 <div id="progresso"></div>
 <div class="botoes">
@@ -206,6 +230,7 @@ button:disabled{opacity:.5;cursor:default}
 </div>
 </div></div>
 
+<script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
 let atual = '';
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
@@ -314,6 +339,77 @@ async function enviarModelo(){
   const d = await r.json();
   if(d.erro) return alert(d.erro);
   abrir(telefone); carregarLista();
+}
+let gravador = null;
+let pedacos = [];
+let fluxoMic = null;
+let inicioGravacao = 0;
+let relogio = null;
+async function alternarGravacao(){
+  const btn = document.getElementById('btnGravar');
+  if(gravador && gravador.state === 'recording'){
+    gravador.stop();
+    return;
+  }
+  const telefone = document.getElementById('telefone').value.trim();
+  if(!telefone) return alert('Abre uma conversa ou digita o número primeiro');
+  try{
+    fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  }catch(e){
+    return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.');
+  }
+  pedacos = [];
+  try{
+    if(window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')){
+      gravador = new MediaRecorder(fluxoMic, { mimeType: 'audio/ogg;codecs=opus', audioBitsPerSecond: 24000 });
+    }else if(window.OpusMediaRecorder){
+      gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 }, {
+        encoderWorkerFactory: function(){
+          return new Worker('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
+        },
+        OggOpusEncoderWasmPath: 'https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'
+      });
+    }else{
+      fluxoMic.getTracks().forEach(function(t){ t.stop(); });
+      return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.');
+    }
+  }catch(e){
+    fluxoMic.getTracks().forEach(function(t){ t.stop(); });
+    return alert('Erro ao começar a gravar: ' + e.message);
+  }
+  gravador.ondataavailable = function(e){ if(e.data && e.data.size) pedacos.push(e.data); };
+  gravador.onstop = async function(){
+    clearInterval(relogio);
+    btn.classList.remove('gravando');
+    btn.textContent = '🎤 Gravar áudio';
+    fluxoMic.getTracks().forEach(function(t){ t.stop(); });
+    const blob = new Blob(pedacos, { type: 'audio/ogg' });
+    if(!blob.size) return alert('Áudio vazio, tenta gravar de novo');
+    if(!confirm('Enviar esse áudio pra ' + telefone + '?')) return;
+    btn.disabled = true;
+    btn.textContent = 'Enviando áudio...';
+    try{
+      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/ogg' },
+        body: blob
+      });
+      const d = await r.json();
+      if(d.erro) alert(d.erro);
+      else { abrir(telefone); carregarLista(); }
+    }catch(e){ alert(e.message); }
+    btn.disabled = false;
+    btn.textContent = '🎤 Gravar áudio';
+  };
+  gravador.start();
+  inicioGravacao = Date.now();
+  btn.classList.add('gravando');
+  btn.textContent = '⏹ Parar (0s)';
+  relogio = setInterval(function(){
+    const seg = Math.floor((Date.now() - inicioGravacao) / 1000);
+    btn.textContent = '⏹ Parar (' + seg + 's)';
+    if(seg >= 120) gravador.stop();
+  }, 500);
 }
 async function montarDestino(){
   const nomes = nomesEtiquetas();
