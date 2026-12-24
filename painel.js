@@ -123,7 +123,7 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
       messaging_product: 'whatsapp', to: telefone, type: 'audio',
       audio: { id: dadosUp.id, voice: true }
     });
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', ts: Date.now() });
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId: dadosUp.id, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
