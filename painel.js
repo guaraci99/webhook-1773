@@ -32,19 +32,36 @@ app.post('/webhook', (req, res) => {
       const contato = (value.contacts || []).find(c => c.wa_id === msg.from);
       const conversa = pegarConversa(msg.from, contato?.profile?.name);
       let texto = '[' + msg.type + ']';
+      let midiaId = null;
       if (msg.type === 'text') texto = msg.text.body;
-      if (msg.type === 'image') texto = '📷 Foto';
-      if (msg.type === 'audio') texto = '🎤 Áudio';
-      if (msg.type === 'video') texto = '🎥 Vídeo';
-      if (msg.type === 'document') texto = '📄 Documento';
-      if (msg.type === 'sticker') texto = 'Figurinha';
+      if (msg.type === 'image') { texto = msg.image.caption || '📷 Foto'; midiaId = msg.image.id; }
+      if (msg.type === 'audio') { texto = '🎤 Áudio'; midiaId = msg.audio.id; }
+      if (msg.type === 'video') { texto = msg.video.caption || '🎥 Vídeo'; midiaId = msg.video.id; }
+      if (msg.type === 'document') { texto = '📄 ' + (msg.document.filename || 'Documento'); midiaId = msg.document.id; }
+      if (msg.type === 'sticker') { texto = 'Figurinha'; midiaId = msg.sticker.id; }
       if (msg.type === 'location') texto = '📍 Localização';
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
-      conversa.mensagens.push({ de: 'cliente', texto, ts: Date.now() });
+      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Date.now() });
       console.log('mensagem de', msg.from, texto);
     }
   } catch (e) { console.log('erro no webhook', e.message); }
+});
+
+app.get('/api/midia/:id', async (req, res) => {
+  try {
+    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
+    const dados = await r.json();
+    if (!r.ok || !dados.url) throw new Error(dados.error?.message || 'mídia não encontrada');
+    const arquivo = await fetch(dados.url, {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
+    if (!arquivo.ok) throw new Error('erro ao baixar a mídia');
+    res.type(dados.mime_type || arquivo.headers.get('content-type') || 'application/octet-stream');
+    res.send(Buffer.from(await arquivo.arrayBuffer()));
+  } catch (e) { res.status(400).send(e.message); }
 });
 
 app.get('/api/conversas', (req, res) => {
@@ -141,6 +158,8 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both}
 .cliente{background:#fff;float:left}
 .eu{background:#dcf8c6;float:right}
+.balao audio{width:240px;max-width:100%}
+.balao img,.balao video{max-width:260px;border-radius:6px;display:block}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #ddd;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
@@ -319,16 +338,28 @@ async function carregarLista(){
       '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
+function conteudoBalao(m){
+  if(m.midiaId && m.tipo === 'audio') return '<audio controls src="/api/midia/' + m.midiaId + '"></audio>';
+  if(m.midiaId && (m.tipo === 'image' || m.tipo === 'sticker')) return '<img src="/api/midia/' + m.midiaId + '">' + esc(m.texto);
+  if(m.midiaId && m.tipo === 'video') return '<video controls src="/api/midia/' + m.midiaId + '"></video>' + esc(m.texto);
+  if(m.midiaId && m.tipo === 'document') return '<a href="/api/midia/' + m.midiaId + '" target="_blank">' + esc(m.texto) + '</a>';
+  return esc(m.texto);
+}
+let assinaturaAtual = '';
 async function abrir(tel){
   atual = tel;
   document.getElementById('telefone').value = tel;
   const c = await (await fetch('/api/conversas/' + tel)).json();
   document.getElementById('titulo').textContent = c.nome + ' (' + c.telefone + ')';
-  document.getElementById('msgs').innerHTML = c.mensagens.map(function(m){
-    return '<div class="balao ' + m.de + '">' + esc(m.texto) + '</div>';
-  }).join('');
-  const box = document.getElementById('msgs');
-  box.scrollTop = box.scrollHeight;
+  const assinatura = tel + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
+  if(assinatura !== assinaturaAtual){
+    assinaturaAtual = assinatura;
+    document.getElementById('msgs').innerHTML = c.mensagens.map(function(m){
+      return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>';
+    }).join('');
+    const box = document.getElementById('msgs');
+    box.scrollTop = box.scrollHeight;
+  }
   montarSelectConversa();
 }
 async function enviar(){
