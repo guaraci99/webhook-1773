@@ -92,42 +92,62 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <title>Painel 1773</title>
 <style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#lista{width:320px;border-right:1px solid #ddd;overflow:auto}
+#coluna{width:320px;border-right:1px solid #ddd;display:flex;flex-direction:column}
+#filtroEtiqueta{padding:10px;border-bottom:1px solid #ddd}
+#filtroEtiqueta select{width:100%}
+#lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
 .item{padding:12px;border-bottom:1px solid #eee;cursor:pointer}
 .item:hover{background:#f5f5f5}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
 #msgs{flex:1;overflow:auto;padding:16px;background:#ece5dd}
 .balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both}
 .cliente{background:#fff;float:left}
 .eu{background:#dcf8c6;float:right}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #ddd;flex-wrap:wrap}
-input,textarea{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
+input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
-#topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px}
+#topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
-#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
-#caixa{background:#fff;border-radius:10px;padding:22px;width:min(520px,92vw);max-height:92vh;overflow:auto}
-#caixa h2{margin:0 0 6px}
-#caixa p{color:#666;font-size:14px;margin:0 0 14px}
-#caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
-#numeros{width:100%;height:150px;box-sizing:border-box}
+#btnEtiquetas{background:#7c4dff}
+.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
+.caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
+.caixa h2{margin:0 0 6px}
+.caixa p{color:#666;font-size:14px;margin:0 0 14px}
+.caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
+#numeros{width:100%;height:140px;box-sizing:border-box}
 #modeloDisparo{width:100%;box-sizing:border-box}
+.linhaLista{display:flex;gap:8px}
+.linhaLista input,.linhaLista select{flex:1;min-width:0}
+.linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}
+.bolinha{width:22px;height:22px;border-radius:50%;flex-shrink:0}
+.linhaEtiqueta input{flex:1}
 #progresso{margin-top:14px;font-size:14px;white-space:pre-wrap}
 #barraFundo{display:none;height:12px;background:#eee;border-radius:6px;margin-top:10px;overflow:hidden}
 #barra{height:100%;width:0;background:#25d366;transition:width .3s}
 .botoes{display:flex;gap:10px;margin-top:18px}
 .botoes button{flex:1}
-#btnFechar{background:#999}
+.btnFechar{background:#999}
+#btnApagarLista{background:#e53935}
 button:disabled{opacity:.5;cursor:default}
-@media(max-width:700px){#lista{width:140px}}
+@media(max-width:700px){#coluna{width:170px}}
 </style></head><body>
+<div id="coluna">
+<div id="filtroEtiqueta">
+<select id="filtro" onchange="carregarLista()"></select>
+</div>
 <div id="lista"></div>
+</div>
 <div id="chat">
 <div id="topo"><span id="titulo">Selecione uma conversa ou digite um número abaixo</span>
-<button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button></div>
+<span>
+<select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
+<button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
+<button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
+</span></div>
 <div id="msgs"></div>
 <div id="rodape">
 <input id="telefone" placeholder="5511999999999" style="width:150px">
@@ -137,34 +157,123 @@ button:disabled{opacity:.5;cursor:default}
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
 
-<div id="modal">
-<div id="caixa">
+<div id="modalEtiquetas" class="modal">
+<div class="caixa">
+<h2>🏷️ Minhas 10 etiquetas</h2>
+<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e escolhe a etiqueta lá no topo.</p>
+<div id="camposEtiquetas"></div>
+<div class="botoes">
+<button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
+<button onclick="salvarEtiquetas()">Salvar nomes</button>
+</div>
+</div></div>
+
+<div id="modal" class="modal">
+<div class="caixa">
 <h2>📣 Disparo em massa</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
+<label>📋 Minhas listas salvas</label>
+<div class="linhaLista">
+<select id="listasSalvas"><option value="">Nenhuma lista salva</option></select>
+<button onclick="carregarListaSalva()">Carregar</button>
+<button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button>
+</div>
 <label>Nome exato do modelo aprovado</label>
 <input id="modeloDisparo" placeholder="ex: promo_julho">
 <label>Números, um por linha (pode colar da planilha)</label>
 <textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
 <label>Ou escolher arquivo CSV da planilha</label>
 <input type="file" id="arquivo" accept=".csv,.txt" onchange="lerArquivo(this)">
+<label>Salvar esses números como lista</label>
+<div class="linhaLista">
+<input id="nomeLista" placeholder="ex: Clientes julho">
+<button onclick="salvarLista()">💾 Salvar lista</button>
+</div>
 <div id="barraFundo"><div id="barra"></div></div>
 <div id="progresso"></div>
 <div class="botoes">
-<button id="btnFechar" onclick="fecharDisparo()">Fechar</button>
+<button class="btnFechar" onclick="fecharDisparo()">Fechar</button>
 <button id="btnDisparar" onclick="disparar()">Disparar</button>
 </div>
 </div></div>
 
 <script>
 let atual = '';
-function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function nomesEtiquetas(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); }
+}
+function etiquetasConversas(){
+  try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
+}
+function montarFiltro(){
+  const nomes = nomesEtiquetas();
+  const sel = document.getElementById('filtro');
+  const valor = sel.value || 'todas';
+  sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' +
+    '<option value="sem">Sem etiqueta</option>' +
+    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  sel.value = valor;
+}
+function montarSelectConversa(){
+  const nomes = nomesEtiquetas();
+  const sel = document.getElementById('etiquetaConversa');
+  sel.innerHTML = '<option value="">Sem etiqueta</option>' +
+    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  const mapa = etiquetasConversas();
+  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
+  sel.style.display = atual ? '' : 'none';
+}
+function trocarEtiquetaConversa(){
+  if(!atual) return;
+  const mapa = etiquetasConversas();
+  const v = document.getElementById('etiquetaConversa').value;
+  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
+  localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
+  carregarLista();
+}
+function abrirEtiquetas(){
+  const nomes = nomesEtiquetas();
+  document.getElementById('camposEtiquetas').innerHTML = nomes.map(function(n, i){
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
+      '<input id="etiquetaNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+  }).join('');
+  document.getElementById('modalEtiquetas').style.display = 'flex';
+}
+function fecharEtiquetas(){ document.getElementById('modalEtiquetas').style.display = 'none'; }
+function salvarEtiquetas(){
+  const nomes = CORES.map(function(_, i){
+    return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1));
+  });
+  localStorage.setItem('nomesEtiquetas', JSON.stringify(nomes));
+  fecharEtiquetas();
+  montarFiltro();
+  montarSelectConversa();
+  carregarLista();
+  alert('Etiquetas salvas!');
+}
 async function carregarLista(){
   const lista = await (await fetch('/api/conversas')).json();
-  document.getElementById('lista').innerHTML = lista.map(function(c){
+  const nomes = nomesEtiquetas();
+  const mapa = etiquetasConversas();
+  const filtro = document.getElementById('filtro').value || 'todas';
+  const filtrada = lista.filter(function(c){
+    if(filtro === 'todas') return true;
+    if(filtro === 'sem') return mapa[c.telefone] === undefined;
+    return mapa[c.telefone] === Number(filtro);
+  });
+  document.getElementById('lista').innerHTML = filtrada.map(function(c){
+    const idx = mapa[c.telefone];
+    const selo = idx !== undefined
+      ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div></div>';
-  }).join('') || '<div class="item">Nenhuma conversa ainda</div>';
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div>';
+  }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
 async function abrir(tel){
   atual = tel;
@@ -176,6 +285,7 @@ async function abrir(tel){
   }).join('');
   const box = document.getElementById('msgs');
   box.scrollTop = box.scrollHeight;
+  montarSelectConversa();
 }
 async function enviar(){
   const telefone = document.getElementById('telefone').value.trim();
@@ -196,7 +306,7 @@ async function enviarModelo(){
   if(d.erro) return alert(d.erro);
   abrir(telefone); carregarLista();
 }
-function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; }
+function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; atualizarSelectListas(); }
 function fecharDisparo(){ document.getElementById('modal').style.display = 'none'; }
 function lerArquivo(input){
   const arq = input.files[0];
@@ -209,6 +319,49 @@ function lerArquivo(input){
   };
   leitor.readAsText(arq);
 }
+function pegarListas(){
+  try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; }
+}
+function gravarListas(l){ localStorage.setItem('listasDisparo', JSON.stringify(l)); }
+function atualizarSelectListas(){
+  const listas = pegarListas();
+  const nomes = Object.keys(listas);
+  document.getElementById('listasSalvas').innerHTML = nomes.length
+    ? nomes.map(function(n){ return '<option value="' + esc(n) + '">' + esc(n) + ' (' + listas[n].numeros.split('\\n').filter(Boolean).length + ' números)</option>'; }).join('')
+    : '<option value="">Nenhuma lista salva</option>';
+}
+function salvarLista(){
+  const nome = document.getElementById('nomeLista').value.trim();
+  const numeros = document.getElementById('numeros').value.trim();
+  if(!nome) return alert('Dá um nome pra lista');
+  if(!numeros) return alert('Cola os números primeiro');
+  const listas = pegarListas();
+  if(listas[nome] && !confirm('Já existe uma lista com esse nome. Substituir?')) return;
+  listas[nome] = { numeros: numeros, modelo: document.getElementById('modeloDisparo').value.trim() };
+  gravarListas(listas);
+  atualizarSelectListas();
+  document.getElementById('listasSalvas').value = nome;
+  document.getElementById('progresso').textContent = '💾 Lista "' + nome + '" salva.';
+}
+function carregarListaSalva(){
+  const nome = document.getElementById('listasSalvas').value;
+  if(!nome) return alert('Escolhe uma lista');
+  const lista = pegarListas()[nome];
+  if(!lista) return;
+  document.getElementById('numeros').value = lista.numeros;
+  if(lista.modelo) document.getElementById('modeloDisparo').value = lista.modelo;
+  document.getElementById('nomeLista').value = nome;
+  document.getElementById('progresso').textContent = '📋 Lista "' + nome + '" carregada.';
+}
+function apagarListaSalva(){
+  const nome = document.getElementById('listasSalvas').value;
+  if(!nome) return alert('Escolhe uma lista');
+  if(!confirm('Apagar a lista "' + nome + '"?')) return;
+  const listas = pegarListas();
+  delete listas[nome];
+  gravarListas(listas);
+  atualizarSelectListas();
+}
 function limparNumero(n){
   let d = n.replace(/\\D/g,'');
   if(d.length === 10 || d.length === 11) d = '55' + d;
@@ -217,8 +370,7 @@ function limparNumero(n){
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 async function disparar(){
   const modelo = document.getElementById('modeloDisparo').value.trim();
-  const linhas = document.getElementById('numeros').value.split('\\n');
-  const numeros = [...new Set(linhas.map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
+  const numeros = [...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
   if(!modelo) return alert('Escreve o nome do modelo');
   if(!numeros.length) return alert('Cola pelo menos um número válido');
   if(!confirm('Disparar o modelo "' + modelo + '" pra ' + numeros.length + ' números?')) return;
@@ -242,6 +394,7 @@ async function disparar(){
   btn.disabled = false;
   carregarLista();
 }
+montarFiltro();
 carregarLista();
 setInterval(function(){ carregarLista(); if(atual) abrir(atual); }, 3000);
 </script></body></html>`));
