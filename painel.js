@@ -119,7 +119,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 .caixa p{color:#666;font-size:14px;margin:0 0 14px}
 .caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
 #numeros{width:100%;height:140px;box-sizing:border-box}
-#modeloDisparo{width:100%;box-sizing:border-box}
+#modeloDisparo,#destinoDisparo{width:100%;box-sizing:border-box}
 .linhaLista{display:flex;gap:8px}
 .linhaLista input,.linhaLista select{flex:1;min-width:0}
 .linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}
@@ -172,14 +172,18 @@ button:disabled{opacity:.5;cursor:default}
 <div class="caixa">
 <h2>📣 Disparo em massa</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
+
+<label>🎯 Disparar para</label>
+<select id="destinoDisparo" onchange="mudouDestino()"></select>
+<p id="avisoDestino" style="margin-top:6px"></p>
+
+<div id="parteManual">
 <label>📋 Minhas listas salvas</label>
 <div class="linhaLista">
 <select id="listasSalvas"><option value="">Nenhuma lista salva</option></select>
 <button onclick="carregarListaSalva()">Carregar</button>
 <button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button>
 </div>
-<label>Nome exato do modelo aprovado</label>
-<input id="modeloDisparo" placeholder="ex: promo_julho">
 <label>Números, um por linha (pode colar da planilha)</label>
 <textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
 <label>Ou escolher arquivo CSV da planilha</label>
@@ -189,6 +193,11 @@ button:disabled{opacity:.5;cursor:default}
 <input id="nomeLista" placeholder="ex: Clientes julho">
 <button onclick="salvarLista()">💾 Salvar lista</button>
 </div>
+</div>
+
+<label>Nome exato do modelo aprovado</label>
+<input id="modeloDisparo" placeholder="ex: promo_julho">
+
 <div id="barraFundo"><div id="barra"></div></div>
 <div id="progresso"></div>
 <div class="botoes">
@@ -306,7 +315,33 @@ async function enviarModelo(){
   if(d.erro) return alert(d.erro);
   abrir(telefone); carregarLista();
 }
-function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; atualizarSelectListas(); }
+async function montarDestino(){
+  const nomes = nomesEtiquetas();
+  const mapa = etiquetasConversas();
+  const lista = await (await fetch('/api/conversas')).json();
+  const sel = document.getElementById('destinoDisparo');
+  const valor = sel.value || 'manual';
+  sel.innerHTML = '<option value="manual">Números colados / lista salva</option>' +
+    nomes.map(function(n, i){
+      const qtd = lista.filter(function(c){ return mapa[c.telefone] === i; }).length;
+      return '<option value="' + i + '">🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
+    }).join('');
+  sel.value = valor;
+  mudouDestino();
+}
+function mudouDestino(){
+  const destino = document.getElementById('destinoDisparo').value;
+  const manual = destino === 'manual';
+  document.getElementById('parteManual').style.display = manual ? '' : 'none';
+  document.getElementById('avisoDestino').textContent = manual
+    ? 'Usa os números colados abaixo ou uma lista salva.'
+    : 'Vai disparar só pra quem tá com a etiqueta "' + nomesEtiquetas()[Number(destino)] + '" na conversa. Os números colados são ignorados.';
+}
+function abrirDisparo(){
+  document.getElementById('modal').style.display = 'flex';
+  atualizarSelectListas();
+  montarDestino();
+}
 function fecharDisparo(){ document.getElementById('modal').style.display = 'none'; }
 function lerArquivo(input){
   const arq = input.files[0];
@@ -370,10 +405,23 @@ function limparNumero(n){
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 async function disparar(){
   const modelo = document.getElementById('modeloDisparo').value.trim();
-  const numeros = [...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
   if(!modelo) return alert('Escreve o nome do modelo');
-  if(!numeros.length) return alert('Cola pelo menos um número válido');
-  if(!confirm('Disparar o modelo "' + modelo + '" pra ' + numeros.length + ' números?')) return;
+  const destino = document.getElementById('destinoDisparo').value;
+  let numeros = [];
+  let paraQuem = '';
+  if(destino === 'manual'){
+    numeros = [...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
+    paraQuem = numeros.length + ' números';
+    if(!numeros.length) return alert('Cola pelo menos um número válido');
+  }else{
+    const idx = Number(destino);
+    const mapa = etiquetasConversas();
+    const lista = await (await fetch('/api/conversas')).json();
+    numeros = lista.filter(function(c){ return mapa[c.telefone] === idx; }).map(function(c){ return c.telefone; });
+    paraQuem = numeros.length + ' conversas da etiqueta "' + nomesEtiquetas()[idx] + '"';
+    if(!numeros.length) return alert('Ninguém tá com essa etiqueta ainda. Abre uma conversa e etiqueta ela primeiro.');
+  }
+  if(!confirm('Disparar o modelo "' + modelo + '" pra ' + paraQuem + '?')) return;
   const btn = document.getElementById('btnDisparar');
   const prog = document.getElementById('progresso');
   btn.disabled = true;
@@ -393,6 +441,7 @@ async function disparar(){
     (falhas.length ? '\\n\\n❌ Falharam ' + falhas.length + ':\\n' + falhas.slice(0,10).join('\\n') : '');
   btn.disabled = false;
   carregarLista();
+  montarDestino();
 }
 montarFiltro();
 carregarLista();
