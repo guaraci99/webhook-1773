@@ -178,6 +178,24 @@ app.post('/api/modelo', async (req, res) => {
     pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now() }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
+app.get('/api/fechadas', async (req, res) => {
+  if (!banco) return res.json({ semBanco: true, mapa: {} });
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    const r = await banco.query("SELECT valor FROM config WHERE chave = 'fechadasConversas'");
+    let mapa = {};
+    try { mapa = r.rows.length ? JSON.parse(r.rows[0].valor) : {}; } catch (e) {}
+    res.json({ mapa });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/fechadas', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('fechadasConversas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(req.body.mapa || {})]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
 app.get('/api/qualidade', async (req, res) => {
   try {
     const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '?fields=quality_rating,display_phone_number,messaging_limit_tier', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
@@ -368,7 +386,7 @@ button:disabled{opacity:.5;cursor:default}
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
-</div><div id="qualidadeNumero" style="padding:12px;border-bottom:1px solid #e9edef;font-weight:bold">🚨 Qualidade do número: carregando...</div><div id="lista"></div></div>
+</div><div id="qualidadeNumero" style="padding:12px;border-bottom:1px solid #e9edef;font-weight:bold">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
@@ -378,6 +396,8 @@ button:disabled{opacity:.5;cursor:default}
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
+<button id="btnFecharConversa" onclick="fecharMenu();abrirFecharConversa()" style="display:none;background:#e53935">🔒 Fechar conversa</button>
+<button id="btnConcluirTarefa" onclick="fecharMenu();concluirTarefa()" style="display:none;background:#fb8c00">✔️ Concluir tarefa</button>
 <button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
@@ -393,6 +413,13 @@ button:disabled{opacity:.5;cursor:default}
 <span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
+<div id="modalFechar" class="modal"><div class="caixa"><h2>🔒 Fechar conversa</h2>
+<p>Quer deixar uma próxima tarefa agendada pra essa conversa? É opcional.</p>
+<label>📌 Próxima tarefa</label><input id="tarefaFechar" style="width:100%;box-sizing:border-box" placeholder="ex: ligar pra falar do apartamento">
+<label>🕐 Data e horário pra executar</label><input type="datetime-local" id="quandoFechar" style="width:100%;box-sizing:border-box">
+<div class="botoes"><button class="btnFechar" onclick="document.getElementById('modalFechar').style.display='none'">Cancelar</button>
+<button style="background:#999" onclick="executarFechar('','')">Fechar sem tarefa</button>
+<button onclick="fecharComTarefa()">Fechar e agendar</button></div></div></div>
 <div id="modalEtiquetas" class="modal"><div class="caixa"><h2>🏷️ Minhas 10 etiquetas</h2>
 <p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e clica no botão de etiquetas no topo, do lado do relógio.</p>
 <div id="camposEtiquetas"></div><label id="tituloSub10">Dentro da etiqueta 10</label>
@@ -423,6 +450,33 @@ function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomes[i]||(
 function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
 function lidasConversas(){return lerLocal('lidasConversas','{}')}
 function arquivadasConversas(){return lerLocal('arquivadasConversas','{}')}
+let verFechadas=false,cacheFechadas=lerLocal('fechadasConversas','{}');
+async function carregarFechadasBanco(){try{const d=await(await fetch('/api/fechadas')).json();if(d.semBanco||d.erro)return;
+if(Object.keys(d.mapa||{}).length){cacheFechadas=d.mapa;localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas))}
+else if(Object.keys(cacheFechadas).length)salvarFechadas();carregarLista()}catch(e){}}
+function salvarFechadas(){localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas));
+fetch('/api/fechadas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheFechadas})}).catch(function(){})}
+function alternarVerFechadas(v){verFechadas=v;carregarLista()}
+function atualizarBotoesFechadas(){const q=listaAtual.filter(function(c){return cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada}).length;
+document.getElementById('btnAbertas').textContent='🟢 Abertas ('+(listaAtual.length-q)+')';
+document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+q+')';
+document.getElementById('btnAbertas').style.background=verFechadas?'#999':'#128c7e';
+document.getElementById('btnFechadas').style.background=verFechadas?'#e53935':'#999'}
+function atualizarBtnFechar(){const f=atual?cacheFechadas[atual]:null,b=document.getElementById('btnFecharConversa');
+b.style.display=atual?'':'none';b.textContent=f&&f.fechada?'🔓 Reabrir conversa':'🔒 Fechar conversa';
+b.style.background=f&&f.fechada?'#128c7e':'#e53935';
+const bt=document.getElementById('btnConcluirTarefa');bt.style.display=f&&f.tarefa?'':'none'}
+function abrirFecharConversa(){if(!atual)return;const f=cacheFechadas[atual];
+if(f&&f.fechada){delete cacheFechadas[atual];salvarFechadas();atualizarBtnFechar();carregarLista();return}
+document.getElementById('tarefaFechar').value='';document.getElementById('quandoFechar').value='';
+document.getElementById('modalFechar').style.display='flex'}
+function fecharComTarefa(){const t=document.getElementById('tarefaFechar').value.trim(),q=document.getElementById('quandoFechar').value;
+if(!t)return alert('Escreve a próxima tarefa, ou clica em Fechar sem tarefa');
+if(!q)return alert('Escolhe a data e o horário da tarefa');
+executarFechar(t,new Date(q).getTime())}
+function executarFechar(tarefa,quando){cacheFechadas[atual]={fechada:true,tarefa:tarefa,quando:quando||null};
+salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();carregarLista()}
+function concluirTarefa(){const f=cacheFechadas[atual];if(!f)return;f.tarefa='';f.quando=null;salvarFechadas();atualizarBtnFechar();carregarLista()}
 function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
 function postEtiquetas(rota,corpo){fetch(rota,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){})}
 document.addEventListener('click',function(e){
@@ -465,7 +519,8 @@ osc.type='sine';g.gain.value=0.25;osc.connect(g);g.connect(audioCtx.destination)
 for(let i=0;i<6;i++)osc.frequency.setValueAtTime(i%2?700:1200,t0+i*0.5);osc.start(t0);osc.stop(t0+3)}
 function testarSirene(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();audioCtx.resume().then(tocarSirene)}
 function verificarSirene(){const arq=arquivadasConversas();
-const atrasada=listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000});
+const tarefaVencida=Object.values(cacheFechadas).some(function(f){return f.fechada&&f.tarefa&&f.quando&&f.quando<=Date.now()});
+const atrasada=tarefaVencida||listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000});
 if(atrasada&&Date.now()-ultimaSirene>30*1000){ultimaSirene=Date.now();tocarSirene()}}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
@@ -478,6 +533,7 @@ function alternarArquivar(){if(!atual)return;const a=arquivadasConversas();if(a[
 function alternarVerArquivadas(){verArquivadas=!verArquivadas;carregarLista()}
 function formatarDuracao(ms){const s=Math.max(0,Math.floor(ms/1000));return String(Math.floor(s/3600)).padStart(2,'0')+':'+String(Math.floor(s%3600/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 function atualizarPrazos(){
+document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
 document.querySelectorAll('.cronometro').forEach(function(el){el.textContent='⏱ Parada há '+formatarDuracao(Date.now()-Number(el.dataset.ts))});
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
@@ -519,11 +575,12 @@ cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub1
 backupEtiquetasLocal();postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub});
 fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('Etiquetas salvas!')}
 async function carregarLista(){montarFiltroSub10();
-const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;
+const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;atualizarBotoesFechadas();
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
 const filtrada=lista.filter(function(c){
 if(!!arq[c.telefone]!==verArquivadas)return false;
+if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)return false;
 if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
@@ -533,6 +590,7 @@ return true});
 const itens=filtrada.map(function(c){const idx=cacheMapa[c.telefone];
 let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[idx]+'">'+esc(nomes[idx])+'</span>':'';
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
 const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.telefone]||0)<c.ultima.ts;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente')relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
@@ -547,7 +605,7 @@ async function abrir(tel){atual=tel;document.getElementById('telefone').value=te
 const c=await(await fetch('/api/conversas/'+tel)).json();
 document.getElementById('titulo').textContent=c.nome+' ('+c.telefone+')';
 const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').trim().charAt(0).toUpperCase();foto.style.display='flex';
-atualizarBtnArquivar();
+atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
@@ -651,7 +709,7 @@ prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.
 btn.disabled=false;carregarLista();montarDestino()}
 function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador'),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent='G'}}
 function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador',tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
-montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();
+montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
 setInterval(carregarQualidade,5*60*1000);
 const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
 function atualizarRelogio(){const a=new Date();
