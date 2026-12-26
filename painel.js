@@ -279,6 +279,19 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 .numero{color:#333;font-size:12px}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
 .vazio{color:#888;font-size:13px;text-align:center;padding:14px 0}
+#modalChat{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:30;align-items:center;justify-content:center}
+#caixaChat{background:#fff;border-radius:12px;width:min(560px,94vw);height:min(640px,92vh);display:flex;flex-direction:column;overflow:hidden}
+#topoChat{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #e9edef;font-weight:bold}
+#btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
+#msgsFunil{flex:1;overflow:auto;padding:16px;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+.balao{max-width:75%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}
+.cliente{background:#fff;float:left}
+.eu{background:#d9fdd3;float:right}
+.balao audio{width:240px;max-width:100%}
+.balao img,.balao video{max-width:260px;border-radius:6px;display:block}
+#rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
+#textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
+#btnEnviarFunil{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer;font-weight:bold}
 </style></head><body>
 <div id="topoFunil">
 <h1>📊 Funil de vendas</h1>
@@ -288,6 +301,16 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 </span>
 </div>
 <div id="quadro"></div>
+<div id="modalChat">
+<div id="caixaChat">
+<div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
+<div id="msgsFunil"></div>
+<div id="rodapeChat">
+<input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()">
+<button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button>
+</div>
+</div>
+</div>
 <script>
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -304,7 +327,10 @@ function arquivadasConversas(){
   try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
 }
 let arrastandoTel = '';
+let chatAtual = '';
+let assinaturaChat = '';
 async function carregarFunil(){
+  if(arrastandoTel) return;
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
@@ -359,11 +385,53 @@ async function carregarFunil(){
     });
   });
 }
+function conteudoBalao(m){
+  if(m.midiaId && m.tipo === 'audio') return '<audio controls src="/api/midia/' + m.midiaId + '"></audio>';
+  if(m.midiaId && (m.tipo === 'image' || m.tipo === 'sticker')) return '<img src="/api/midia/' + m.midiaId + '">' + esc(m.texto);
+  if(m.midiaId && m.tipo === 'video') return '<video controls src="/api/midia/' + m.midiaId + '"></video>' + esc(m.texto);
+  if(m.midiaId && m.tipo === 'document') return '<a href="/api/midia/' + m.midiaId + '" target="_blank">' + esc(m.texto) + '</a>';
+  return esc(m.texto);
+}
+async function carregarChatFunil(){
+  if(!chatAtual) return;
+  const c = await (await fetch('/api/conversas/' + chatAtual)).json();
+  document.getElementById('tituloChat').textContent = c.nome + ' (' + c.telefone + ')';
+  const assinatura = chatAtual + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
+  if(assinatura !== assinaturaChat){
+    assinaturaChat = assinatura;
+    document.getElementById('msgsFunil').innerHTML = c.mensagens.map(function(m){
+      return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>';
+    }).join('');
+    const box = document.getElementById('msgsFunil');
+    box.scrollTop = box.scrollHeight;
+  }
+}
 function abrirCliente(tel){
-  window.location.href = '/?tel=' + tel;
+  chatAtual = tel;
+  assinaturaChat = '';
+  document.getElementById('modalChat').style.display = 'flex';
+  carregarChatFunil();
+  document.getElementById('textoFunil').focus();
+}
+function fecharChatFunil(){
+  chatAtual = '';
+  document.getElementById('modalChat').style.display = 'none';
+  carregarFunil();
+}
+document.getElementById('modalChat').addEventListener('click', function(e){
+  if(e.target === this) fecharChatFunil();
+});
+async function enviarFunil(){
+  const texto = document.getElementById('textoFunil').value.trim();
+  if(!chatAtual || !texto) return;
+  const r = await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})});
+  const d = await r.json();
+  if(d.erro) return alert(d.erro);
+  document.getElementById('textoFunil').value = '';
+  carregarChatFunil();
 }
 carregarFunil();
-setInterval(carregarFunil, 10000);
+setInterval(function(){ carregarFunil(); carregarChatFunil(); }, 5000);
 </script></body></html>`));
 
 app.get('/', (req, res) => res.send(`<!DOCTYPE html>
