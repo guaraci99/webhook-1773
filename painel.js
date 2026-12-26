@@ -401,6 +401,23 @@ let atual = '';
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
+function estiloOpcao(i){
+  return ' style="background:' + CORES[i] + ';color:' + (i === 2 ? '#333' : '#fff') + ';font-weight:bold"';
+}
+function pintarSelect(id){
+  const sel = document.getElementById(id);
+  if(!sel) return;
+  if(sel.value !== '' && !isNaN(Number(sel.value))){
+    const i = Number(sel.value);
+    sel.style.background = CORES[i];
+    sel.style.color = i === 2 ? '#333' : '#fff';
+    sel.style.fontWeight = 'bold';
+  }else{
+    sel.style.background = '';
+    sel.style.color = '';
+    sel.style.fontWeight = '';
+  }
+}
 function nomesEtiquetas(){
   try{
     const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
@@ -451,8 +468,9 @@ function montarFiltro(){
   const valor = sel.value || 'todas';
   sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' +
     '<option value="sem">Sem etiqueta</option>' +
-    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+    nomes.map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
+  pintarSelect('filtro');
   montarFiltroSub10();
 }
 function montarFiltroSub10(){
@@ -460,28 +478,31 @@ function montarFiltroSub10(){
   const valor = sel.value || 'todas';
   sel.innerHTML = '<option value="todas">↳ Todas de dentro da 10</option>' +
     '<option value="sem">Sem marcação dentro da 10</option>' +
-    nomesSub10().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+    nomesSub10().map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
   sel.style.display = document.getElementById('filtro').value === '9' ? '' : 'none';
+  pintarSelect('filtroSub10');
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('etiquetaConversa');
   sel.innerHTML = '<option value="">Sem etiqueta</option>' +
-    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+    nomes.map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
   const mapa = etiquetasConversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   sel.style.display = atual ? '' : 'none';
+  pintarSelect('etiquetaConversa');
   montarSelectSub10();
 }
 function montarSelectSub10(){
   const sel = document.getElementById('sub10Conversa');
   sel.innerHTML = '<option value="">Sem marcação</option>' +
-    nomesSub10().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+    nomesSub10().map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
   const mapa = sub10Conversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   const eh10 = atual && etiquetasConversas()[atual] === 9;
   sel.style.display = eh10 ? '' : 'none';
+  pintarSelect('sub10Conversa');
 }
 function trocarEtiquetaConversa(){
   if(!atual) return;
@@ -489,6 +510,7 @@ function trocarEtiquetaConversa(){
   const v = document.getElementById('etiquetaConversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
+  pintarSelect('etiquetaConversa');
   montarSelectSub10();
   carregarLista();
 }
@@ -498,6 +520,7 @@ function trocarSub10(){
   const v = document.getElementById('sub10Conversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('sub10Conversas', JSON.stringify(mapa));
+  pintarSelect('sub10Conversa');
   carregarLista();
 }
 function abrirEtiquetas(){
@@ -530,6 +553,7 @@ function salvarEtiquetas(){
   alert('Etiquetas salvas!');
 }
 async function carregarLista(){
+  pintarSelect('filtro');
   montarFiltroSub10();
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
@@ -736,13 +760,15 @@ async function montarDestino(){
   sel.innerHTML = '<option value="manual">Números colados / lista salva</option>' +
     nomes.map(function(n, i){
       const qtd = lista.filter(function(c){ return mapa[c.telefone] === i; }).length;
-      return '<option value="' + i + '">🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
+      return '<option value="' + i + '"' + estiloOpcao(i) + '>🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
     }).join('');
   sel.value = valor;
+  pintarSelect('destinoDisparo');
   mudouDestino();
 }
 function mudouDestino(){
   const destino = document.getElementById('destinoDisparo').value;
+  pintarSelect('destinoDisparo');
   const manual = destino === 'manual';
   document.getElementById('parteManual').style.display = manual ? '' : 'none';
   document.getElementById('avisoDestino').textContent = manual
