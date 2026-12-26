@@ -113,7 +113,12 @@ app.get('/api/atribuicoes', async (req, res) => {
 });
 app.post('/api/atribuir', async (req, res) => {
   try {
-    if (req.operador !== 'Guaraci Mariano')
+        const cab = req.headers.authorization || '';
+    const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
+    const sep = dec.indexOf(':');
+    const ehGuaraci = sep >= 0 && dec.slice(0, sep) === process.env.PANEL_USER &&
+      dec.slice(sep + 1) === process.env.PANEL_PASSWORD;
+    if (!ehGuaraci)
       return res.json({ erro: 'Só o Guaraci pode atribuir conversa' });
     const telefone = String(req.body.telefone || '').replace(/\D/g, '');
     const operador = req.body.operador || null;
