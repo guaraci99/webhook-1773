@@ -252,7 +252,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:75%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0}.cliente{background:#fff;float:left;align-self:flex-start}.eu{background:#d9fdd3;float:right;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
+const CSS_BALAO = `.balao{max-width:75%;width:fit-content;padding:8px 12px;border-radius:8px;margin:6px 0;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word}.cliente{background:#fff;align-self:flex-start}.eu{background:#d9fdd3;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
 const JS_BALAO = `function conteudoBalao(m){
   if(m.midiaId && m.tipo==='audio') return '<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return '<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
@@ -276,8 +276,9 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 #caixaChat{background:#fff;border-radius:12px;width:min(560px,94vw);height:min(640px,92vh);display:flex;flex-direction:column;overflow:hidden}
 #topoChat{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #e9edef;font-weight:bold}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
-#msgsFunil{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-#msgsFunil::before{content:'';margin-top:auto}
+#msgsFunil{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+#msgsFunil>.balao:first-child{margin-top:auto}
+#msgsFunil::-webkit-scrollbar{width:14px}#msgsFunil::-webkit-scrollbar-track{background:#e9edef}#msgsFunil::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
 ${CSS_BALAO}
 #rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
 #textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
@@ -337,17 +338,21 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}#filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
-#lista{flex:1;overflow:auto}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
-.item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}.item:hover{background:#f5f6f6}
+#lista{flex:1;overflow-y:scroll;overflow-x:hidden}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
+.item{padding:10px 10px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
-.iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
+.iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
 .nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
-#msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-#msgs::before{content:'';margin-top:auto}
+#msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+#msgs>.balao:first-child{margin-top:auto}
+#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:14px}
+#msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:#e9edef}
+#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
+#msgs::-webkit-scrollbar-thumb:hover,#lista::-webkit-scrollbar-thumb:hover{background:#546e7a}
 ${CSS_BALAO}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
@@ -384,11 +389,11 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 button:disabled{opacity:.5;cursor:default}
 @media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
-<div id="coluna"><div style="display:flex;gap:12px;align-items:center;padding:14px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">G</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: Guaraci Mariano</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
+<div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">G</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: Guaraci Mariano</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
-</div><div id="qualidadeNumero" style="padding:12px;border-bottom:1px solid #e9edef;font-weight:bold">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold">🔴 Fechadas</button></div><div id="lista"></div></div>
+</div><div id="qualidadeNumero" style="padding:10px;border-bottom:1px solid #e9edef;font-weight:bold">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:6px 4px;font-size:13px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:6px 4px;font-size:13px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
@@ -646,4 +651,79 @@ catch(e){fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Erro 
 gravador.ondataavailable=function(e){if(e.data&&e.data.size)pedacos.push(e.data)};
 gravador.onstop=async function(){clearInterval(relogio);btn.classList.remove('gravando');btn.textContent='🎤 Gravar áudio';
 fluxoMic.getTracks().forEach(function(t){t.stop()});
-const blob=new Blob(pedacos,{type:'audio/ogg'});if(!blob.size)return alert('Áudio vazio, tent
+const blob=new Blob(pedacos,{type:'audio/ogg'});if(!blob.size)return alert('Áudio vazio, tenta gravar de novo');
+if(!confirm('Enviar esse áudio pra '+telefone+'?'))return;
+btn.disabled=true;btn.textContent='Enviando áudio...';
+try{const d=await(await fetch('/api/audio?telefone='+encodeURIComponent(telefone),{method:'POST',headers:{'Content-Type':'audio/ogg'},body:blob})).json();
+if(d.erro)alert(d.erro);else{abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
+btn.disabled=false;btn.textContent='🎤 Gravar áudio'};
+gravador.start();inicioGravacao=Date.now();btn.classList.add('gravando');btn.textContent='⏹ Parar (0s)';
+relogio=setInterval(function(){const s=Math.floor((Date.now()-inicioGravacao)/1000);btn.textContent='⏹ Parar ('+s+'s)';if(s>=120)gravador.stop()},500)}
+function pintarSelect(id){const sel=document.getElementById(id);if(!sel)return;
+if(sel.value!==''&&!isNaN(Number(sel.value))){const i=Number(sel.value);sel.style.background=CORES[i];sel.style.color=i===2?'#333':'#fff';sel.style.fontWeight='bold'}
+else{sel.style.background='';sel.style.color='';sel.style.fontWeight=''}}
+async function montarDestino(){const nomes=nomesEtiquetas(),lista=await(await fetch('/api/conversas')).json(),sel=document.getElementById('destinoDisparo'),valor=sel.value||'manual';
+sel.innerHTML='<option value="manual">Números colados / lista salva</option>'+nomes.map(function(n,i){
+const q=lista.filter(function(c){return cacheMapa[c.telefone]===i}).length;
+return '<option value="'+i+'" style="background:'+CORES[i]+';color:'+(i===2?'#333':'#fff')+';font-weight:bold">🏷️ '+esc(n)+' ('+q+' conversas)</option>'}).join('');
+sel.value=valor;pintarSelect('destinoDisparo');mudouDestino()}
+function mudouDestino(){const destino=document.getElementById('destinoDisparo').value;pintarSelect('destinoDisparo');
+const manual=destino==='manual';document.getElementById('parteManual').style.display=manual?'':'none';
+document.getElementById('avisoDestino').textContent=manual?'Usa os números colados abaixo ou uma lista salva.':'Vai disparar só pra quem tá com a etiqueta "'+nomesEtiquetas()[Number(destino)]+'" na conversa. Os números colados são ignorados.'}
+function abrirDisparo(){document.getElementById('modal').style.display='flex';atualizarSelectListas();montarDestino()}
+function fecharDisparo(){document.getElementById('modal').style.display='none'}
+function lerArquivo(input){const arq=input.files[0];if(!arq)return;const leitor=new FileReader();
+leitor.onload=function(){const achados=String(leitor.result).match(/\\d[\\d\\s()\\-]{8,}\\d/g)||[];
+document.getElementById('numeros').value=achados.join('\\n');
+document.getElementById('progresso').textContent=achados.length+' números encontrados no arquivo.'};leitor.readAsText(arq)}
+function pegarListas(){return lerLocal('listasDisparo','{}')}
+function atualizarSelectListas(){const listas=pegarListas(),nomes=Object.keys(listas);
+document.getElementById('listasSalvas').innerHTML=nomes.length?nomes.map(function(n){return '<option value="'+esc(n)+'">'+esc(n)+' ('+listas[n].numeros.split('\\n').filter(Boolean).length+' números)</option>'}).join(''):'<option value="">Nenhuma lista salva</option>'}
+function salvarLista(){const nome=document.getElementById('nomeLista').value.trim(),numeros=document.getElementById('numeros').value.trim();
+if(!nome)return alert('Dá um nome pra lista');if(!numeros)return alert('Cola os números primeiro');
+const listas=pegarListas();if(listas[nome]&&!confirm('Já existe uma lista com esse nome. Substituir?'))return;
+listas[nome]={numeros:numeros,modelo:modeloDisparoEscolhido};localStorage.setItem('listasDisparo',JSON.stringify(listas));
+atualizarSelectListas();document.getElementById('listasSalvas').value=nome;
+document.getElementById('progresso').textContent='💾 Lista "'+nome+'" salva.'}
+function carregarListaSalva(){const nome=document.getElementById('listasSalvas').value;if(!nome)return alert('Escolhe uma lista');
+const lista=pegarListas()[nome];if(!lista)return;document.getElementById('numeros').value=lista.numeros;
+if(lista.modelo){const i=modelosLista.findIndex(function(m){return m.nome===lista.modelo});if(i>=0)escolherModeloDisparo(i)}
+document.getElementById('nomeLista').value=nome;document.getElementById('progresso').textContent='📋 Lista "'+nome+'" carregada.'}
+function apagarListaSalva(){const nome=document.getElementById('listasSalvas').value;if(!nome)return alert('Escolhe uma lista');
+if(!confirm('Apagar a lista "'+nome+'"?'))return;const listas=pegarListas();delete listas[nome];
+localStorage.setItem('listasDisparo',JSON.stringify(listas));atualizarSelectListas()}
+function limparNumero(n){let d=n.replace(/\\D/g,'');if(d.length===10||d.length===11)d='55'+d;return d}
+const esperar=ms=>new Promise(r=>setTimeout(r,ms));
+async function disparar(){if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
+const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
+let numeros=[],paraQuem='';
+if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];
+paraQuem=numeros.length+' números';if(!numeros.length)return alert('Cola pelo menos um número válido')}
+else{const idx=Number(destino),lista=await(await fetch('/api/conversas')).json();
+numeros=lista.filter(function(c){return cacheMapa[c.telefone]===idx}).map(function(c){return c.telefone});
+paraQuem=numeros.length+' conversas da etiqueta "'+nomesEtiquetas()[idx]+'"';
+if(!numeros.length)return alert('Ninguém tá com essa etiqueta ainda. Abre uma conversa e etiqueta ela primeiro.')}
+if(!confirm('Disparar o modelo "'+modelo+'" pra '+paraQuem+'?'))return;
+const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
+btn.disabled=true;document.getElementById('barraFundo').style.display='block';
+let ok=0;const falhas=[];
+for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados)';
+document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
+try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo})})).json();
+if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(numeros[i]+': '+e.message)}
+if(i<numeros.length-1)await esperar(1000)}
+prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
+btn.disabled=false;carregarLista();montarDestino()}
+function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador'),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent='G'}}
+function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador',tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
+montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
+setInterval(carregarQualidade,5*60*1000);
+const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
+function atualizarRelogio(){const a=new Date();
+document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
+atualizarPrazos();verificarSirene()}
+atualizarRelogio();setInterval(atualizarRelogio,1000);
+setInterval(function(){carregarLista();if(atual)abrir(atual)},3000);
+</script></body></html>`));
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
