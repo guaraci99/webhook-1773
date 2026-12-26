@@ -309,6 +309,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="coluna">
 <div id="filtroEtiqueta">
 <select id="filtro" onchange="carregarLista()"></select>
+<select id="filtroSub10" onchange="carregarLista()" style="margin-top:8px;display:none"></select>
 </div>
 <div id="lista"></div>
 </div>
@@ -316,6 +317,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="topo"><span id="titulo">Selecione uma conversa ou digite um número abaixo</span>
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
+<select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
 <button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
@@ -336,6 +338,9 @@ button:disabled{opacity:.5;cursor:default}
 <h2>🏷️ Minhas 10 etiquetas</h2>
 <p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e escolhe a etiqueta lá no topo.</p>
 <div id="camposEtiquetas"></div>
+<label id="tituloSub10">Dentro da etiqueta 10</label>
+<p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p>
+<div id="camposSub10"></div>
 <div class="botoes">
 <button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
 <button onclick="salvarEtiquetas()">Salvar nomes</button>
@@ -390,6 +395,15 @@ function nomesEtiquetas(){
 function etiquetasConversas(){
   try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
 }
+function nomesSub10(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesSub10') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Mario Lopes ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Mario Lopes ' + (i + 1); }); }
+}
+function sub10Conversas(){
+  try{ return JSON.parse(localStorage.getItem('sub10Conversas') || '{}'); }catch(e){ return {}; }
+}
 function montarFiltro(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('filtro');
@@ -398,6 +412,16 @@ function montarFiltro(){
     '<option value="sem">Sem etiqueta</option>' +
     nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
+  montarFiltroSub10();
+}
+function montarFiltroSub10(){
+  const sel = document.getElementById('filtroSub10');
+  const valor = sel.value || 'todas';
+  sel.innerHTML = '<option value="todas">↳ Todas de dentro da 10</option>' +
+    '<option value="sem">Sem marcação dentro da 10</option>' +
+    nomesSub10().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  sel.value = valor;
+  sel.style.display = document.getElementById('filtro').value === '9' ? '' : 'none';
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
@@ -407,6 +431,16 @@ function montarSelectConversa(){
   const mapa = etiquetasConversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   sel.style.display = atual ? '' : 'none';
+  montarSelectSub10();
+}
+function montarSelectSub10(){
+  const sel = document.getElementById('sub10Conversa');
+  sel.innerHTML = '<option value="">Sem marcação</option>' +
+    nomesSub10().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  const mapa = sub10Conversas();
+  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
+  const eh10 = atual && etiquetasConversas()[atual] === 9;
+  sel.style.display = eh10 ? '' : 'none';
 }
 function trocarEtiquetaConversa(){
   if(!atual) return;
@@ -414,6 +448,15 @@ function trocarEtiquetaConversa(){
   const v = document.getElementById('etiquetaConversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
+  montarSelectSub10();
+  carregarLista();
+}
+function trocarSub10(){
+  if(!atual) return;
+  const mapa = sub10Conversas();
+  const v = document.getElementById('sub10Conversa').value;
+  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
+  localStorage.setItem('sub10Conversas', JSON.stringify(mapa));
   carregarLista();
 }
 function abrirEtiquetas(){
@@ -421,6 +464,11 @@ function abrirEtiquetas(){
   document.getElementById('camposEtiquetas').innerHTML = nomes.map(function(n, i){
     return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
       '<input id="etiquetaNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+  }).join('');
+  document.getElementById('tituloSub10').textContent = 'Dentro da ' + nomes[9];
+  document.getElementById('camposSub10').innerHTML = nomesSub10().map(function(n, i){
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
+      '<input id="sub10Nome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
   document.getElementById('modalEtiquetas').style.display = 'flex';
 }
@@ -430,6 +478,10 @@ function salvarEtiquetas(){
     return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1));
   });
   localStorage.setItem('nomesEtiquetas', JSON.stringify(nomes));
+  const subs = CORES.map(function(_, i){
+    return document.getElementById('sub10Nome' + i).value.trim() || ('Mario Lopes ' + (i + 1));
+  });
+  localStorage.setItem('nomesSub10', JSON.stringify(subs));
   fecharEtiquetas();
   montarFiltro();
   montarSelectConversa();
@@ -437,19 +489,29 @@ function salvarEtiquetas(){
   alert('Etiquetas salvas!');
 }
 async function carregarLista(){
+  montarFiltroSub10();
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
+  const mapaSub = sub10Conversas();
   const filtro = document.getElementById('filtro').value || 'todas';
+  const filtroSub = document.getElementById('filtroSub10').value || 'todas';
   const filtrada = lista.filter(function(c){
-    if(filtro === 'todas') return true;
-    if(filtro === 'sem') return mapa[c.telefone] === undefined;
-    return mapa[c.telefone] === Number(filtro);
+    if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
+    if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
+    if(filtro === '9'){
+      if(filtroSub === 'sem' && mapaSub[c.telefone] !== undefined) return false;
+      if(filtroSub !== 'todas' && filtroSub !== 'sem' && mapaSub[c.telefone] !== Number(filtroSub)) return false;
+    }
+    return true;
   });
   document.getElementById('lista').innerHTML = filtrada.map(function(c){
     const idx = mapa[c.telefone];
-    const selo = idx !== undefined
+    let selo = idx !== undefined
       ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
+    if(idx === 9 && mapaSub[c.telefone] !== undefined){
+      selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
+    }
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
       '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div>';
