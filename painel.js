@@ -278,7 +278,7 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
 #msgsFunil{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgsFunil>.balao:first-child{margin-top:auto}
-#msgsFunil::-webkit-scrollbar{width:14px}#msgsFunil::-webkit-scrollbar-track{background:#e9edef}#msgsFunil::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
+#msgsFunil::-webkit-scrollbar{width:4px}#msgsFunil::-webkit-scrollbar-track{background:#e9edef}#msgsFunil::-webkit-scrollbar-thumb{background:#8696a0;border-radius:2px;border:0}
 ${CSS_BALAO}
 #rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
 #textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
@@ -350,9 +350,9 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
 #msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px 16px 16px 6px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgs>.balao:first-child{margin-top:auto}
-#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:14px}
+#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:4px}
 #msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:#e9edef}
-#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
+#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:#8696a0;border-radius:2px;border:0}
 #msgs::-webkit-scrollbar-thumb:hover,#lista::-webkit-scrollbar-thumb:hover{background:#546e7a}
 ${CSS_BALAO}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
