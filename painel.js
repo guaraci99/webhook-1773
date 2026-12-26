@@ -183,7 +183,27 @@ app.post('/api/modelo', async (req, res) => {
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
+app.get('/api/modelos', async (req, res) => {
+  try {
+    if (!process.env.WABA_ID) throw new Error('sem WABA_ID no Render');
+    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
+    const dados = await r.json();
+    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar modelos');
+    const aprovados = (dados.data || [])
+      .filter(m => m.status === 'APPROVED')
+      .map(m => ({
+        nome: m.name,
+        idioma: m.language,
+        categoria: m.category,
+        texto: (m.components || []).find(c => c.type === 'BODY')?.text || ''
+      }));
+    res.json(aprovados);
+  } catch (e) {
+    res.status(400).json({ erro: e.message });
+  }
+});
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
     const telefone = req.query.telefone;
@@ -309,7 +329,7 @@ button:disabled{opacity:.5;cursor:default}
 <button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
 <input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
 <button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
-<input id="modelo" placeholder="nome do modelo" style="width:140px">
+<select id="modelo" style="max-width:230px"><option value="">Carregando modelos...</option></select>
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
 
@@ -348,8 +368,8 @@ button:disabled{opacity:.5;cursor:default}
 <button onclick="salvarLista()">💾 Salvar lista</button>
 </div>
 </div>
-<label>Nome exato do modelo aprovado</label>
-<input id="modeloDisparo" placeholder="ex: promo_julho">
+<label>Modelo aprovado</label>
+<select id="modeloDisparo"><option value="">Carregando modelos...</option></select>
 <div id="barraFundo"><div id="barra"></div></div>
 <div id="progresso"></div>
 <div class="botoes">
@@ -710,6 +730,25 @@ async function disparar(){
   montarDestino();
 }
 montarFiltro();
+async function carregarModelos(){
+  try{
+    const r = await fetch('/api/modelos');
+    const lista = await r.json();
+    if(!r.ok || lista.erro) throw new Error(lista.erro || 'erro ao buscar modelos');
+    const opcoes = lista.length
+      ? '<option value="">Escolhe o modelo</option>' + lista.map(function(m){
+          return '<option value="' + esc(m.nome) + '" title="' + esc(m.texto) + '">' + esc(m.nome) + '</option>';
+        }).join('')
+      : '<option value="">Nenhum modelo aprovado</option>';
+    document.getElementById('modelo').innerHTML = opcoes;
+    document.getElementById('modeloDisparo').innerHTML = opcoes;
+  }catch(e){
+    const erro = '<option value="">Erro: ' + esc(e.message) + '</option>';
+    document.getElementById('modelo').innerHTML = erro;
+    document.getElementById('modeloDisparo').innerHTML = erro;
+  }
+}
+carregarModelos();
 carregarLista();
 setInterval(function(){ carregarLista(); if(atual) abrir(atual); }, 3000);
 </script></body></html>`));
