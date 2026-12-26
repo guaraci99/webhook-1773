@@ -272,6 +272,8 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numero{color:#333;font-size:12px}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
+.sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
+@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}
 .parada{color:#e65100}
 .falta{color:#2e7d32}
@@ -398,6 +400,37 @@ button:disabled{opacity:.5;cursor:default}
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
 let atual = '';
+let listaAtual = [];
+let audioCtx = null;
+let ultimaSirene = 0;
+document.addEventListener('click', function(){
+  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+});
+function tocarSirene(){
+  if(!audioCtx || audioCtx.state !== 'running') return;
+  const t0 = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const ganho = audioCtx.createGain();
+  osc.type = 'sine';
+  ganho.gain.value = 0.15;
+  osc.connect(ganho);
+  ganho.connect(audioCtx.destination);
+  for(let i = 0; i < 6; i++){
+    osc.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
+  }
+  osc.start(t0);
+  osc.stop(t0 + 3);
+}
+function verificarSirene(){
+  const atrasada = listaAtual.some(function(c){
+    return c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
+  });
+  if(atrasada && Date.now() - ultimaSirene > 30 * 1000){
+    ultimaSirene = Date.now();
+    tocarSirene();
+  }
+}
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
@@ -556,6 +589,7 @@ async function carregarLista(){
   pintarSelect('filtro');
   montarFiltroSub10();
   const lista = await (await fetch('/api/conversas')).json();
+  listaAtual = lista;
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
   const mapaSub = sub10Conversas();
@@ -583,6 +617,7 @@ async function carregarLista(){
     }
     const inicial = esc((c.nome || '?').trim().charAt(0).toUpperCase());
     const naoLida = c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual && (lidas[c.telefone] || 0) < c.ultima.ts;
+    const atrasada = c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
     let relogios = '';
     if(c.ultimaClienteTs){
       if(c.ultima && c.ultima.de === 'cliente'){
@@ -596,6 +631,7 @@ async function carregarLista(){
       '<div class="nome">' + esc(c.nome) + '</div>' +
       '<div class="numero">' + esc(c.telefone) + '</div>' +
       '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + relogios + selo + '</div>' +
+      (atrasada ? '<div class="sirene">🚨</div>' : '') +
       (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
   atualizarPrazos();
@@ -909,6 +945,7 @@ function atualizarRelogio(){
     String(agora.getMinutes()).padStart(2,'0') + ':' +
     String(agora.getSeconds()).padStart(2,'0');
   atualizarPrazos();
+  verificarSirene();
 }
 atualizarRelogio();
 setInterval(atualizarRelogio, 1000);
