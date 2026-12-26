@@ -380,8 +380,10 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
   return dados.id;
 }
 app.post('/api/enviar', async (req, res) => {
+  const c = pegarConversa(req.body.telefone);
+  if (c.atribuido && c.atribuido !== req.operador) return res.status(403).json({ erro: 'Conversa atribuída ao ' + c.atribuido });
   try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
+    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/modelo', async (req, res) => {
