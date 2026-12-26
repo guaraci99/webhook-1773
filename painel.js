@@ -252,7 +252,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:75%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0}.cliente{background:#fff;float:left;align-self:flex-start}.eu{background:#d9fdd3;float:right;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
+const CSS_BALAO = `.balao{max-width:75%;width:fit-content;padding:8px 12px;border-radius:8px;margin:6px 0;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word}.cliente{background:#fff;align-self:flex-start}.eu{background:#d9fdd3;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
 const JS_BALAO = `function conteudoBalao(m){
   if(m.midiaId && m.tipo==='audio') return '<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return '<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
@@ -276,8 +276,9 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 #caixaChat{background:#fff;border-radius:12px;width:min(560px,94vw);height:min(640px,92vh);display:flex;flex-direction:column;overflow:hidden}
 #topoChat{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #e9edef;font-weight:bold}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
-#msgsFunil{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-#msgsFunil::before{content:'';margin-top:auto}
+#msgsFunil{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+#msgsFunil>.balao:first-child{margin-top:auto}
+#msgsFunil::-webkit-scrollbar{width:14px}#msgsFunil::-webkit-scrollbar-track{background:#e9edef}#msgsFunil::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
 ${CSS_BALAO}
 #rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
 #textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
@@ -337,7 +338,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}#filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
-#lista{flex:1;overflow:auto}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
+#lista{flex:1;overflow-y:scroll;overflow-x:hidden}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
 .item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}.item:hover{background:#f5f6f6}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
@@ -346,8 +347,12 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
-#msgs{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-#msgs::before{content:'';margin-top:auto}
+#msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+#msgs>.balao:first-child{margin-top:auto}
+#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:14px}
+#msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:#e9edef}
+#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:#8696a0;border-radius:7px;border:3px solid #e9edef}
+#msgs::-webkit-scrollbar-thumb:hover,#lista::-webkit-scrollbar-thumb:hover{background:#546e7a}
 ${CSS_BALAO}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
