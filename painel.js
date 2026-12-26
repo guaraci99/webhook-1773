@@ -190,15 +190,13 @@ app.get('/api/modelos', async (req, res) => {
       headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
     });
     const dados = await r.json();
-    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar modelos');
-    const aprovados = (dados.data || [])
-      .filter(m => m.status === 'APPROVED')
-      .map(m => ({
-        nome: m.name,
-        idioma: m.language,
-        categoria: m.category,
-        texto: (m.components || []).find(c => c.type === 'BODY')?.text || ''
-      }));
+      const aprovados = (dados.data || []).map(m => ({
+      nome: m.name,
+      idioma: m.language,
+      categoria: m.category,
+      status: m.status,
+      texto: (m.components || []).find(c => c.type === 'BODY')?.text || ''
+    }));
     res.json(aprovados);
   } catch (e) {
     res.status(400).json({ erro: e.message });
