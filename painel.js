@@ -256,6 +256,116 @@ app.get('/OggOpusEncoder.wasm', async (req, res) => {
   res.type('application/wasm').send(Buffer.from(await r.arrayBuffer()));
 });
 
+app.get('/funil', (req, res) => res.send(`<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Funil de vendas</title>
+<style>
+body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
+#topoFunil{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:#fff;border-bottom:1px solid #e9edef}
+#topoFunil h1{font-size:20px;margin:0}
+#topoFunil button{padding:10px 16px;border:0;border-radius:6px;background:#128c7e;color:#fff;cursor:pointer;font-weight:bold}
+#quadro{display:flex;gap:12px;padding:14px;overflow-x:auto;align-items:flex-start;height:calc(100vh - 110px);box-sizing:border-box}
+.coluna{background:#e9edef;border-radius:10px;width:260px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%}
+.coluna.sobre{outline:3px dashed #128c7e}
+.cabecalho{padding:12px;font-weight:bold;display:flex;align-items:center;gap:8px}
+.bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
+.qtd{margin-left:auto;background:#fff;border-radius:10px;padding:2px 9px;font-size:13px}
+.cartoes{padding:0 10px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:60px}
+.cartao{background:#fff;border-radius:8px;padding:10px;cursor:grab;box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.cartao:active{cursor:grabbing}
+.cartao.arrastando{opacity:.4}
+.nome{font-weight:bold}
+.numero{color:#333;font-size:12px}
+.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.vazio{color:#888;font-size:13px;text-align:center;padding:14px 0}
+</style></head><body>
+<div id="topoFunil">
+<h1>📊 Funil de vendas</h1>
+<span>
+<button onclick="carregarFunil()">🔄 Atualizar</button>
+<button onclick="window.location.href='/'">💬 Voltar pras conversas</button>
+</span>
+</div>
+<div id="quadro"></div>
+<script>
+const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function nomesEtiquetas(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); }
+}
+function etiquetasConversas(){
+  try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
+}
+function arquivadasConversas(){
+  try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
+}
+let arrastandoTel = '';
+async function carregarFunil(){
+  const lista = await (await fetch('/api/conversas')).json();
+  const nomes = nomesEtiquetas();
+  const mapa = etiquetasConversas();
+  const arq = arquivadasConversas();
+  const ativas = lista.filter(function(c){ return !arq[c.telefone]; });
+  const colunas = [{ idx: -1, nome: 'Sem etiqueta', cor: '#ccc' }].concat(
+    nomes.map(function(n, i){ return { idx: i, nome: n, cor: CORES[i] }; })
+  );
+  document.getElementById('quadro').innerHTML = colunas.map(function(col){
+    const clientes = ativas.filter(function(c){
+      return col.idx === -1 ? mapa[c.telefone] === undefined : mapa[c.telefone] === col.idx;
+    });
+    const cartoes = clientes.map(function(c){
+      return '<div class="cartao" draggable="true" data-tel="' + c.telefone + '" onclick="abrirCliente(\\'' + c.telefone + '\\')">' +
+        '<div class="nome">' + esc(c.nome) + '</div>' +
+        '<div class="numero">' + esc(c.telefone) + '</div>' +
+        '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div></div>';
+    }).join('');
+    return '<div class="coluna" data-idx="' + col.idx + '">' +
+      '<div class="cabecalho"><span class="bolinha" style="background:' + col.cor + '"></span>' +
+      esc(col.nome) + '<span class="qtd">' + clientes.length + '</span></div>' +
+      '<div class="cartoes">' + (cartoes || '<div class="vazio">Ninguém aqui</div>') + '</div></div>';
+  }).join('');
+  document.querySelectorAll('.cartao').forEach(function(el){
+    el.addEventListener('dragstart', function(){
+      arrastandoTel = el.dataset.tel;
+      el.classList.add('arrastando');
+    });
+    el.addEventListener('dragend', function(){
+      el.classList.remove('arrastando');
+      arrastandoTel = '';
+    });
+  });
+  document.querySelectorAll('.coluna').forEach(function(col){
+    col.addEventListener('dragover', function(e){
+      e.preventDefault();
+      col.classList.add('sobre');
+    });
+    col.addEventListener('dragleave', function(){
+      col.classList.remove('sobre');
+    });
+    col.addEventListener('drop', function(e){
+      e.preventDefault();
+      col.classList.remove('sobre');
+      if(!arrastandoTel) return;
+      const idx = Number(col.dataset.idx);
+      const mapa2 = etiquetasConversas();
+      if(idx === -1) delete mapa2[arrastandoTel]; else mapa2[arrastandoTel] = idx;
+      localStorage.setItem('etiquetasConversas', JSON.stringify(mapa2));
+      arrastandoTel = '';
+      carregarFunil();
+    });
+  });
+}
+function abrirCliente(tel){
+  window.location.href = '/?tel=' + tel;
+}
+carregarFunil();
+setInterval(carregarFunil, 10000);
+</script></body></html>`));
+
 app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -300,6 +410,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #btnSirene{background:#e53935}
 #btnArquivar{background:#546e7a}
 #btnMenu{background:#546e7a;font-size:16px;font-weight:bold}
+#btnFunil{background:#00897b}
 #menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:260px;max-height:80vh;overflow:auto}
 #menuTopo.aberto{display:flex}
 #menuTopo button,#menuTopo select{width:100%;box-sizing:border-box;text-align:center}
@@ -354,6 +465,7 @@ button:disabled{opacity:.5;cursor:default}
 <span id="listaSub10Conversa" class="listaEtiquetas"></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
+<button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Etiquetas</button>
@@ -1034,6 +1146,8 @@ async function carregarModelos(){
 }
 carregarModelos();
 carregarLista();
+const telUrl = new URLSearchParams(window.location.search).get('tel');
+if(telUrl) abrir(telUrl);
 function atualizarRelogio(){
   const agora = new Date();
   document.getElementById('relogioDigital').textContent =
