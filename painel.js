@@ -262,13 +262,14 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <title>Painel 1773</title>
 <style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#coluna{width:320px;border-right:2px solid #333;display:flex;flex-direction:column}
-#filtroEtiqueta{padding:10px;border-bottom:2px solid #333}
+#coluna{width:320px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
+#filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}
 #filtroEtiqueta select{width:100%}
 #busca{width:100%;box-sizing:border-box;margin-top:8px}
 #lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
-.item{padding:12px;border-bottom:2px solid #333;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
+.item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
+.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numero{color:#333;font-size:12px}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
@@ -278,24 +279,25 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .parada{color:#e65100}
 .falta{color:#2e7d32}
 .vencido{color:#c62828}
-.item:hover{background:#f5f5f5}
+.item:hover{background:#f5f6f6}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
-#msgs{flex:1;overflow:auto;padding:16px;background:#ece5dd}
-.balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both}
+#msgs{flex:1;overflow:auto;padding:16px;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+.balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}
 .cliente{background:#fff;float:left}
-.eu{background:#dcf8c6;float:right}
+.eu{background:#d9fdd3;float:right}
 .balao audio{width:240px;max-width:100%}
 .balao img,.balao video{max-width:260px;border-radius:6px;display:block}
-#rodape{display:flex;gap:8px;padding:10px;border-top:2px solid #333;flex-wrap:wrap;align-items:center}
-input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
+#rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
+input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
 #btnGravar{background:#128c7e}
 #btnGravar.gravando{background:#e53935}
 #btnAnexar{background:#546e7a}
-#topo{padding:12px;border-bottom:2px solid #333;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+#btnSirene{background:#e53935}
+#topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
@@ -334,6 +336,7 @@ button:disabled{opacity:.5;cursor:default}
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
 <select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px;margin-right:8px">00:00:00</span>
+<button id="btnSirene" onclick="testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
 <button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
@@ -413,7 +416,7 @@ function tocarSirene(){
   const osc = audioCtx.createOscillator();
   const ganho = audioCtx.createGain();
   osc.type = 'sine';
-  ganho.gain.value = 0.15;
+  ganho.gain.value = 0.25;
   osc.connect(ganho);
   ganho.connect(audioCtx.destination);
   for(let i = 0; i < 6; i++){
@@ -421,6 +424,10 @@ function tocarSirene(){
   }
   osc.start(t0);
   osc.stop(t0 + 3);
+}
+function testarSirene(){
+  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  audioCtx.resume().then(function(){ tocarSirene(); });
 }
 function verificarSirene(){
   const atrasada = listaAtual.some(function(c){
