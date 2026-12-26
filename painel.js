@@ -93,6 +93,119 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM SINO =====
+// ===== ATRIBUIR AO ENZO =====
+const dbAtribuir = (typeof pool !== 'undefined') ? pool : null;
+let tabelaAtribuirPronta = false;
+async function garantirTabelaAtribuir() {
+  if (!dbAtribuir || tabelaAtribuirPronta) return;
+  await dbAtribuir.query('CREATE TABLE IF NOT EXISTS atribuicoes (telefone TEXT PRIMARY KEY, operador TEXT)');
+  tabelaAtribuirPronta = true;
+}
+app.get('/api/atribuicoes', async (req, res) => {
+  try {
+    if (!dbAtribuir) return res.json({ semBanco: true, mapa: {} });
+    await garantirTabelaAtribuir();
+    const r = await dbAtribuir.query('SELECT telefone, operador FROM atribuicoes');
+    const mapa = {};
+    r.rows.forEach(l => { mapa[l.telefone] = l.operador; });
+    res.json({ mapa });
+  } catch (e) { res.json({ erro: e.message, mapa: {} }); }
+});
+app.post('/api/atribuir', async (req, res) => {
+  try {
+    if (req.operador !== 'Guaraci Mariano')
+      return res.json({ erro: 'Só o Guaraci pode atribuir conversa' });
+    const telefone = String(req.body.telefone || '').replace(/\D/g, '');
+    const operador = req.body.operador || null;
+    if (!telefone) return res.json({ erro: 'Sem telefone' });
+    if (!dbAtribuir) return res.json({ erro: 'Banco não encontrado' });
+    await garantirTabelaAtribuir();
+    if (operador)
+      await dbAtribuir.query(
+        'INSERT INTO atribuicoes (telefone, operador) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET operador=$2',
+        [telefone, operador]);
+    else
+      await dbAtribuir.query('DELETE FROM atribuicoes WHERE telefone=$1', [telefone]);
+    res.json({ ok: true });
+  } catch (e) { res.json({ erro: e.message }); }
+});
+const SCRIPT_ATRIBUIR = `<script>
+(function() {
+  var mapaAtribuidas = {};
+  var fetchOriginal = window.fetch.bind(window);
+  window.fetch = async function(url, opcoes) {
+    var r = await fetchOriginal(url, opcoes);
+    if (String(url) === '/api/conversas') {
+      var lista = await r.clone().json().catch(function() { return null; });
+      if (Array.isArray(lista)) {
+        lista.forEach(function(c) {
+          if (mapaAtribuidas[c.telefone]) {
+            c.operador = mapaAtribuidas[c.telefone];
+            c.atribuido = true;
+          }
+        });
+        return new Response(JSON.stringify(lista), { headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+    return r;
+  };
+  async function carregarAtribuidas() {
+    try {
+      var d = await (await fetchOriginal('/api/atribuicoes')).json();
+      mapaAtribuidas = d.mapa || {};
+    } catch (e) {}
+  }
+  function criarBotao() {
+    if (document.getElementById('btnAtribuir')) return;
+    var menu = document.getElementById('menuTopo');
+    if (!menu) return;
+    var b = document.createElement('button');
+    b.id = 'btnAtribuir';
+    b.style.background = '#7c4dff';
+    b.textContent = '📌 Atribuir ao Enzo';
+    b.onclick = async function() {
+      if (typeof atual === 'undefined' || !atual) return alert('Abre uma conversa primeiro');
+      var tirar = mapaAtribuidas[atual] === 'Enzo';
+      var d = await (await fetchOriginal('/api/atribuir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Enzo' })
+      })).json();
+      if (d.erro) return alert(d.erro);
+      if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Enzo';
+      if (typeof fecharMenu === 'function') fecharMenu();
+      if (typeof carregarLista === 'function') carregarLista();
+      alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Enzo');
+    };
+    menu.appendChild(b);
+  }
+  function atualizarBotao() {
+    criarBotao();
+    var b = document.getElementById('btnAtribuir');
+    if (!b) return;
+    b.style.display = (typeof atual !== 'undefined' && atual) ? '' : 'none';
+    b.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Enzo')
+      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';
+  }
+  carregarAtribuidas().then(function() {
+    if (typeof carregarLista === 'function') carregarLista();
+  });
+  setInterval(atualizarBotao, 1000);
+  setInterval(carregarAtribuidas, 10000);
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_ATRIBUIR + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM ATRIBUIR =====
 const crypto = require('crypto');
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
