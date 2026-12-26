@@ -258,7 +258,7 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <title>Painel 1773</title>
 <style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#coluna{width:320px;border-right:3px solid #000;display:flex;flex-direction:column}
+#coluna{width:320px;border-right:2px solid #333;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #ddd}
 #filtroEtiqueta select{width:100%}
 #lista{flex:1;overflow:auto}
