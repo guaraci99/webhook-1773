@@ -320,6 +320,7 @@ button:disabled{opacity:.5;cursor:default}
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
 <select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
+<span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px;margin-right:8px">00:00:00</span>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
 <button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
@@ -816,6 +817,15 @@ async function carregarModelos(){
 }
 carregarModelos();
 carregarLista();
+function atualizarRelogio(){
+  const agora = new Date();
+  document.getElementById('relogioDigital').textContent =
+    String(agora.getHours()).padStart(2,'0') + ':' +
+    String(agora.getMinutes()).padStart(2,'0') + ':' +
+    String(agora.getSeconds()).padStart(2,'0');
+}
+atualizarRelogio();
+setInterval(atualizarRelogio, 1000);
 setInterval(function(){ carregarLista(); if(atual) abrir(atual); }, 3000);
 </script></body></html>`));
 
