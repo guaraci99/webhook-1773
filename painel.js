@@ -443,6 +443,9 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}
 #filtroEtiqueta select{width:100%}
+#filtroEtiqueta button{width:100%;box-sizing:border-box}
+#filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
+#listaFiltro,#listaFiltroSub10{margin-top:6px}
 #busca{width:100%;box-sizing:border-box;margin-top:8px}
 #lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
@@ -516,8 +519,10 @@ button:disabled{opacity:.5;cursor:default}
 </style></head><body>
 <div id="coluna">
 <div id="filtroEtiqueta">
-<select id="filtro" onchange="carregarLista()"></select>
-<select id="filtroSub10" onchange="carregarLista()" style="margin-top:8px;display:none"></select>
+<button id="filtroBtn" onclick="alternarListaFiltro()"></button>
+<span id="listaFiltro" class="listaEtiquetas"></span>
+<button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button>
+<span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 </div>
 <div id="lista"></div>
@@ -604,6 +609,8 @@ button:disabled{opacity:.5;cursor:default}
 let atual = '';
 let listaAtual = [];
 let verArquivadas = false;
+let filtroValor = 'todas';
+let filtroSubValor = 'todas';
 let audioCtx = null;
 let ultimaSirene = 0;
 document.addEventListener('click', function(e){
@@ -612,6 +619,10 @@ document.addEventListener('click', function(e){
   const menu = document.getElementById('menuTopo');
   if(menu.classList.contains('aberto') && !e.target.closest('#menuTopo') && !e.target.closest('#btnMenu')){
     menu.classList.remove('aberto');
+  }
+  if(!e.target.closest('#filtroEtiqueta')){
+    document.getElementById('listaFiltro').classList.remove('aberta');
+    document.getElementById('listaFiltroSub10').classList.remove('aberta');
   }
 });
 function alternarMenu(e){
@@ -630,6 +641,14 @@ function alternarListaEtiquetas(){
 function alternarListaSub10(){
   document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
   document.getElementById('listaSub10Conversa').classList.toggle('aberta');
+}
+function alternarListaFiltro(){
+  document.getElementById('listaFiltroSub10').classList.remove('aberta');
+  document.getElementById('listaFiltro').classList.toggle('aberta');
+}
+function alternarListaFiltroSub10(){
+  document.getElementById('listaFiltro').classList.remove('aberta');
+  document.getElementById('listaFiltroSub10').classList.toggle('aberta');
 }
 function tocarSirene(){
   if(!audioCtx || audioCtx.state !== 'running') return;
@@ -749,24 +768,44 @@ function atualizarPrazos(){
 }
 function montarFiltro(){
   const nomes = nomesEtiquetas();
-  const sel = document.getElementById('filtro');
-  const valor = sel.value || 'todas';
-  sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' +
-    '<option value="sem">Sem etiqueta</option>' +
-    nomes.map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
-  sel.value = valor;
-  pintarSelect('filtro');
+  const btn = document.getElementById('filtroBtn');
+  if(filtroValor === 'todas') btn.innerHTML = '🏷️ Todas as conversas ▾';
+  else if(filtroValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem etiqueta ▾';
+  else btn.innerHTML = bolinha(CORES[Number(filtroValor)]) + esc(nomes[Number(filtroValor)]) + ' ▾';
+  document.getElementById('listaFiltro').innerHTML =
+    '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas</button>' +
+    '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">' + bolinha('#ccc') + 'Sem etiqueta</button>' +
+    nomes.map(function(n, i){
+      return '<button class="opcaoEtiqueta" onclick="escolherFiltro(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
+    }).join('');
   montarFiltroSub10();
 }
+function escolherFiltro(v){
+  filtroValor = String(v);
+  document.getElementById('listaFiltro').classList.remove('aberta');
+  montarFiltro();
+  carregarLista();
+}
 function montarFiltroSub10(){
-  const sel = document.getElementById('filtroSub10');
-  const valor = sel.value || 'todas';
-  sel.innerHTML = '<option value="todas">↳ Todas de dentro da 10</option>' +
-    '<option value="sem">Sem marcação dentro da 10</option>' +
-    nomesSub10().map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
-  sel.value = valor;
-  sel.style.display = document.getElementById('filtro').value === '9' ? '' : 'none';
-  pintarSelect('filtroSub10');
+  const nomes = nomesSub10();
+  const btn = document.getElementById('filtroSub10Btn');
+  if(filtroSubValor === 'todas') btn.innerHTML = '↳ Todas de dentro da 10 ▾';
+  else if(filtroSubValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem marcação dentro da 10 ▾';
+  else btn.innerHTML = bolinha(CORES[Number(filtroSubValor)]) + esc(nomes[Number(filtroSubValor)]) + ' ▾';
+  document.getElementById('listaFiltroSub10').innerHTML =
+    '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10</button>' +
+    '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">' + bolinha('#ccc') + 'Sem marcação dentro da 10</button>' +
+    nomes.map(function(n, i){
+      return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
+    }).join('');
+  btn.style.display = filtroValor === '9' ? '' : 'none';
+  if(filtroValor !== '9') document.getElementById('listaFiltroSub10').classList.remove('aberta');
+}
+function escolherFiltroSub10(v){
+  filtroSubValor = String(v);
+  document.getElementById('listaFiltroSub10').classList.remove('aberta');
+  montarFiltroSub10();
+  carregarLista();
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
@@ -847,7 +886,6 @@ function salvarEtiquetas(){
   alert('Etiquetas salvas!');
 }
 async function carregarLista(){
-  pintarSelect('filtro');
   montarFiltroSub10();
   const lista = await (await fetch('/api/conversas')).json();
   listaAtual = lista;
@@ -856,8 +894,8 @@ async function carregarLista(){
   const mapaSub = sub10Conversas();
   const lidas = lidasConversas();
   const arq = arquivadasConversas();
-  const filtro = document.getElementById('filtro').value || 'todas';
-  const filtroSub = document.getElementById('filtroSub10').value || 'todas';
+  const filtro = filtroValor;
+  const filtroSub = filtroSubValor;
   const busca = semAcento(document.getElementById('busca').value.trim());
   const buscaNum = busca.replace(/\\D/g, '');
   const filtrada = lista.filter(function(c){
