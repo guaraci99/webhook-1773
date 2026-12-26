@@ -94,18 +94,18 @@ app.use((req, res, next) => {
 });
 // ===== FIM SINO =====
 // ===== ATRIBUIR AO ENZO =====
-function pegarBancoAtribuir() { return (typeof banco !== 'undefined') ? banco : null; }
+function pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( ).() { return (typeof banco !== 'undefined') ? banco : null; }
 let tabelaAtribuirPronta = false;
 async function garantirTabelaAtribuir() {
-  if (!pegarBancoAtribuir || tabelaAtribuirPronta) return;
-  await pegarBancoAtribuir.query('CREATE TABLE IF NOT EXISTS atribuicoes (telefone TEXT PRIMARY KEY, operador TEXT)');
+  if (!pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( ). || tabelaAtribuirPronta) return;
+  await pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( )..query('CREATE TABLE IF NOT EXISTS atribuicoes (telefone TEXT PRIMARY KEY, operador TEXT)');
   tabelaAtribuirPronta = true;
 }
 app.get('/api/atribuicoes', async (req, res) => {
   try {
-    if (!pegarBancoAtribuir) return res.json({ semBanco: true, mapa: {} });
+    if (!pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( ).) return res.json({ semBanco: true, mapa: {} });
     await garantirTabelaAtribuir();
-    const r = await pegarBancoAtribuir.query('SELECT telefone, operador FROM atribuicoes');
+    const r = await pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( )..query('SELECT telefone, operador FROM atribuicoes');
     const mapa = {};
     r.rows.forEach(l => { mapa[l.telefone] = l.operador; });
     res.json({ mapa });
@@ -123,14 +123,14 @@ app.post('/api/atribuir', async (req, res) => {
     const telefone = String(req.body.telefone || '').replace(/\D/g, '');
     const operador = req.body.operador || null;
     if (!telefone) return res.json({ erro: 'Sem telefone' });
-    if (!pegarBancoAtribuir) return res.json({ erro: 'Banco não encontrado' });
+    if (!pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( ).) return res.json({ erro: 'Banco não encontrado' });
     await garantirTabelaAtribuir();
     if (operador)
-      await pegarBancoAtribuir.query(
+      await pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( )..query(
         'INSERT INTO atribuicoes (telefone, operador) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET operador=$2',
         [telefone, operador]);
     else
-      await pegarBancoAtribuir.query('DELETE FROM atribuicoes WHERE telefone=$1', [telefone]);
+      await pegarBancoAtribuir( ).( ).( ).( ).( ).( ).( ).( ).( )..query('DELETE FROM atribuicoes WHERE telefone=$1', [telefone]);
     res.json({ ok: true });
   } catch (e) { res.json({ erro: e.message }); }
 });
