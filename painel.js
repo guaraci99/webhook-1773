@@ -1,9 +1,7 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
-
 const crypto = require('crypto');
-
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
   const auth = req.headers.authorization || '';
@@ -11,14 +9,11 @@ function exigirSenha(req, res, next) {
   if (tipo === 'Basic' && base64) {
     const texto = Buffer.from(base64, 'base64').toString();
     const i = texto.indexOf(':');
-    const usuario = texto.slice(0, i);
-    const senha = texto.slice(i + 1);
-    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) return next();
+    if (texto.slice(0, i) === process.env.PANEL_USER && texto.slice(i + 1) === process.env.PANEL_PASSWORD) return next();
   }
   res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
   return res.status(401).send('Acesso restrito');
 }
-
 app.use(exigirSenha);
 app.use('/webhook', (req, res, next) => {
   if (req.method !== 'POST' || !process.env.APP_SECRET) return next();
@@ -28,7 +23,6 @@ app.use('/webhook', (req, res, next) => {
   if (!valida) { console.log('webhook recusado: assinatura invalida'); return res.sendStatus(200); }
   next();
 });
-
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
@@ -38,20 +32,14 @@ const { Pool } = require('pg');
 const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
-  try {
-    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-      [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now()]);
-  } catch (e) { console.log('erro salvando no banco', e.message); }
+  try { await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts) VALUES ($1,$2,$3,$4,$5,$6,$7)', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now()]); }
+  catch (e) { console.log('erro salvando no banco', e.message); }
 }
 function pegarConversa(telefone, nome) {
   if (!conversas.has(telefone)) {
     const nova = { telefone, nome: nome || telefone, mensagens: [] };
     const pushOriginal = nova.mensagens.push.bind(nova.mensagens);
-    nova.mensagens.push = function (...msgs) {
-      const resultado = pushOriginal(...msgs);
-      msgs.forEach(m => salvarNoBanco(nova.telefone, nova.nome, m));
-      return resultado;
-    };
+    nova.mensagens.push = function (...msgs) { const r = pushOriginal(...msgs); msgs.forEach(m => salvarNoBanco(nova.telefone, nova.nome, m)); return r; };
     conversas.set(telefone, nova);
   }
   const c = conversas.get(telefone);
@@ -66,17 +54,12 @@ async function carregarBanco() {
     await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
     const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
-    for (const linha of r.rows) {
-      pegarConversa(linha.telefone, linha.nome).mensagens.push({
-        de: linha.de, texto: linha.texto, tipo: linha.tipo, midiaId: linha.midia_id, ts: Number(linha.ts)
-      });
-    }
+    for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({ de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts) });
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
 }
 carregarBanco();
-
 app.get('/api/etiquetas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [] });
   try {
@@ -84,45 +67,25 @@ app.get('/api/etiquetas', async (req, res) => {
     await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
     const r = await banco.query('SELECT * FROM etiquetas_conversas');
     const mapa = {}, sub = {};
-    for (const linha of r.rows) {
-      if (linha.etiqueta !== null) mapa[linha.telefone] = linha.etiqueta;
-      if (linha.sub10 !== null) sub[linha.telefone] = linha.sub10;
-    }
+    for (const l of r.rows) { if (l.etiqueta !== null) mapa[l.telefone] = l.etiqueta; if (l.sub10 !== null) sub[l.telefone] = l.sub10; }
     const c = await banco.query("SELECT * FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
     let nomes = [], nomesSub = [];
-    for (const linha of c.rows) {
-      try {
-        if (linha.chave === 'nomesEtiquetas') nomes = JSON.parse(linha.valor);
-        if (linha.chave === 'nomesSub10') nomesSub = JSON.parse(linha.valor);
-      } catch (e) {}
-    }
+    for (const l of c.rows) { try { if (l.chave === 'nomesEtiquetas') nomes = JSON.parse(l.valor); if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor); } catch (e) {} }
     res.json({ mapa, sub, nomes, nomesSub });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-function indiceValido(v) {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null;
-}
+function indiceValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null; }
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
-  try {
-    const telefone = String(req.body.telefone || '');
-    if (!telefone) throw new Error('sem telefone');
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2',
-      [telefone, indiceValido(req.body.etiqueta)]);
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+  try { const t = String(req.body.telefone || ''); if (!t) throw new Error('sem telefone');
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(req.body.etiqueta)]);
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/etiquetas/sub10', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
-  try {
-    const telefone = String(req.body.telefone || '');
-    if (!telefone) throw new Error('sem telefone');
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2',
-      [telefone, indiceValido(req.body.sub10)]);
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+  try { const t = String(req.body.telefone || ''); if (!t) throw new Error('sem telefone');
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(req.body.sub10)]);
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/etiquetas/nomes', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
@@ -131,44 +94,33 @@ app.post('/api/etiquetas/nomes', async (req, res) => {
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
     await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(nomes)]);
     await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(nomesSub)]);
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/etiquetas/importar', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try {
     const mapa = req.body.mapa || {}, sub = req.body.sub || {};
-    const telefones = [...new Set([...Object.keys(mapa), ...Object.keys(sub)])];
-    for (const telefone of telefones) {
-      await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO NOTHING',
-        [telefone, indiceValido(mapa[telefone]), indiceValido(sub[telefone])]);
-    }
+    for (const t of [...new Set([...Object.keys(mapa), ...Object.keys(sub)])])
+      await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO NOTHING', [t, indiceValido(mapa[t]), indiceValido(sub[t])]);
     const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
     if (nomes.length) await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomes)]);
     if (nomesSub.length) await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
-    res.json({ ok: true, importadas: telefones.length });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.get('/webhook', (req, res) => {
-  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === VERIFY_TOKEN) {
-    console.log('webhook verificado');
-    return res.status(200).send(req.query['hub.challenge']);
-  }
+  if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === VERIFY_TOKEN) return res.status(200).send(req.query['hub.challenge']);
   res.sendStatus(403);
 });
 app.post('/webhook', (req, res) => {
   res.sendStatus(200);
   try {
-    console.log('webhook recebido');
     const value = req.body.entry?.[0]?.changes?.[0]?.value;
     if (!value) return;
     for (const msg of value.messages || []) {
       const contato = (value.contacts || []).find(c => c.wa_id === msg.from);
       const conversa = pegarConversa(msg.from, contato?.profile?.name);
-      let texto = '[' + msg.type + ']';
-      let midiaId = null;
+      let texto = '[' + msg.type + ']', midiaId = null;
       if (msg.type === 'text') texto = msg.text.body;
       if (msg.type === 'image') { texto = msg.image.caption || '📷 Foto'; midiaId = msg.image.id; }
       if (msg.type === 'audio') { texto = '🎤 Áudio'; midiaId = msg.audio.id; }
@@ -179,11 +131,9 @@ app.post('/webhook', (req, res) => {
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
       conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Date.now() });
-      console.log('mensagem de', msg.from, texto);
     }
   } catch (e) { console.log('erro no webhook', e.message); }
 });
-
 app.get('/api/midia/:id', async (req, res) => {
   try {
     const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
@@ -197,58 +147,51 @@ app.get('/api/midia/:id', async (req, res) => {
 });
 app.get('/api/conversas', (req, res) => {
   const lista = [...conversas.values()].map(c => {
-    const ultimaCliente = [...c.mensagens].reverse().find(m => m.de === 'cliente');
-    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: ultimaCliente ? ultimaCliente.ts : null };
+    const u = [...c.mensagens].reverse().find(m => m.de === 'cliente');
+    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: u ? u.ts : null };
   });
   lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
   res.json(lista);
 });
-app.get('/api/conversas/:telefone', (req, res) => {
-  res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] });
-});
+app.get('/api/conversas/:telefone', (req, res) => res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] }));
 async function enviarWhats(payload) {
-  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
+  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const dados = await r.json();
   if (!r.ok) throw new Error(dados.error?.message || 'erro ao enviar');
 }
 async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
-  form.append('messaging_product', 'whatsapp');
-  form.append('type', tipoMime);
+  form.append('messaging_product', 'whatsapp'); form.append('type', tipoMime);
   form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
-  const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
-    method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form
-  });
+  const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form });
   const dados = await up.json();
   if (!up.ok) throw new Error(dados.error?.message || 'erro ao subir o arquivo');
   return dados.id;
 }
 app.post('/api/enviar', async (req, res) => {
-  try {
-    await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now() });
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
+    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now() }); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/modelo', async (req, res) => {
+  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
+    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now() }); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.get('/api/qualidade', async (req, res) => {
   try {
-    await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now() });
-    res.json({ ok: true });
+    const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '?fields=quality_rating,display_phone_number,messaging_limit_tier', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const dados = await r.json();
+    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar qualidade');
+    res.json({ qualidade: dados.quality_rating || 'UNKNOWN', numero: dados.display_phone_number || '', limite: dados.messaging_limit_tier || '' });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/api/modelos', async (req, res) => {
   try {
     if (!process.env.WABA_ID) throw new Error('sem WABA_ID no Render');
-    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', {
-      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
-    });
+    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     const dados = await r.json();
-    const aprovados = (dados.data || []).map(m => {
+    res.json((dados.data || []).map(m => {
       const cab = (m.components || []).find(c => c.type === 'HEADER');
       const corpo = (m.components || []).find(c => c.type === 'BODY');
       const rodape = (m.components || []).find(c => c.type === 'FOOTER');
@@ -258,9 +201,8 @@ app.get('/api/modelos', async (req, res) => {
       if (corpo && corpo.text) texto += corpo.text;
       if (rodape && rodape.text) texto += '\n\n' + rodape.text;
       if (botoes && botoes.buttons) texto += '\n\n' + botoes.buttons.map(b => '[ ' + b.text + ' ]').join('  ');
-      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto: texto };
-    });
-    res.json(aprovados);
+      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto };
+    }));
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
@@ -271,20 +213,15 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
     await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now() });
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
-    const telefone = req.query.telefone;
-    const nome = req.query.nome || 'arquivo';
-    const legenda = req.query.legenda || '';
+    const telefone = req.query.telefone, nome = req.query.nome || 'arquivo', legenda = req.query.legenda || '';
     const tipoMime = req.headers['content-type'] || 'application/octet-stream';
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('arquivo vazio');
-    const ehFoto = tipoMime === 'image/jpeg' || tipoMime === 'image/png';
-    const ehVideo = tipoMime === 'video/mp4' || tipoMime === 'video/3gpp';
-    const tipo = ehFoto ? 'image' : (ehVideo ? 'video' : 'document');
+    const tipo = (tipoMime === 'image/jpeg' || tipoMime === 'image/png') ? 'image' : (tipoMime === 'video/mp4' || tipoMime === 'video/3gpp') ? 'video' : 'document';
     const midiaId = await subirMidia(req.body, tipoMime, nome);
     const payload = { messaging_product: 'whatsapp', to: telefone, type: tipo };
     payload[tipo] = { id: midiaId };
@@ -293,257 +230,150 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     await enviarWhats(payload);
     const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now() });
-    res.json({ ok: true });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-app.get('/encoderWorker.js', async (req, res) => {
-  const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
-  res.type('application/javascript').send(await r.text());
-});
-app.get('/OggOpusEncoder.wasm', async (req, res) => {
-  const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm');
-  res.type('application/wasm').send(Buffer.from(await r.arrayBuffer()));
-});
-
-app.get('/funil', (req, res) => res.send(`<!DOCTYPE html>
-<html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Funil de vendas</title>
-<style>
+app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
+app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
+const CSS_BALAO = `.balao{max-width:75%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}.cliente{background:#fff;float:left}.eu{background:#d9fdd3;float:right}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
+const JS_BALAO = `function conteudoBalao(m){
+  if(m.midiaId && m.tipo==='audio') return '<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return '<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
+  if(m.midiaId && m.tipo==='video') return '<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto);
+  if(m.midiaId && m.tipo==='document') return '<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>';
+  return esc(m.texto);
+}`;
+app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
 body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 #topoFunil{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:#fff;border-bottom:1px solid #e9edef}
-#topoFunil h1{font-size:20px;margin:0}
-#topoFunil button{padding:10px 16px;border:0;border-radius:6px;background:#128c7e;color:#fff;cursor:pointer;font-weight:bold}
+#topoFunil h1{font-size:20px;margin:0}#topoFunil button{padding:10px 16px;border:0;border-radius:6px;background:#128c7e;color:#fff;cursor:pointer;font-weight:bold}
 #quadro{display:flex;gap:12px;padding:14px;overflow-x:auto;align-items:flex-start;height:calc(100vh - 110px);box-sizing:border-box}
-.coluna{background:#e9edef;border-radius:10px;width:260px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%}
-.coluna.sobre{outline:3px dashed #128c7e}
-.cabecalho{padding:12px;font-weight:bold;display:flex;align-items:center;gap:8px}
-.bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
+.coluna{background:#e9edef;border-radius:10px;width:260px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%}.coluna.sobre{outline:3px dashed #128c7e}
+.cabecalho{padding:12px;font-weight:bold;display:flex;align-items:center;gap:8px}.bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
 .qtd{margin-left:auto;background:#fff;border-radius:10px;padding:2px 9px;font-size:13px}
 .cartoes{padding:0 10px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:60px}
-.cartao{background:#fff;border-radius:8px;padding:10px;cursor:grab;box-shadow:0 1px 2px rgba(0,0,0,.15)}
-.cartao:active{cursor:grabbing}
-.cartao.arrastando{opacity:.4}
-.nome{font-weight:bold}
-.numero{color:#333;font-size:12px}
-.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.cartao{background:#fff;border-radius:8px;padding:10px;cursor:grab;box-shadow:0 1px 2px rgba(0,0,0,.15)}.cartao.arrastando{opacity:.4}
+.nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
 .vazio{color:#888;font-size:13px;text-align:center;padding:14px 0}
 #modalChat{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:30;align-items:center;justify-content:center}
 #caixaChat{background:#fff;border-radius:12px;width:min(560px,94vw);height:min(640px,92vh);display:flex;flex-direction:column;overflow:hidden}
 #topoChat{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #e9edef;font-weight:bold}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
 #msgsFunil{flex:1;overflow:auto;padding:16px;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-.balao{max-width:75%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}
-.cliente{background:#fff;float:left}
-.eu{background:#d9fdd3;float:right}
-.balao audio{width:240px;max-width:100%}
-.balao img,.balao video{max-width:260px;border-radius:6px;display:block}
+${CSS_BALAO}
 #rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
 #textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
 #btnEnviarFunil{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer;font-weight:bold}
 </style></head><body>
-<div id="topoFunil"><h1>📊 Funil de vendas</h1>
-<span><button onclick="carregarFunil()">🔄 Atualizar</button>
-<button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
+<div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil()">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
 <div id="quadro"></div>
-<div id="modalChat"><div id="caixaChat">
-<div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
-<div id="msgsFunil"></div>
-<div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()">
-<button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div>
-</div></div>
+<div id="modalChat"><div id="caixaChat"><div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
+<div id="msgsFunil"></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
 <script>
-const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function lerLocal(chave, padrao){ try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); } }
-let cacheNomesFunil = lerLocal('nomesEtiquetas', '[]');
-let cacheMapaFunil = lerLocal('etiquetasConversas', '{}');
-function nomesEtiquetas(){ return CORES.map(function(_, i){ return cacheNomesFunil[i] || ('Etiqueta ' + (i + 1)); }); }
-function etiquetasConversas(){ return cacheMapaFunil; }
-function arquivadasConversas(){ try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; } }
-async function carregarEtiquetasBancoFunil(){
-  try{
-    const d = await (await fetch('/api/etiquetas')).json();
-    if(d.semBanco || d.erro) return;
-    if(Object.keys(d.mapa || {}).length || (d.nomes || []).length){
-      cacheMapaFunil = d.mapa || {};
-      if((d.nomes || []).length) cacheNomesFunil = d.nomes;
-      localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapaFunil));
-      localStorage.setItem('nomesEtiquetas', JSON.stringify(cacheNomesFunil));
-    }
-  }catch(e){}
-}
-let arrastandoTel = ''; let chatAtual = ''; let assinaturaChat = '';
-async function carregarFunil(){
-  if(arrastandoTel) return;
-  await carregarEtiquetasBancoFunil();
-  const lista = await (await fetch('/api/conversas')).json();
-  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas(); const arq = arquivadasConversas();
-  const ativas = lista.filter(function(c){ return !arq[c.telefone]; });
-  const colunas = [{ idx: -1, nome: 'Sem etiqueta', cor: '#ccc' }].concat(nomes.map(function(n, i){ return { idx: i, nome: n, cor: CORES[i] }; }));
-  document.getElementById('quadro').innerHTML = colunas.map(function(col){
-    const clientes = ativas.filter(function(c){ return col.idx === -1 ? mapa[c.telefone] === undefined : mapa[c.telefone] === col.idx; });
-    const cartoes = clientes.map(function(c){
-      return '<div class="cartao" draggable="true" data-tel="' + c.telefone + '" onclick="abrirCliente(\\'' + c.telefone + '\\')">' +
-        '<div class="nome">' + esc(c.nome) + '</div><div class="numero">' + esc(c.telefone) + '</div>' +
-        '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div></div>';
-    }).join('');
-    return '<div class="coluna" data-idx="' + col.idx + '"><div class="cabecalho"><span class="bolinha" style="background:' + col.cor + '"></span>' +
-      esc(col.nome) + '<span class="qtd">' + clientes.length + '</span></div>' +
-      '<div class="cartoes">' + (cartoes || '<div class="vazio">Ninguém aqui</div>') + '</div></div>';
-  }).join('');
-  document.querySelectorAll('.cartao').forEach(function(el){
-    el.addEventListener('dragstart', function(){ arrastandoTel = el.dataset.tel; el.classList.add('arrastando'); });
-    el.addEventListener('dragend', function(){ el.classList.remove('arrastando'); arrastandoTel = ''; });
-  });
-  document.querySelectorAll('.coluna').forEach(function(col){
-    col.addEventListener('dragover', function(e){ e.preventDefault(); col.classList.add('sobre'); });
-    col.addEventListener('dragleave', function(){ col.classList.remove('sobre'); });
-    col.addEventListener('drop', function(e){
-      e.preventDefault(); col.classList.remove('sobre');
-      if(!arrastandoTel) return;
-      const idx = Number(col.dataset.idx); const tel = arrastandoTel;
-      if(idx === -1) delete cacheMapaFunil[tel]; else cacheMapaFunil[tel] = idx;
-      localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapaFunil));
-      fetch('/api/etiquetas/conversa', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx === -1 ? null : idx})}).catch(function(){});
-      arrastandoTel = ''; carregarFunil();
-    });
-  });
-}
-function conteudoBalao(m){
-  if(m.midiaId && m.tipo === 'audio') return '<audio controls src="/api/midia/' + m.midiaId + '"></audio>';
-  if(m.midiaId && (m.tipo === 'image' || m.tipo === 'sticker')) return '<img src="/api/midia/' + m.midiaId + '">' + esc(m.texto);
-  if(m.midiaId && m.tipo === 'video') return '<video controls src="/api/midia/' + m.midiaId + '"></video>' + esc(m.texto);
-  if(m.midiaId && m.tipo === 'document') return '<a href="/api/midia/' + m.midiaId + '" target="_blank">' + esc(m.texto) + '</a>';
-  return esc(m.texto);
-}
-async function carregarChatFunil(){
-  if(!chatAtual) return;
-  const c = await (await fetch('/api/conversas/' + chatAtual)).json();
-  document.getElementById('tituloChat').textContent = c.nome + ' (' + c.telefone + ')';
-  const assinatura = chatAtual + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
-  if(assinatura !== assinaturaChat){
-    assinaturaChat = assinatura;
-    document.getElementById('msgsFunil').innerHTML = c.mensagens.map(function(m){ return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>'; }).join('');
-    const box = document.getElementById('msgsFunil'); box.scrollTop = box.scrollHeight;
-  }
-}
-function abrirCliente(tel){ chatAtual = tel; assinaturaChat = ''; document.getElementById('modalChat').style.display = 'flex'; carregarChatFunil(); document.getElementById('textoFunil').focus(); }
-function fecharChatFunil(){ chatAtual = ''; document.getElementById('modalChat').style.display = 'none'; carregarFunil(); }
-document.getElementById('modalChat').addEventListener('click', function(e){ if(e.target === this) fecharChatFunil(); });
-async function enviarFunil(){
-  const texto = document.getElementById('textoFunil').value.trim();
-  if(!chatAtual || !texto) return;
-  const r = await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})});
-  const d = await r.json();
-  if(d.erro) return alert(d.erro);
-  document.getElementById('textoFunil').value = ''; carregarChatFunil();
-}
-carregarFunil();
-setInterval(function(){ carregarFunil(); carregarChatFunil(); }, 5000);
+function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
+let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}');
+function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
+function arquivadasConversas(){return lerLocal('arquivadasConversas','{}')}
+async function carregarEtiquetasBancoFunil(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
+if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
+localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
+let arrastandoTel='',chatAtual='',assinaturaChat='';
+async function carregarFunil(){if(arrastandoTel)return;await carregarEtiquetasBancoFunil();
+const lista=await(await fetch('/api/conversas')).json(),nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
+const ativas=lista.filter(function(c){return !arq[c.telefone]});
+const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#ccc'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
+document.getElementById('quadro').innerHTML=colunas.map(function(col){
+const clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx});
+const cartoes=clientes.map(function(c){return '<div class="cartao" draggable="true" data-tel="'+c.telefone+'" onclick="abrirCliente(\\''+c.telefone+'\\')"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('');
+return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
+document.querySelectorAll('.cartao').forEach(function(el){el.addEventListener('dragstart',function(){arrastandoTel=el.dataset.tel;el.classList.add('arrastando')});
+el.addEventListener('dragend',function(){el.classList.remove('arrastando');arrastandoTel=''})});
+document.querySelectorAll('.coluna').forEach(function(col){
+col.addEventListener('dragover',function(e){e.preventDefault();col.classList.add('sobre')});
+col.addEventListener('dragleave',function(){col.classList.remove('sobre')});
+col.addEventListener('drop',function(e){e.preventDefault();col.classList.remove('sobre');if(!arrastandoTel)return;
+const idx=Number(col.dataset.idx),tel=arrastandoTel;
+if(idx===-1)delete cacheMapaFunil[tel];else cacheMapaFunil[tel]=idx;
+localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
+fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})}).catch(function(){});
+arrastandoTel='';carregarFunil()})});}
+${JS_BALAO}
+async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual)).json();
+document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
+const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
+if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
+const b=document.getElementById('msgsFunil');b.scrollTop=b.scrollHeight;}}
+function abrirCliente(t){chatAtual=t;assinaturaChat='';document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
+function fecharChatFunil(){chatAtual='';document.getElementById('modalChat').style.display='none';carregarFunil()}
+document.getElementById('modalChat').addEventListener('click',function(e){if(e.target===this)fecharChatFunil()});
+async function enviarFunil(){const texto=document.getElementById('textoFunil').value.trim();if(!chatAtual||!texto)return;
+const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})})).json();
+if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
+carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
-
-app.get('/', (req, res) => res.send(`<!DOCTYPE html>
-<html lang="pt-BR"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Painel 1773</title>
-<style>
+app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Painel 1773</title><style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
-#filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}
-#filtroEtiqueta button{width:100%;box-sizing:border-box}
+#filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}#filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
-#listaFiltro,#listaFiltroSub10{margin-top:6px}
-#busca{width:100%;box-sizing:border-box;margin-top:8px}
-#lista{flex:1;overflow:auto}
-#chat{flex:1;display:flex;flex-direction:column}
-.item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
-.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}
+#listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
+#lista{flex:1;overflow:auto}#chat{flex:1;display:flex;flex-direction:column}
+.item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}.item:hover{background:#f5f6f6}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
-.numero{color:#333;font-size:12px}
+.nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
-.sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
-@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
-.prazo{font-size:12px;font-weight:bold;margin-top:2px}
-.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
-.item:hover{background:#f5f6f6}
-.nome{font-weight:bold}
-.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
+.prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
 #msgs{flex:1;overflow:auto;padding:16px;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
-.balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}
-.cliente{background:#fff;float:left}.eu{background:#d9fdd3;float:right}
-.balao audio{width:240px;max-width:100%}
-.balao img,.balao video{max-width:260px;border-radius:6px;display:block}
+${CSS_BALAO}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
-#btnGravar{background:#128c7e}#btnGravar.gravando{background:#e53935}
-#btnAnexar{background:#546e7a}#btnSirene{background:#e53935}#btnArquivar{background:#546e7a}
-#btnMenu{background:#546e7a;font-size:16px;font-weight:bold}#btnFunil{background:#00897b}
+#rodape button,#rodape input{padding:6px 10px;font-size:13px}
+#btnGravar{background:#128c7e}#btnGravar.gravando{background:#e53935}#btnAnexar{background:#546e7a}
+#btnSirene{background:#e53935}#btnArquivar{background:#546e7a}#btnMenu{background:#546e7a;font-size:16px;font-weight:bold}
+#btnFunil{background:#00897b}#btnDisparo{background:#128c7e}#btnEtiquetas{background:#7c4dff}
 #menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:260px;max-height:80vh;overflow:auto}
-#menuTopo.aberto{display:flex}
-#menuTopo button{width:100%;box-sizing:border-box;text-align:center}
-#relogioDigital{display:block;text-align:center}
+#menuTopo.aberto{display:flex}#menuTopo button{width:100%;box-sizing:border-box;text-align:center}
 .bolinhaEtiqueta{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-2px;flex-shrink:0}
 #etiquetaConversa,#sub10Conversa,#modeloBtn,#modeloDisparoBtn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
 #modeloDisparoBtn{width:100%;box-sizing:border-box;text-align:left}
-.listaEtiquetas{display:none;flex-direction:column;gap:4px}
-.listaEtiquetas.aberta{display:flex}
+.listaEtiquetas{display:none;flex-direction:column;gap:4px}.listaEtiquetas.aberta{display:flex}
 .listaTopo{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:240px;max-height:80vh;overflow:auto}
 .listaTopo button{width:100%;box-sizing:border-box}
 .listaModelosBox{position:absolute;right:0;bottom:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:260px;max-height:60vh;overflow:auto}
-.listaModelosBox button{width:100%;box-sizing:border-box}
-#listaModelosDisparo{margin-top:6px}
-#listaModelosDisparo button{width:100%;box-sizing:border-box}
+.listaModelosBox button,#listaModelosDisparo button{width:100%;box-sizing:border-box}#listaModelosDisparo{margin-top:6px}
 .previaModelo{display:none;position:absolute;right:272px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
-.previaModelo .previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
 #previaModeloDisparo{display:none;background:#d9fdd3;color:#111;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
-#previaModeloDisparo .previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
-.opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}
-.opcaoEtiqueta:hover{background:#f5f6f6}
+.previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
+.opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}.opcaoEtiqueta:hover{background:#f5f6f6}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-#btnDisparo{background:#128c7e}#btnEtiquetas{background:#7c4dff}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
 .caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
-.caixa h2{margin:0 0 6px}.caixa p{color:#666;font-size:14px;margin:0 0 14px}
-.caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
-#numeros{width:100%;height:140px;box-sizing:border-box}
-#destinoDisparo{width:100%;box-sizing:border-box}
-.linhaLista{display:flex;gap:8px}
-.linhaLista input,.linhaLista select{flex:1;min-width:0}
-.linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}
-.bolinha{width:22px;height:22px;border-radius:50%;flex-shrink:0}
-.linhaEtiqueta input{flex:1}
+.caixa h2{margin:0 0 6px}.caixa p{color:#666;font-size:14px;margin:0 0 14px}.caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
+#numeros{width:100%;height:140px;box-sizing:border-box}#destinoDisparo{width:100%;box-sizing:border-box}
+.linhaLista{display:flex;gap:8px}.linhaLista input,.linhaLista select{flex:1;min-width:0}
+.linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}.bolinha{width:22px;height:22px;border-radius:50%;flex-shrink:0}.linhaEtiqueta input{flex:1}
 #progresso{margin-top:14px;font-size:14px;white-space:pre-wrap}
-#barraFundo{display:none;height:12px;background:#eee;border-radius:6px;margin-top:10px;overflow:hidden}
-#barra{height:100%;width:0;background:#25d366;transition:width .3s}
-.botoes{display:flex;gap:10px;margin-top:18px}.botoes button{flex:1}
-.btnFechar{background:#999}#btnApagarLista{background:#e53935}
+#barraFundo{display:none;height:12px;background:#eee;border-radius:6px;margin-top:10px;overflow:hidden}#barra{height:100%;width:0;background:#25d366;transition:width .3s}
+.botoes{display:flex;gap:10px;margin-top:18px}.botoes button{flex:1}.btnFechar{background:#999}#btnApagarLista{background:#e53935}
 button:disabled{opacity:.5;cursor:default}
 @media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
-<div id="coluna">
-<div id="filtroEtiqueta">
-<button id="filtroBtn" onclick="alternarListaFiltro()"></button>
-<span id="listaFiltro" class="listaEtiquetas"></span>
-<button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button>
-<span id="listaFiltroSub10" class="listaEtiquetas"></span>
+<div id="coluna"><div id="filtroEtiqueta">
+<button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
+<button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
-</div>
-<div id="lista"></div>
-</div>
+</div><div id="qualidadeNumero" style="padding:12px;border-bottom:1px solid #e9edef;font-weight:bold">🚨 Qualidade do número: carregando...</div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
-<span id="caixaEtiqueta" style="position:relative">
-<button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
-<span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
-<span id="caixaSub10" style="position:relative">
-<button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
-<span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
+<span id="caixaEtiqueta" style="position:relative"><button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button><span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
+<span id="caixaSub10" style="position:relative"><button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button><span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
@@ -555,612 +385,278 @@ button:disabled{opacity:.5;cursor:default}
 </span></span></div>
 <div id="msgs"></div>
 <div id="rodape">
-<input type="hidden" id="telefone">
-<input id="texto" placeholder="Digite a mensagem">
+<input type="hidden" id="telefone"><input id="texto" placeholder="Digite a mensagem">
 <button onclick="enviar()">Enviar</button>
 <button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
 <input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
 <button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
-<span id="caixaModelo" style="position:relative">
-<button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button>
-<span id="listaModelos" class="listaEtiquetas listaModelosBox"></span>
-<span id="previaModelo" class="previaModelo"></span>
-</span>
+<span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
-
-<div id="modalEtiquetas" class="modal"><div class="caixa">
-<h2>🏷️ Minhas 10 etiquetas</h2>
+<div id="modalEtiquetas" class="modal"><div class="caixa"><h2>🏷️ Minhas 10 etiquetas</h2>
 <p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e clica no botão de etiquetas no topo, do lado do relógio.</p>
-<div id="camposEtiquetas"></div>
-<label id="tituloSub10">Dentro da etiqueta 10</label>
-<p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p>
-<div id="camposSub10"></div>
-<div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
-<button onclick="salvarEtiquetas()">Salvar nomes</button></div>
-</div></div>
-
-<div id="modal" class="modal"><div class="caixa">
-<h2>📣 Disparo em massa</h2>
+<div id="camposEtiquetas"></div><label id="tituloSub10">Dentro da etiqueta 10</label>
+<p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p><div id="camposSub10"></div>
+<div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button><button onclick="salvarEtiquetas()">Salvar nomes</button></div></div></div>
+<div id="modal" class="modal"><div class="caixa"><h2>📣 Disparo em massa</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
-<label>🎯 Disparar para</label>
-<select id="destinoDisparo" onchange="mudouDestino()"></select>
-<p id="avisoDestino" style="margin-top:6px"></p>
-<div id="parteManual">
-<label>📋 Minhas listas salvas</label>
-<div class="linhaLista">
-<select id="listasSalvas"><option value="">Nenhuma lista salva</option></select>
-<button onclick="carregarListaSalva()">Carregar</button>
-<button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button></div>
-<label>Números, um por linha (pode colar da planilha)</label>
-<textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
-<label>Ou escolher arquivo CSV da planilha</label>
-<input type="file" id="arquivo" accept=".csv,.txt" onchange="lerArquivo(this)">
-<label>Salvar esses números como lista</label>
-<div class="linhaLista">
-<input id="nomeLista" placeholder="ex: Clientes julho">
-<button onclick="salvarLista()">💾 Salvar lista</button></div>
-</div>
-<label>Modelo aprovado</label>
-<span id="caixaModeloDisparo">
-<button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button>
-<span id="listaModelosDisparo" class="listaEtiquetas"></span>
-<div id="previaModeloDisparo"></div>
-</span>
-<div id="barraFundo"><div id="barra"></div></div>
-<div id="progresso"></div>
-<div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button>
-<button id="btnDisparar" onclick="disparar()">Disparar</button></div>
-</div></div>
-
+<label>🎯 Disparar para</label><select id="destinoDisparo" onchange="mudouDestino()"></select><p id="avisoDestino" style="margin-top:6px"></p>
+<div id="parteManual"><label>📋 Minhas listas salvas</label>
+<div class="linhaLista"><select id="listasSalvas"><option value="">Nenhuma lista salva</option></select><button onclick="carregarListaSalva()">Carregar</button><button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button></div>
+<label>Números, um por linha (pode colar da planilha)</label><textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
+<label>Ou escolher arquivo CSV da planilha</label><input type="file" id="arquivo" accept=".csv,.txt" onchange="lerArquivo(this)">
+<label>Salvar esses números como lista</label><div class="linhaLista"><input id="nomeLista" placeholder="ex: Clientes julho"><button onclick="salvarLista()">💾 Salvar lista</button></div></div>
+<label>Modelo aprovado</label><span id="caixaModeloDisparo"><button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button><span id="listaModelosDisparo" class="listaEtiquetas"></span><div id="previaModeloDisparo"></div></span>
+<div id="barraFundo"><div id="barra"></div></div><div id="progresso"></div>
+<div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button><button id="btnDisparar" onclick="disparar()">Disparar</button></div></div></div>
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
-let atual = ''; let listaAtual = []; let verArquivadas = false;
-let filtroValor = 'todas'; let filtroSubValor = 'todas';
-let audioCtx = null; let ultimaSirene = 0;
-let modelosLista = []; let modeloEscolhido = ''; let modeloDisparoEscolhido = '';
-document.addEventListener('click', function(e){
-  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  if(audioCtx.state === 'suspended') audioCtx.resume();
-  const menu = document.getElementById('menuTopo');
-  if(menu.classList.contains('aberto') && !e.target.closest('#menuTopo') && !e.target.closest('#btnMenu')) menu.classList.remove('aberto');
-  if(!e.target.closest('#filtroEtiqueta')){
-    document.getElementById('listaFiltro').classList.remove('aberta');
-    document.getElementById('listaFiltroSub10').classList.remove('aberta');
-  }
-  if(!e.target.closest('#caixaEtiqueta')) document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  if(!e.target.closest('#caixaSub10')) document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  if(!e.target.closest('#caixaModelo')){ document.getElementById('listaModelos').classList.remove('aberta'); esconderPrevia(); }
-  if(!e.target.closest('#caixaModeloDisparo')) document.getElementById('listaModelosDisparo').classList.remove('aberta');
-});
-function alternarMenu(e){ e.stopPropagation(); document.getElementById('menuTopo').classList.toggle('aberto'); }
-function fecharMenu(){
-  document.getElementById('menuTopo').classList.remove('aberto');
-  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  document.getElementById('listaSub10Conversa').classList.remove('aberta');
-}
-function alternarListaEtiquetas(){ document.getElementById('listaSub10Conversa').classList.remove('aberta'); document.getElementById('listaEtiquetasConversa').classList.toggle('aberta'); }
-function alternarListaSub10(){ document.getElementById('listaEtiquetasConversa').classList.remove('aberta'); document.getElementById('listaSub10Conversa').classList.toggle('aberta'); }
-function alternarListaFiltro(){ document.getElementById('listaFiltroSub10').classList.remove('aberta'); document.getElementById('listaFiltro').classList.toggle('aberta'); }
-function alternarListaFiltroSub10(){ document.getElementById('listaFiltro').classList.remove('aberta'); document.getElementById('listaFiltroSub10').classList.toggle('aberta'); }
-function alternarListaModelos(){ document.getElementById('listaModelos').classList.toggle('aberta'); if(!document.getElementById('listaModelos').classList.contains('aberta')) esconderPrevia(); }
-function alternarListaModelosDisparo(){ document.getElementById('listaModelosDisparo').classList.toggle('aberta'); }
-function mostrarPrevia(i){
-  const m = modelosLista[i]; if(!m) return;
-  const caixa = document.getElementById('previaModelo');
-  caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(m.texto || '(sem texto)');
-  caixa.style.display = 'block';
-}
-function esconderPrevia(){ document.getElementById('previaModelo').style.display = 'none'; }
-function mostrarPreviaDisparo(i){
-  const m = modelosLista[i]; if(!m) return;
-  const caixa = document.getElementById('previaModeloDisparo');
-  caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(m.texto || '(sem texto)');
-  caixa.style.display = 'block';
-}
-function escolherModelo(i){
-  const m = modelosLista[i]; if(!m) return;
-  modeloEscolhido = m.nome;
-  document.getElementById('modeloBtn').textContent = m.nome + ' ▾';
-  document.getElementById('listaModelos').classList.remove('aberta');
-  esconderPrevia();
-}
-function escolherModeloDisparo(i){
-  const m = modelosLista[i]; if(!m) return;
-  modeloDisparoEscolhido = m.nome;
-  document.getElementById('modeloDisparoBtn').textContent = m.nome + ' ▾';
-  document.getElementById('listaModelosDisparo').classList.remove('aberta');
-  mostrarPreviaDisparo(i);
-}
-function montarModelos(){
-  const botoes = modelosLista.length
-    ? modelosLista.map(function(m, i){
-        return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia(' + i + ')" onmouseleave="esconderPrevia()" onclick="escolherModelo(' + i + ')">' + esc(m.nome) + '</button>';
-      }).join('')
-    : '<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
-  document.getElementById('listaModelos').innerHTML = botoes;
-  document.getElementById('listaModelosDisparo').innerHTML = modelosLista.length
-    ? modelosLista.map(function(m, i){
-        return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo(' + i + ')" onclick="escolherModeloDisparo(' + i + ')">' + esc(m.nome) + '</button>';
-      }).join('')
-    : '<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
-  if(!modeloEscolhido) document.getElementById('modeloBtn').textContent = 'Escolhe o modelo ▾';
-  if(!modeloDisparoEscolhido) document.getElementById('modeloDisparoBtn').textContent = 'Escolhe o modelo ▾';
-}
-function tocarSirene(){
-  if(!audioCtx || audioCtx.state !== 'running') return;
-  const t0 = audioCtx.currentTime;
-  const osc = audioCtx.createOscillator(); const ganho = audioCtx.createGain();
-  osc.type = 'sine'; ganho.gain.value = 0.25;
-  osc.connect(ganho); ganho.connect(audioCtx.destination);
-  for(let i = 0; i < 6; i++) osc.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
-  osc.start(t0); osc.stop(t0 + 3);
-}
-function testarSirene(){ if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume().then(function(){ tocarSirene(); }); }
-function verificarSirene(){
-  const arq = arquivadasConversas();
-  const atrasada = listaAtual.some(function(c){ return !arq[c.telefone] && c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000; });
-  if(atrasada && Date.now() - ultimaSirene > 30 * 1000){ ultimaSirene = Date.now(); tocarSirene(); }
-}
-const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
+let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='';
+const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
-function bolinha(cor){ return '<span class="bolinhaEtiqueta" style="background:' + cor + '"></span>'; }
-function estiloOpcao(i){ return ' style="background:' + CORES[i] + ';color:' + (i === 2 ? '#333' : '#fff') + ';font-weight:bold"'; }
-function pintarSelect(id){
-  const sel = document.getElementById(id); if(!sel) return;
-  if(sel.value !== '' && !isNaN(Number(sel.value))){
-    const i = Number(sel.value);
-    sel.style.background = CORES[i]; sel.style.color = i === 2 ? '#333' : '#fff'; sel.style.fontWeight = 'bold';
-  }else{ sel.style.background = ''; sel.style.color = ''; sel.style.fontWeight = ''; }
-}
-function lerLocal(chave, padrao){ try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); } }
-let cacheNomes = lerLocal('nomesEtiquetas', '[]');
-let cacheNomesSub = lerLocal('nomesSub10', '[]');
-let cacheMapa = lerLocal('etiquetasConversas', '{}');
-let cacheSub = lerLocal('sub10Conversas', '{}');
-function backupEtiquetasLocal(){
-  localStorage.setItem('nomesEtiquetas', JSON.stringify(cacheNomes));
-  localStorage.setItem('nomesSub10', JSON.stringify(cacheNomesSub));
-  localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapa));
-  localStorage.setItem('sub10Conversas', JSON.stringify(cacheSub));
-}
-function postEtiquetas(rota, corpo){ fetch(rota, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){}); }
-async function carregarEtiquetasBanco(){
-  try{
-    const d = await (await fetch('/api/etiquetas')).json();
-    if(d.semBanco || d.erro) return;
-    const bancoVazio = !Object.keys(d.mapa || {}).length && !Object.keys(d.sub || {}).length && !(d.nomes || []).length && !(d.nomesSub || []).length;
-    const localTem = Object.keys(cacheMapa).length || Object.keys(cacheSub).length || cacheNomes.length || cacheNomesSub.length;
-    if(bancoVazio && localTem){
-      await fetch('/api/etiquetas/importar', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
-    }else if(!bancoVazio){
-      cacheMapa = d.mapa || {}; cacheSub = d.sub || {};
-      if((d.nomes || []).length) cacheNomes = d.nomes;
-      if((d.nomesSub || []).length) cacheNomesSub = d.nomesSub;
-      backupEtiquetasLocal();
-    }
-    montarFiltro(); montarSelectConversa(); carregarLista();
-  }catch(e){}
-}
-function nomesEtiquetas(){ return CORES.map(function(_, i){ return cacheNomes[i] || ('Etiqueta ' + (i + 1)); }); }
-function etiquetasConversas(){ return cacheMapa; }
-function nomesSub10(){ return CORES.map(function(_, i){ return cacheNomesSub[i] || ('Mario Lopes ' + (i + 1)); }); }
-function sub10Conversas(){ return cacheSub; }
-function lidasConversas(){ try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; } }
-function arquivadasConversas(){ try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; } }
-function atualizarBtnArquivar(){
-  const btn = document.getElementById('btnArquivar');
-  btn.style.display = atual ? '' : 'none';
-  btn.textContent = arquivadasConversas()[atual] ? '🗄️ Desarquivar' : '🗄️ Arquivar';
-}
-function alternarArquivar(){
-  if(!atual) return;
-  const arq = arquivadasConversas();
-  if(arq[atual]) delete arq[atual]; else arq[atual] = true;
-  localStorage.setItem('arquivadasConversas', JSON.stringify(arq));
-  atualizarBtnArquivar(); carregarLista();
-}
-function alternarVerArquivadas(){ verArquivadas = !verArquivadas; carregarLista(); }
-function formatarDuracao(ms){
-  const seg = Math.max(0, Math.floor(ms / 1000));
-  return String(Math.floor(seg / 3600)).padStart(2,'0') + ':' + String(Math.floor((seg % 3600) / 60)).padStart(2,'0') + ':' + String(seg % 60).padStart(2,'0');
-}
+function bolinha(cor){return '<span class="bolinhaEtiqueta" style="background:'+cor+'"></span>'}
+function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
+let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}');
+function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomes[i]||('Etiqueta '+(i+1))})}
+function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
+function lidasConversas(){return lerLocal('lidasConversas','{}')}
+function arquivadasConversas(){return lerLocal('arquivadasConversas','{}')}
+function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
+function postEtiquetas(rota,corpo){fetch(rota,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){})}
+document.addEventListener('click',function(e){
+if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+if(audioCtx.state==='suspended')audioCtx.resume();
+const menu=document.getElementById('menuTopo');
+if(menu.classList.contains('aberto')&&!e.target.closest('#menuTopo')&&!e.target.closest('#btnMenu'))menu.classList.remove('aberto');
+if(!e.target.closest('#filtroEtiqueta')){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.remove('aberta')}
+if(!e.target.closest('#caixaEtiqueta'))document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+if(!e.target.closest('#caixaSub10'))document.getElementById('listaSub10Conversa').classList.remove('aberta');
+if(!e.target.closest('#caixaModelo')){document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
+if(!e.target.closest('#caixaModeloDisparo'))document.getElementById('listaModelosDisparo').classList.remove('aberta');});
+function alternarMenu(e){e.stopPropagation();document.getElementById('menuTopo').classList.toggle('aberto')}
+function fecharMenu(){document.getElementById('menuTopo').classList.remove('aberto');document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta')}
+function alternarListaEtiquetas(){document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasConversa').classList.toggle('aberta')}
+function alternarListaSub10(){document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.toggle('aberta')}
+function alternarListaFiltro(){document.getElementById('listaFiltroSub10').classList.remove('aberta');document.getElementById('listaFiltro').classList.toggle('aberta')}
+function alternarListaFiltroSub10(){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.toggle('aberta')}
+function alternarListaModelos(){document.getElementById('listaModelos').classList.toggle('aberta');if(!document.getElementById('listaModelos').classList.contains('aberta'))esconderPrevia()}
+function alternarListaModelosDisparo(){document.getElementById('listaModelosDisparo').classList.toggle('aberta')}
+function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(m.texto||'(sem texto)');c.style.display='block'}
+function esconderPrevia(){document.getElementById('previaModelo').style.display='none'}
+function mostrarPreviaDisparo(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModeloDisparo');c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(m.texto||'(sem texto)');c.style.display='block'}
+function escolherModelo(i){const m=modelosLista[i];if(!m)return;modeloEscolhido=m.nome;document.getElementById('modeloBtn').textContent=m.nome+' ▾';document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
+function escolherModeloDisparo(i){const m=modelosLista[i];if(!m)return;modeloDisparoEscolhido=m.nome;document.getElementById('modeloDisparoBtn').textContent=m.nome+' ▾';document.getElementById('listaModelosDisparo').classList.remove('aberta');mostrarPreviaDisparo(i)}
+function montarModelos(){
+document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Escolhe o modelo ▾';
+if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';}
+async function carregarModelos(){try{const r=await fetch('/api/modelos'),lista=await r.json();
+if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos()}
+catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message}}
+async function carregarQualidade(){try{const d=await(await fetch('/api/qualidade')).json(),el=document.getElementById('qualidadeNumero');
+if(d.erro){el.textContent='🚨 Qualidade: erro';return}
+const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
+el.textContent='🚨 Qualidade do número: '+(mapa[d.qualidade]||d.qualidade)}catch(e){}}
+function tocarSirene(){if(!audioCtx||audioCtx.state!=='running')return;const t0=audioCtx.currentTime,osc=audioCtx.createOscillator(),g=audioCtx.createGain();
+osc.type='sine';g.gain.value=0.25;osc.connect(g);g.connect(audioCtx.destination);
+for(let i=0;i<6;i++)osc.frequency.setValueAtTime(i%2?700:1200,t0+i*0.5);osc.start(t0);osc.stop(t0+3)}
+function testarSirene(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();audioCtx.resume().then(tocarSirene)}
+function verificarSirene(){const arq=arquivadasConversas();
+const atrasada=listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000});
+if(atrasada&&Date.now()-ultimaSirene>30*1000){ultimaSirene=Date.now();tocarSirene()}}
+async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
+const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
+const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length;
+if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
+else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
+montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
+function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}
+function alternarArquivar(){if(!atual)return;const a=arquivadasConversas();if(a[atual])delete a[atual];else a[atual]=true;localStorage.setItem('arquivadasConversas',JSON.stringify(a));atualizarBtnArquivar();carregarLista()}
+function alternarVerArquivadas(){verArquivadas=!verArquivadas;carregarLista()}
+function formatarDuracao(ms){const s=Math.max(0,Math.floor(ms/1000));return String(Math.floor(s/3600)).padStart(2,'0')+':'+String(Math.floor(s%3600/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
 function atualizarPrazos(){
-  document.querySelectorAll('.cronometro').forEach(function(el){ el.textContent = '⏱ Parada há ' + formatarDuracao(Date.now() - Number(el.dataset.ts)); });
-  document.querySelectorAll('.contagem24').forEach(function(el){
-    const falta = Number(el.dataset.ts) + 24 * 60 * 60 * 1000 - Date.now();
-    if(falta <= 0){ el.textContent = '⏰ 24h vencido'; el.classList.remove('falta'); el.classList.add('vencido'); }
-    else{ el.textContent = '⏳ Faltam ' + formatarDuracao(falta) + ' p/ 24h'; el.style.color = falta < 60 * 60 * 1000 ? '#c62828' : ''; }
-  });
-}
-function montarFiltro(){
-  const nomes = nomesEtiquetas(); const btn = document.getElementById('filtroBtn');
-  if(filtroValor === 'todas') btn.innerHTML = '🏷️ Todas as conversas ▾';
-  else if(filtroValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem etiqueta ▾';
-  else btn.innerHTML = bolinha(CORES[Number(filtroValor)]) + esc(nomes[Number(filtroValor)]) + ' ▾';
-  document.getElementById('listaFiltro').innerHTML =
-    '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas</button>' +
-    '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">' + bolinha('#ccc') + 'Sem etiqueta</button>' +
-    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherFiltro(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
-  montarFiltroSub10();
-}
-function escolherFiltro(v){ filtroValor = String(v); document.getElementById('listaFiltro').classList.remove('aberta'); montarFiltro(); carregarLista(); }
-function montarFiltroSub10(){
-  const nomes = nomesSub10(); const btn = document.getElementById('filtroSub10Btn');
-  if(filtroSubValor === 'todas') btn.innerHTML = '↳ Todas de dentro da 10 ▾';
-  else if(filtroSubValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem marcação dentro da 10 ▾';
-  else btn.innerHTML = bolinha(CORES[Number(filtroSubValor)]) + esc(nomes[Number(filtroSubValor)]) + ' ▾';
-  document.getElementById('listaFiltroSub10').innerHTML =
-    '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10</button>' +
-    '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">' + bolinha('#ccc') + 'Sem marcação dentro da 10</button>' +
-    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
-  btn.style.display = filtroValor === '9' ? '' : 'none';
-  if(filtroValor !== '9') document.getElementById('listaFiltroSub10').classList.remove('aberta');
-}
-function escolherFiltroSub10(v){ filtroSubValor = String(v); document.getElementById('listaFiltroSub10').classList.remove('aberta'); montarFiltroSub10(); carregarLista(); }
-function montarSelectConversa(){
-  const nomes = nomesEtiquetas(); const btn = document.getElementById('etiquetaConversa');
-  const idx = atual ? etiquetasConversas()[atual] : undefined;
-  btn.innerHTML = idx !== undefined ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾' : bolinha('#ccc') + 'Todas Etiquetas ▾';
-  btn.style.display = atual ? '' : 'none';
-  if(!atual) document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  document.getElementById('listaEtiquetasConversa').innerHTML =
-    '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Todas Etiquetas</button>' +
-    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
-  montarSelectSub10();
-}
-function montarSelectSub10(){
-  const btn = document.getElementById('sub10Conversa');
-  const idx = atual ? sub10Conversas()[atual] : undefined;
-  btn.innerHTML = idx !== undefined ? bolinha(CORES[idx]) + esc(nomesSub10()[idx]) + ' ▾' : bolinha('#ccc') + 'Sem marcação ▾';
-  const eh10 = atual && etiquetasConversas()[atual] === 9;
-  btn.style.display = eh10 ? '' : 'none';
-  if(!eh10) document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  document.getElementById('listaSub10Conversa').innerHTML =
-    '<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">' + bolinha('#ccc') + 'Sem marcação</button>' +
-    nomesSub10().map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
-}
-function escolherEtiqueta(v){
-  if(!atual) return;
-  if(v === '') delete cacheMapa[atual]; else cacheMapa[atual] = Number(v);
-  backupEtiquetasLocal();
-  postEtiquetas('/api/etiquetas/conversa', {telefone: atual, etiqueta: v === '' ? null : Number(v)});
-  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  montarSelectConversa(); carregarLista();
-}
-function escolherSub10(v){
-  if(!atual) return;
-  if(v === '') delete cacheSub[atual]; else cacheSub[atual] = Number(v);
-  backupEtiquetasLocal();
-  postEtiquetas('/api/etiquetas/sub10', {telefone: atual, sub10: v === '' ? null : Number(v)});
-  document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  montarSelectSub10(); carregarLista();
-}
-function abrirEtiquetas(){
-  const nomes = nomesEtiquetas();
-  document.getElementById('camposEtiquetas').innerHTML = nomes.map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span><input id="etiquetaNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
-  }).join('');
-  document.getElementById('tituloSub10').textContent = 'Dentro da ' + nomes[9];
-  document.getElementById('camposSub10').innerHTML = nomesSub10().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span><input id="sub10Nome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
-  }).join('');
-  document.getElementById('modalEtiquetas').style.display = 'flex';
-}
-function fecharEtiquetas(){ document.getElementById('modalEtiquetas').style.display = 'none'; }
+document.querySelectorAll('.cronometro').forEach(function(el){el.textContent='⏱ Parada há '+formatarDuracao(Date.now()-Number(el.dataset.ts))});
+document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
+if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
+else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
+function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('')}
+function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
+btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ▾':bolinha(CORES[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ▾';
+document.getElementById('listaFiltro').innerHTML=opcoesEtiquetas('escolherFiltro','<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta</button>');
+montarFiltroSub10()}
+function escolherFiltro(v){filtroValor=String(v);document.getElementById('listaFiltro').classList.remove('aberta');montarFiltro();carregarLista()}
+function montarFiltroSub10(){const nomes=nomesSub10(),btn=document.getElementById('filtroSub10Btn');
+btn.innerHTML=filtroSubValor==='todas'?'↳ Todas de dentro da 10 ▾':filtroSubValor==='sem'?bolinha('#ccc')+'Sem marcação dentro da 10 ▾':bolinha(CORES[Number(filtroSubValor)])+esc(nomes[Number(filtroSubValor)])+' ▾';
+document.getElementById('listaFiltroSub10').innerHTML='<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10</button><button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">'+bolinha('#ccc')+'Sem marcação dentro da 10</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('');
+btn.style.display=filtroValor==='9'?'':'none';if(filtroValor!=='9')document.getElementById('listaFiltroSub10').classList.remove('aberta')}
+function escolherFiltroSub10(v){filtroSubValor=String(v);document.getElementById('listaFiltroSub10').classList.remove('aberta');montarFiltroSub10();carregarLista()}
+function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa'),idx=atual?cacheMapa[atual]:undefined;
+btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+esc(nomesEtiquetas()[idx])+' ▾':bolinha('#ccc')+'Todas Etiquetas ▾';
+btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+document.getElementById('listaEtiquetasConversa').innerHTML=opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>');
+montarSelectSub10()}
+function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?cacheSub[atual]:undefined;
+btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+esc(nomesSub10()[idx])+' ▾':bolinha('#ccc')+'Sem marcação ▾';
+const eh10=atual&&cacheMapa[atual]===9;btn.style.display=eh10?'':'none';if(!eh10)document.getElementById('listaSub10Conversa').classList.remove('aberta');
+document.getElementById('listaSub10Conversa').innerHTML='<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('')}
+function escolherEtiqueta(v){if(!atual)return;if(v==='')delete cacheMapa[atual];else cacheMapa[atual]=Number(v);backupEtiquetasLocal();
+postEtiquetas('/api/etiquetas/conversa',{telefone:atual,etiqueta:v===''?null:Number(v)});
+document.getElementById('listaEtiquetasConversa').classList.remove('aberta');montarSelectConversa();carregarLista()}
+function escolherSub10(v){if(!atual)return;if(v==='')delete cacheSub[atual];else cacheSub[atual]=Number(v);backupEtiquetasLocal();
+postEtiquetas('/api/etiquetas/sub10',{telefone:atual,sub10:v===''?null:Number(v)});
+document.getElementById('listaSub10Conversa').classList.remove('aberta');montarSelectSub10();carregarLista()}
+function camposNomes(id,nomes){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+CORES[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
+function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas());
+document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9];
+camposNomes('camposSub10',nomesSub10());document.getElementById('modalEtiquetas').style.display='flex'}
+function fecharEtiquetas(){document.getElementById('modalEtiquetas').style.display='none'}
 function salvarEtiquetas(){
-  cacheNomes = CORES.map(function(_, i){ return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1)); });
-  cacheNomesSub = CORES.map(function(_, i){ return document.getElementById('sub10Nome' + i).value.trim() || ('Mario Lopes ' + (i + 1)); });
-  backupEtiquetasLocal();
-  postEtiquetas('/api/etiquetas/nomes', {nomes: cacheNomes, nomesSub: cacheNomesSub});
-  fecharEtiquetas(); montarFiltro(); montarSelectConversa(); carregarLista();
-  alert('Etiquetas salvas!');
-}
-async function carregarLista(){
-  montarFiltroSub10();
-  const lista = await (await fetch('/api/conversas')).json();
-  listaAtual = lista;
-  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas(); const mapaSub = sub10Conversas();
-  const lidas = lidasConversas(); const arq = arquivadasConversas();
-  const busca = semAcento(document.getElementById('busca').value.trim());
-  const buscaNum = busca.replace(/\\D/g, '');
-  const filtrada = lista.filter(function(c){
-    if(!!arq[c.telefone] !== verArquivadas) return false;
-    if(busca && semAcento(c.nome).indexOf(busca) === -1 && !(buscaNum && c.telefone.indexOf(buscaNum) !== -1)) return false;
-    if(filtroValor === 'sem' && mapa[c.telefone] !== undefined) return false;
-    if(filtroValor !== 'todas' && filtroValor !== 'sem' && mapa[c.telefone] !== Number(filtroValor)) return false;
-    if(filtroValor === '9'){
-      if(filtroSubValor === 'sem' && mapaSub[c.telefone] !== undefined) return false;
-      if(filtroSubValor !== 'todas' && filtroSubValor !== 'sem' && mapaSub[c.telefone] !== Number(filtroSubValor)) return false;
-    }
-    return true;
-  });
-  const itens = filtrada.map(function(c){
-    const idx = mapa[c.telefone];
-    let selo = idx !== undefined ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
-    if(idx === 9 && mapaSub[c.telefone] !== undefined) selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
-    const inicial = esc((c.nome || '?').trim().charAt(0).toUpperCase());
-    const naoLida = c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual && (lidas[c.telefone] || 0) < c.ultima.ts;
-    const atrasada = c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
-    let relogios = '';
-    if(c.ultimaClienteTs){
-      if(c.ultima && c.ultima.de === 'cliente') relogios += '<div class="prazo parada cronometro" data-ts="' + c.ultimaClienteTs + '"></div>';
-      relogios += '<div class="prazo falta contagem24" data-ts="' + c.ultimaClienteTs + '"></div>';
-    }
-    return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')"><div class="avatar">' + inicial + '</div>' +
-      '<div style="flex:1;min-width:0"><div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="numero">' + esc(c.telefone) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + relogios + selo + '</div>' +
-      (atrasada ? '<div class="sirene">🚨</div>' : '') + (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
-  }).join('');
-  const qtdArq = lista.filter(function(c){ return arq[c.telefone]; }).length;
-  const arquivadas = '<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">' + (verArquivadas ? '⬅️' : '🗄️') + '</div>' +
-    '<div style="flex:1;min-width:0"><div class="nome">' + (verArquivadas ? 'Voltar pras conversas' : 'Arquivadas' + (qtdArq ? ' (' + qtdArq + ')' : '')) + '</div></div></div>';
-  document.getElementById('lista').innerHTML = arquivadas + (itens || '<div class="item">' + (verArquivadas ? 'Nenhuma conversa arquivada' : 'Nenhuma conversa aqui') + '</div>');
-  atualizarPrazos();
-}
-function conteudoBalao(m){
-  if(m.midiaId && m.tipo === 'audio') return '<audio controls src="/api/midia/' + m.midiaId + '"></audio>';
-  if(m.midiaId && (m.tipo === 'image' || m.tipo === 'sticker')) return '<img src="/api/midia/' + m.midiaId + '">' + esc(m.texto);
-  if(m.midiaId && m.tipo === 'video') return '<video controls src="/api/midia/' + m.midiaId + '"></video>' + esc(m.texto);
-  if(m.midiaId && m.tipo === 'document') return '<a href="/api/midia/' + m.midiaId + '" target="_blank">' + esc(m.texto) + '</a>';
-  return esc(m.texto);
-}
-let assinaturaAtual = '';
-async function abrir(tel){
-  atual = tel;
-  document.getElementById('telefone').value = tel;
-  const c = await (await fetch('/api/conversas/' + tel)).json();
-  document.getElementById('titulo').textContent = c.nome + ' (' + c.telefone + ')';
-  const foto = document.getElementById('fotoTopo');
-  foto.textContent = (c.nome || '?').trim().charAt(0).toUpperCase();
-  foto.style.display = 'flex';
-  atualizarBtnArquivar();
-  const ultimaTs = c.mensagens.length ? c.mensagens[c.mensagens.length - 1].ts : 0;
-  const lidas = lidasConversas();
-  if((lidas[tel] || 0) < ultimaTs){ lidas[tel] = ultimaTs; localStorage.setItem('lidasConversas', JSON.stringify(lidas)); carregarLista(); }
-  const assinatura = tel + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
-  if(assinatura !== assinaturaAtual){
-    assinaturaAtual = assinatura;
-    document.getElementById('msgs').innerHTML = c.mensagens.map(function(m){ return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>'; }).join('');
-    const box = document.getElementById('msgs'); box.scrollTop = box.scrollHeight;
-  }
-  montarSelectConversa();
-}
-async function enviar(){
-  const telefone = document.getElementById('telefone').value.trim();
-  const texto = document.getElementById('texto').value.trim();
-  if(!telefone) return alert('Abre uma conversa primeiro');
-  if(!texto) return alert('Digite a mensagem');
-  const r = await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})});
-  const d = await r.json();
-  if(d.erro) return alert(d.erro);
-  document.getElementById('texto').value = '';
-  abrir(telefone); carregarLista();
-}
-async function enviarModelo(){
-  const telefone = document.getElementById('telefone').value.trim();
-  if(!telefone) return alert('Abre uma conversa primeiro');
-  if(!modeloEscolhido) return alert('Escolhe o modelo');
-  const r = await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido})});
-  const d = await r.json();
-  if(d.erro) return alert(d.erro);
-  abrir(telefone); carregarLista();
-}
-async function enviarArquivo(input){
-  const arq = input.files[0]; input.value = '';
-  if(!arq) return;
-  const telefone = document.getElementById('telefone').value.trim();
-  if(!telefone) return alert('Abre uma conversa primeiro');
-  const legenda = document.getElementById('texto').value.trim();
-  if(!confirm('Enviar "' + arq.name + '" pra ' + telefone + '?' + (legenda ? '\\nLegenda: ' + legenda : ''))) return;
-  const btn = document.getElementById('btnAnexar');
-  btn.disabled = true; btn.textContent = 'Enviando...';
-  try{
-    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) + '&nome=' + encodeURIComponent(arq.name) + '&legenda=' + encodeURIComponent(legenda);
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': arq.type || 'application/octet-stream' }, body: arq });
-    const d = await r.json();
-    if(d.erro) alert(d.erro);
-    else { document.getElementById('texto').value = ''; abrir(telefone); carregarLista(); }
-  }catch(e){ alert(e.message); }
-  btn.disabled = false; btn.textContent = '📎 Anexar';
-}
-let gravador = null; let pedacos = []; let fluxoMic = null; let inicioGravacao = 0; let relogio = null;
-async function alternarGravacao(){
-  const btn = document.getElementById('btnGravar');
-  if(gravador && gravador.state === 'recording'){ gravador.stop(); return; }
-  const telefone = document.getElementById('telefone').value.trim();
-  if(!telefone) return alert('Abre uma conversa primeiro');
-  try{ fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }); }
-  catch(e){ return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.'); }
-  pedacos = [];
-  try{
-    if(window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')){
-      gravador = new MediaRecorder(fluxoMic, { mimeType: 'audio/ogg;codecs=opus', audioBitsPerSecond: 24000 });
-    }else if(window.OpusMediaRecorder){
-      gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 }, {
-        encoderWorkerFactory: function(){ return new Worker('/encoderWorker.js'); },
-        OggOpusEncoderWasmPath: '/OggOpusEncoder.wasm'
-      });
-    }else{
-      fluxoMic.getTracks().forEach(function(t){ t.stop(); });
-      return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.');
-    }
-  }catch(e){
-    fluxoMic.getTracks().forEach(function(t){ t.stop(); });
-    return alert('Erro ao começar a gravar: ' + e.message);
-  }
-  gravador.ondataavailable = function(e){ if(e.data && e.data.size) pedacos.push(e.data); };
-  gravador.onstop = async function(){
-    clearInterval(relogio);
-    btn.classList.remove('gravando'); btn.textContent = '🎤 Gravar áudio';
-    fluxoMic.getTracks().forEach(function(t){ t.stop(); });
-    const blob = new Blob(pedacos, { type: 'audio/ogg' });
-    if(!blob.size) return alert('Áudio vazio, tenta gravar de novo');
-    if(!confirm('Enviar esse áudio pra ' + telefone + '?')) return;
-    btn.disabled = true; btn.textContent = 'Enviando áudio...';
-    try{
-      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), { method: 'POST', headers: { 'Content-Type': 'audio/ogg' }, body: blob });
-      const d = await r.json();
-      if(d.erro) alert(d.erro); else { abrir(telefone); carregarLista(); }
-    }catch(e){ alert(e.message); }
-    btn.disabled = false; btn.textContent = '🎤 Gravar áudio';
-  };
-  gravador.start();
-  inicioGravacao = Date.now();
-  btn.classList.add('gravando'); btn.textContent = '⏹ Parar (0s)';
-  relogio = setInterval(function(){
-    const seg = Math.floor((Date.now() - inicioGravacao) / 1000);
-    btn.textContent = '⏹ Parar (' + seg + 's)';
-    if(seg >= 120) gravador.stop();
-  }, 500);
-}
-async function montarDestino(){
-  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas();
-  const lista = await (await fetch('/api/conversas')).json();
-  const sel = document.getElementById('destinoDisparo');
-  const valor = sel.value || 'manual';
-  sel.innerHTML = '<option value="manual">Números colados / lista salva</option>' +
-    nomes.map(function(n, i){
-      const qtd = lista.filter(function(c){ return mapa[c.telefone] === i; }).length;
-      return '<option value="' + i + '"' + estiloOpcao(i) + '>🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
-    }).join('');
-  sel.value = valor;
-  pintarSelect('destinoDisparo');
-  mudouDestino();
-}
-function mudouDestino(){
-  const destino = document.getElementById('destinoDisparo').value;
-  pintarSelect('destinoDisparo');
-  const manual = destino === 'manual';
-  document.getElementById('parteManual').style.display = manual ? '' : 'none';
-  document.getElementById('avisoDestino').textContent = manual
-    ? 'Usa os números colados abaixo ou uma lista salva.'
-    : 'Vai disparar só pra quem tá com a etiqueta "' + nomesEtiquetas()[Number(destino)] + '" na conversa. Os números colados são ignorados.';
-}
-function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; atualizarSelectListas(); montarDestino(); }
-function fecharDisparo(){ document.getElementById('modal').style.display = 'none'; }
-function lerArquivo(input){
-  const arq = input.files[0]; if(!arq) return;
-  const leitor = new FileReader();
-  leitor.onload = function(){
-    const achados = String(leitor.result).match(/\\d[\\d\\s()\\-]{8,}\\d/g) || [];
-    document.getElementById('numeros').value = achados.join('\\n');
-    document.getElementById('progresso').textContent = achados.length + ' números encontrados no arquivo.';
-  };
-  leitor.readAsText(arq);
-}
-function pegarListas(){ try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; } }
-function gravarListas(l){ localStorage.setItem('listasDisparo', JSON.stringify(l)); }
-function atualizarSelectListas(){
-  const listas = pegarListas(); const nomes = Object.keys(listas);
-  document.getElementById('listasSalvas').innerHTML = nomes.length
-    ? nomes.map(function(n){ return '<option value="' + esc(n) + '">' + esc(n) + ' (' + listas[n].numeros.split('\\n').filter(Boolean).length + ' números)</option>'; }).join('')
-    : '<option value="">Nenhuma lista salva</option>';
-}
-function salvarLista(){
-  const nome = document.getElementById('nomeLista').value.trim();
-  const numeros = document.getElementById('numeros').value.trim();
-  if(!nome) return alert('Dá um nome pra lista');
-  if(!numeros) return alert('Cola os números primeiro');
-  const listas = pegarListas();
-  if(listas[nome] && !confirm('Já existe uma lista com esse nome. Substituir?')) return;
-  listas[nome] = { numeros: numeros, modelo: modeloDisparoEscolhido };
-  gravarListas(listas); atualizarSelectListas();
-  document.getElementById('listasSalvas').value = nome;
-  document.getElementById('progresso').textContent = '💾 Lista "' + nome + '" salva.';
-}
-function carregarListaSalva(){
-  const nome = document.getElementById('listasSalvas').value;
-  if(!nome) return alert('Escolhe uma lista');
-  const lista = pegarListas()[nome]; if(!lista) return;
-  document.getElementById('numeros').value = lista.numeros;
-  if(lista.modelo){
-    const i = modelosLista.findIndex(function(m){ return m.nome === lista.modelo; });
-    if(i >= 0) escolherModeloDisparo(i);
-  }
-  document.getElementById('nomeLista').value = nome;
-  document.getElementById('progresso').textContent = '📋 Lista "' + nome + '" carregada.';
-}
-function apagarListaSalva(){
-  const nome = document.getElementById('listasSalvas').value;
-  if(!nome) return alert('Escolhe uma lista');
-  if(!confirm('Apagar a lista "' + nome + '"?')) return;
-  const listas = pegarListas(); delete listas[nome];
-  gravarListas(listas); atualizarSelectListas();
-}
-function limparNumero(n){
-  let d = n.replace(/\\D/g,'');
-  if(d.length === 10 || d.length === 11) d = '55' + d;
-  return d;
-}
-const esperar = ms => new Promise(r => setTimeout(r, ms));
-async function disparar(){
-  if(!modeloDisparoEscolhido) return alert('Escolhe o modelo');
-  const modelo = modeloDisparoEscolhido;
-  const destino = document.getElementById('destinoDisparo').value;
-  let numeros = []; let paraQuem = '';
-  if(destino === 'manual'){
-    numeros = [...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
-    paraQuem = numeros.length + ' números';
-    if(!numeros.length) return alert('Cola pelo menos um número válido');
-  }else{
-    const idx = Number(destino); const mapa = etiquetasConversas();
-    const lista = await (await fetch('/api/conversas')).json();
-    numeros = lista.filter(function(c){ return mapa[c.telefone] === idx; }).map(function(c){ return c.telefone; });
-    paraQuem = numeros.length + ' conversas da etiqueta "' + nomesEtiquetas()[idx] + '"';
-    if(!numeros.length) return alert('Ninguém tá com essa etiqueta ainda. Abre uma conversa e etiqueta ela primeiro.');
-  }
-  if(!confirm('Disparar o modelo "' + modelo + '" pra ' + paraQuem + '?')) return;
-  const btn = document.getElementById('btnDisparar');
-  const prog = document.getElementById('progresso');
-  btn.disabled = true;
-  document.getElementById('barraFundo').style.display = 'block';
-  let ok = 0; const falhas = [];
-  for(let i = 0; i < numeros.length; i++){
-    prog.textContent = 'Enviando ' + (i + 1) + ' de ' + numeros.length + '... (' + ok + ' enviados)';
-    document.getElementById('barra').style.width = ((i + 1) / numeros.length * 100) + '%';
-    try{
-      const r = await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo})});
-      const d = await r.json();
-      if(d.erro) falhas.push(numeros[i] + ': ' + d.erro); else ok++;
-    }catch(e){ falhas.push(numeros[i] + ': ' + e.message); }
-    if(i < numeros.length - 1) await esperar(1000);
-  }
-  prog.textContent = '✅ Terminou: ' + ok + ' de ' + numeros.length + ' enviados.' +
-    (falhas.length ? '\\n\\n❌ Falharam ' + falhas.length + ':\\n' + falhas.slice(0,10).join('\\n') : '');
-  btn.disabled = false;
-  carregarLista(); montarDestino();
-}
-montarFiltro();
-carregarEtiquetasBanco();
-async function carregarModelos(){
-  try{
-    const r = await fetch('/api/modelos');
-    const lista = await r.json();
-    if(!r.ok || lista.erro) throw new Error(lista.erro || 'erro ao buscar modelos');
-    modelosLista = lista;
-    montarModelos();
-  }catch(e){
-    document.getElementById('modeloBtn').textContent = 'Erro: ' + e.message;
-    document.getElementById('modeloDisparoBtn').textContent = 'Erro: ' + e.message;
-  }
-}
-carregarModelos();
-carregarLista();
-const telUrl = new URLSearchParams(window.location.search).get('tel');
-if(telUrl) abrir(telUrl);
-function atualizarRelogio(){
-  const agora = new Date();
-  document.getElementById('relogioDigital').textContent =
-    String(agora.getHours()).padStart(2,'0') + ':' + String(agora.getMinutes()).padStart(2,'0') + ':' + String(agora.getSeconds()).padStart(2,'0');
-  atualizarPrazos(); verificarSirene();
-}
-atualizarRelogio();
-setInterval(atualizarRelogio, 1000);
-setInterval(function(){ carregarLista(); if(atual) abrir(atual); }, 3000);
+cacheNomes=CORES.map(function(_,i){return document.getElementById('camposEtiquetas'+i).value.trim()||('Etiqueta '+(i+1))});
+cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Mario Lopes '+(i+1))});
+backupEtiquetasLocal();postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub});
+fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('Etiquetas salvas!')}
+async function carregarLista(){montarFiltroSub10();
+const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;
+const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
+const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
+const filtrada=lista.filter(function(c){
+if(!!arq[c.telefone]!==verArquivadas)return false;
+if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
+if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
+if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
+if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
+if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
+return true});
+const itens=filtrada.map(function(c){const idx=cacheMapa[c.telefone];
+let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[idx]+'">'+esc(nomes[idx])+'</span>':'';
+if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.telefone]||0)<c.ultima.ts;
+const atrasada=c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000;
+let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente')relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
+relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
+return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="sirene">🚨</div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
+const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
+document.getElementById('lista').innerHTML='<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>'+(itens||'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>');
+atualizarPrazos()}
+${JS_BALAO}
+let assinaturaAtual='';
+async function abrir(tel){atual=tel;document.getElementById('telefone').value=tel;
+const c=await(await fetch('/api/conversas/'+tel)).json();
+document.getElementById('titulo').textContent=c.nome+' ('+c.telefone+')';
+const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').trim().charAt(0).toUpperCase();foto.style.display='flex';
+atualizarBtnArquivar();
+const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
+if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
+const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
+if(a!==assinaturaAtual){assinaturaAtual=a;document.getElementById('msgs').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
+const b=document.getElementById('msgs');b.scrollTop=b.scrollHeight}
+montarSelectConversa()}
+async function enviar(){const telefone=document.getElementById('telefone').value.trim(),texto=document.getElementById('texto').value.trim();
+if(!telefone)return alert('Abre uma conversa primeiro');if(!texto)return alert('Digite a mensagem');
+const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})})).json();
+if(d.erro)return alert(d.erro);document.getElementById('texto').value='';abrir(telefone);carregarLista()}
+async function enviarModelo(){const telefone=document.getElementById('telefone').value.trim();
+if(!telefone)return alert('Abre uma conversa primeiro');if(!modeloEscolhido)return alert('Escolhe o modelo');
+const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido})})).json();
+if(d.erro)return alert(d.erro);abrir(telefone);carregarLista()}
+async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!arq)return;
+const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
+const legenda=document.getElementById('texto').value.trim();
+if(!confirm('Enviar "'+arq.name+'" pra '+telefone+'?'+(legenda?'\\nLegenda: '+legenda:'')))return;
+const btn=document.getElementById('btnAnexar');btn.disabled=true;btn.textContent='Enviando...';
+try{const url='/api/arquivo?telefone='+encodeURIComponent(telefone)+'&nome='+encodeURIComponent(arq.name)+'&legenda='+encodeURIComponent(legenda);
+const d=await(await fetch(url,{method:'POST',headers:{'Content-Type':arq.type||'application/octet-stream'},body:arq})).json();
+if(d.erro)alert(d.erro);else{document.getElementById('texto').value='';abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
+btn.disabled=false;btn.textContent='📎 Anexar'}
+let gravador=null,pedacos=[],fluxoMic=null,inicioGravacao=0,relogio=null;
+async function alternarGravacao(){const btn=document.getElementById('btnGravar');
+if(gravador&&gravador.state==='recording'){gravador.stop();return}
+const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
+try{fluxoMic=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}})}
+catch(e){return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.')}
+pedacos=[];
+try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported('audio/ogg;codecs=opus'))
+gravador=new MediaRecorder(fluxoMic,{mimeType:'audio/ogg;codecs=opus',audioBitsPerSecond:24000});
+else if(window.OpusMediaRecorder)gravador=new OpusMediaRecorder(fluxoMic,{mimeType:'audio/ogg',audioBitsPerSecond:24000},{encoderWorkerFactory:function(){return new Worker('/encoderWorker.js')},OggOpusEncoderWasmPath:'/OggOpusEncoder.wasm'});
+else{fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.')}}
+catch(e){fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Erro ao começar a gravar: '+e.message)}
+gravador.ondataavailable=function(e){if(e.data&&e.data.size)pedacos.push(e.data)};
+gravador.onstop=async function(){clearInterval(relogio);btn.classList.remove('gravando');btn.textContent='🎤 Gravar áudio';
+fluxoMic.getTracks().forEach(function(t){t.stop()});
+const blob=new Blob(pedacos,{type:'audio/ogg'});if(!blob.size)return alert('Áudio vazio, tenta gravar de novo');
+if(!confirm('Enviar esse áudio pra '+telefone+'?'))return;
+btn.disabled=true;btn.textContent='Enviando áudio...';
+try{const d=await(await fetch('/api/audio?telefone='+encodeURIComponent(telefone),{method:'POST',headers:{'Content-Type':'audio/ogg'},body:blob})).json();
+if(d.erro)alert(d.erro);else{abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
+btn.disabled=false;btn.textContent='🎤 Gravar áudio'};
+gravador.start();inicioGravacao=Date.now();btn.classList.add('gravando');btn.textContent='⏹ Parar (0s)';
+relogio=setInterval(function(){const s=Math.floor((Date.now()-inicioGravacao)/1000);btn.textContent='⏹ Parar ('+s+'s)';if(s>=120)gravador.stop()},500)}
+function pintarSelect(id){const sel=document.getElementById(id);if(!sel)return;
+if(sel.value!==''&&!isNaN(Number(sel.value))){const i=Number(sel.value);sel.style.background=CORES[i];sel.style.color=i===2?'#333':'#fff';sel.style.fontWeight='bold'}
+else{sel.style.background='';sel.style.color='';sel.style.fontWeight=''}}
+async function montarDestino(){const nomes=nomesEtiquetas(),lista=await(await fetch('/api/conversas')).json(),sel=document.getElementById('destinoDisparo'),valor=sel.value||'manual';
+sel.innerHTML='<option value="manual">Números colados / lista salva</option>'+nomes.map(function(n,i){
+const q=lista.filter(function(c){return cacheMapa[c.telefone]===i}).length;
+return '<option value="'+i+'" style="background:'+CORES[i]+';color:'+(i===2?'#333':'#fff')+';font-weight:bold">🏷️ '+esc(n)+' ('+q+' conversas)</option>'}).join('');
+sel.value=valor;pintarSelect('destinoDisparo');mudouDestino()}
+function mudouDestino(){const destino=document.getElementById('destinoDisparo').value;pintarSelect('destinoDisparo');
+const manual=destino==='manual';document.getElementById('parteManual').style.display=manual?'':'none';
+document.getElementById('avisoDestino').textContent=manual?'Usa os números colados abaixo ou uma lista salva.':'Vai disparar só pra quem tá com a etiqueta "'+nomesEtiquetas()[Number(destino)]+'" na conversa. Os números colados são ignorados.'}
+function abrirDisparo(){document.getElementById('modal').style.display='flex';atualizarSelectListas();montarDestino()}
+function fecharDisparo(){document.getElementById('modal').style.display='none'}
+function lerArquivo(input){const arq=input.files[0];if(!arq)return;const leitor=new FileReader();
+leitor.onload=function(){const achados=String(leitor.result).match(/\\d[\\d\\s()\\-]{8,}\\d/g)||[];
+document.getElementById('numeros').value=achados.join('\\n');
+document.getElementById('progresso').textContent=achados.length+' números encontrados no arquivo.'};leitor.readAsText(arq)}
+function pegarListas(){return lerLocal('listasDisparo','{}')}
+function atualizarSelectListas(){const listas=pegarListas(),nomes=Object.keys(listas);
+document.getElementById('listasSalvas').innerHTML=nomes.length?nomes.map(function(n){return '<option value="'+esc(n)+'">'+esc(n)+' ('+listas[n].numeros.split('\\n').filter(Boolean).length+' números)</option>'}).join(''):'<option value="">Nenhuma lista salva</option>'}
+function salvarLista(){const nome=document.getElementById('nomeLista').value.trim(),numeros=document.getElementById('numeros').value.trim();
+if(!nome)return alert('Dá um nome pra lista');if(!numeros)return alert('Cola os números primeiro');
+const listas=pegarListas();if(listas[nome]&&!confirm('Já existe uma lista com esse nome. Substituir?'))return;
+listas[nome]={numeros:numeros,modelo:modeloDisparoEscolhido};localStorage.setItem('listasDisparo',JSON.stringify(listas));
+atualizarSelectListas();document.getElementById('listasSalvas').value=nome;
+document.getElementById('progresso').textContent='💾 Lista "'+nome+'" salva.'}
+function carregarListaSalva(){const nome=document.getElementById('listasSalvas').value;if(!nome)return alert('Escolhe uma lista');
+const lista=pegarListas()[nome];if(!lista)return;document.getElementById('numeros').value=lista.numeros;
+if(lista.modelo){const i=modelosLista.findIndex(function(m){return m.nome===lista.modelo});if(i>=0)escolherModeloDisparo(i)}
+document.getElementById('nomeLista').value=nome;document.getElementById('progresso').textContent='📋 Lista "'+nome+'" carregada.'}
+function apagarListaSalva(){const nome=document.getElementById('listasSalvas').value;if(!nome)return alert('Escolhe uma lista');
+if(!confirm('Apagar a lista "'+nome+'"?'))return;const listas=pegarListas();delete listas[nome];
+localStorage.setItem('listasDisparo',JSON.stringify(listas));atualizarSelectListas()}
+function limparNumero(n){let d=n.replace(/\\D/g,'');if(d.length===10||d.length===11)d='55'+d;return d}
+const esperar=ms=>new Promise(r=>setTimeout(r,ms));
+async function disparar(){if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
+const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
+let numeros=[],paraQuem='';
+if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];
+paraQuem=numeros.length+' números';if(!numeros.length)return alert('Cola pelo menos um número válido')}
+else{const idx=Number(destino),lista=await(await fetch('/api/conversas')).json();
+numeros=lista.filter(function(c){return cacheMapa[c.telefone]===idx}).map(function(c){return c.telefone});
+paraQuem=numeros.length+' conversas da etiqueta "'+nomesEtiquetas()[idx]+'"';
+if(!numeros.length)return alert('Ninguém tá com essa etiqueta ainda. Abre uma conversa e etiqueta ela primeiro.')}
+if(!confirm('Disparar o modelo "'+modelo+'" pra '+paraQuem+'?'))return;
+const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
+btn.disabled=true;document.getElementById('barraFundo').style.display='block';
+let ok=0;const falhas=[];
+for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados)';
+document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
+try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo})})).json();
+if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(numeros[i]+': '+e.message)}
+if(i<numeros.length-1)await esperar(1000)}
+prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
+btn.disabled=false;carregarLista();montarDestino()}
+montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();
+setInterval(carregarQualidade,5*60*1000);
+const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
+function atualizarRelogio(){const a=new Date();
+document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
+atualizarPrazos();verificarSirene()}
+atualizarRelogio();setInterval(atualizarRelogio,1000);
+setInterval(function(){carregarLista();if(atual)abrir(atual)},3000);
 </script></body></html>`));
-
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
