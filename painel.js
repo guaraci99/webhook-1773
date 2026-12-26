@@ -271,6 +271,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
 .item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
 .numero{color:#333;font-size:12px}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
@@ -331,7 +332,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="lista"></div>
 </div>
 <div id="chat">
-<div id="topo"><span id="titulo">Selecione uma conversa ou digite um número abaixo</span>
+<div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa ou digite um número abaixo</span></span>
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
 <select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
@@ -615,7 +616,7 @@ async function carregarLista(){
     }
     return true;
   });
-  document.getElementById('lista').innerHTML = filtrada.map(function(c){
+  const itens = filtrada.map(function(c){
     const idx = mapa[c.telefone];
     let selo = idx !== undefined
       ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
@@ -640,7 +641,11 @@ async function carregarLista(){
       '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + relogios + selo + '</div>' +
       (atrasada ? '<div class="sirene">🚨</div>' : '') +
       (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
-  }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
+  }).join('');
+  const arquivadas = '<div class="item" onclick="alert(\\'Nenhuma conversa arquivada ainda\\')">' +
+    '<div class="iconeArquivadas">🗄️</div>' +
+    '<div style="flex:1;min-width:0"><div class="nome">Arquivadas</div></div></div>';
+  document.getElementById('lista').innerHTML = arquivadas + (itens || '<div class="item">Nenhuma conversa aqui</div>');
   atualizarPrazos();
 }
 function conteudoBalao(m){
@@ -656,6 +661,9 @@ async function abrir(tel){
   document.getElementById('telefone').value = tel;
   const c = await (await fetch('/api/conversas/' + tel)).json();
   document.getElementById('titulo').textContent = c.nome + ' (' + c.telefone + ')';
+  const foto = document.getElementById('fotoTopo');
+  foto.textContent = (c.nome || '?').trim().charAt(0).toUpperCase();
+  foto.style.display = 'flex';
   const ultimaTs = c.mensagens.length ? c.mensagens[c.mensagens.length - 1].ts : 0;
   const lidas = lidasConversas();
   if((lidas[tel] || 0) < ultimaTs){
