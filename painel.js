@@ -131,10 +131,14 @@ app.get('/api/midia/:id', async (req, res) => {
 });
 
 app.get('/api/conversas', (req, res) => {
-  const lista = [...conversas.values()].map(c => ({
-    telefone: c.telefone, nome: c.nome,
-    ultima: c.mensagens[c.mensagens.length - 1] || null
-  }));
+  const lista = [...conversas.values()].map(c => {
+    const ultimaCliente = [...c.mensagens].reverse().find(m => m.de === 'cliente');
+    return {
+      telefone: c.telefone, nome: c.nome,
+      ultima: c.mensagens[c.mensagens.length - 1] || null,
+      ultimaClienteTs: ultimaCliente ? ultimaCliente.ts : null
+    };
+  });
   lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
   res.json(lista);
 });
@@ -266,6 +270,11 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .item{padding:12px;border-bottom:2px solid #333;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .numero{color:#333;font-size:12px}
+.naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
+.prazo{font-size:12px;font-weight:bold;margin-top:2px}
+.parada{color:#e65100}
+.falta{color:#2e7d32}
+.vencido{color:#c62828}
 .item:hover{background:#f5f5f5}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -407,6 +416,32 @@ function nomesSub10(){
 function sub10Conversas(){
   try{ return JSON.parse(localStorage.getItem('sub10Conversas') || '{}'); }catch(e){ return {}; }
 }
+function lidasConversas(){
+  try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; }
+}
+function formatarDuracao(ms){
+  const seg = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(seg / 3600);
+  const m = Math.floor((seg % 3600) / 60);
+  const s = seg % 60;
+  return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+}
+function atualizarPrazos(){
+  document.querySelectorAll('.cronometro').forEach(function(el){
+    el.textContent = '⏱ Parada há ' + formatarDuracao(Date.now() - Number(el.dataset.ts));
+  });
+  document.querySelectorAll('.contagem24').forEach(function(el){
+    const falta = Number(el.dataset.ts) + 24 * 60 * 60 * 1000 - Date.now();
+    if(falta <= 0){
+      el.textContent = '⏰ 24h vencido';
+      el.classList.remove('falta');
+      el.classList.add('vencido');
+    }else{
+      el.textContent = '⏳ Faltam ' + formatarDuracao(falta) + ' p/ 24h';
+      el.style.color = falta < 60 * 60 * 1000 ? '#c62828' : '';
+    }
+  });
+}
 function montarFiltro(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('filtro');
@@ -497,6 +532,7 @@ async function carregarLista(){
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
   const mapaSub = sub10Conversas();
+  const lidas = lidasConversas();
   const filtro = document.getElementById('filtro').value || 'todas';
   const filtroSub = document.getElementById('filtroSub10').value || 'todas';
   const filtrada = lista.filter(function(c){
@@ -516,13 +552,23 @@ async function carregarLista(){
       selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
     }
     const inicial = esc((c.nome || '?').trim().charAt(0).toUpperCase());
+    const naoLida = c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual && (lidas[c.telefone] || 0) < c.ultima.ts;
+    let relogios = '';
+    if(c.ultimaClienteTs){
+      if(c.ultima && c.ultima.de === 'cliente'){
+        relogios += '<div class="prazo parada cronometro" data-ts="' + c.ultimaClienteTs + '"></div>';
+      }
+      relogios += '<div class="prazo falta contagem24" data-ts="' + c.ultimaClienteTs + '"></div>';
+    }
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="avatar">' + inicial + '</div>' +
       '<div style="flex:1;min-width:0">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
       '<div class="numero">' + esc(c.telefone) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div></div>';
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + relogios + selo + '</div>' +
+      (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
+  atualizarPrazos();
 }
 function conteudoBalao(m){
   if(m.midiaId && m.tipo === 'audio') return '<audio controls src="/api/midia/' + m.midiaId + '"></audio>';
@@ -537,6 +583,13 @@ async function abrir(tel){
   document.getElementById('telefone').value = tel;
   const c = await (await fetch('/api/conversas/' + tel)).json();
   document.getElementById('titulo').textContent = c.nome + ' (' + c.telefone + ')';
+  const ultimaTs = c.mensagens.length ? c.mensagens[c.mensagens.length - 1].ts : 0;
+  const lidas = lidasConversas();
+  if((lidas[tel] || 0) < ultimaTs){
+    lidas[tel] = ultimaTs;
+    localStorage.setItem('lidasConversas', JSON.stringify(lidas));
+    carregarLista();
+  }
   const assinatura = tel + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
   if(assinatura !== assinaturaAtual){
     assinaturaAtual = assinatura;
@@ -823,6 +876,7 @@ function atualizarRelogio(){
     String(agora.getHours()).padStart(2,'0') + ':' +
     String(agora.getMinutes()).padStart(2,'0') + ':' +
     String(agora.getSeconds()).padStart(2,'0');
+  atualizarPrazos();
 }
 atualizarRelogio();
 setInterval(atualizarRelogio, 1000);
