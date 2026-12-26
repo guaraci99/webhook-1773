@@ -524,14 +524,14 @@ button:disabled{opacity:.5;cursor:default}
 </div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
-<span style="position:relative">
+<span style="position:relative;display:flex;gap:8px;align-items:center">
+<span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
 <button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
 <span id="listaEtiquetasConversa" class="listaEtiquetas"></span>
 <button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
 <span id="listaSub10Conversa" class="listaEtiquetas"></span>
-<span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
 <button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
