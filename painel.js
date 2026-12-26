@@ -258,12 +258,14 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <title>Painel 1773</title>
 <style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#coluna{width:320px;border-right:1px solid #ddd;display:flex;flex-direction:column}
+#coluna{width:320px;border-right:3px solid #000;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #ddd}
 #filtroEtiqueta select{width:100%}
 #lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
-.item{padding:12px;border-bottom:1px solid #eee;cursor:pointer}
+.item{padding:12px;border-bottom:2px solid #333;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
+.avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.numero{color:#333;font-size:12px}
 .item:hover{background:#f5f5f5}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -512,9 +514,13 @@ async function carregarLista(){
     if(idx === 9 && mapaSub[c.telefone] !== undefined){
       selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
     }
+    const inicial = esc((c.nome || '?').trim().charAt(0).toUpperCase());
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
+      '<div class="avatar">' + inicial + '</div>' +
+      '<div style="flex:1;min-width:0">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div>';
+      '<div class="numero">' + esc(c.telefone) + '</div>' +
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div></div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
 function conteudoBalao(m){
