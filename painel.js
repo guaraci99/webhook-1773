@@ -339,9 +339,10 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
 #lista{flex:1;overflow-y:scroll;overflow-x:hidden}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
-.item{padding:10px 10px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
-.avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
-.iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
+.avatar,.iconeArquivadas{display:none}.item{gap:0}
+.item{padding:10px 10px 0;cursor:pointer;display:flex;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
+.avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;align-items:center;justify-content:center;flex-shrink:0}
+.iconeArquivadas{width:44px;height:44px;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
 .nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
