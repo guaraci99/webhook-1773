@@ -2,6 +2,30 @@ const express = require('express');
 const app = express();
 app.use(express.json());
 
+const crypto = require('crypto');
+
+function exigirSenha(req, res, next) {
+  if (req.path.startsWith('/webhook')) return next();
+
+  const auth = req.headers.authorization || '';
+  const [tipo, base64] = auth.split(' ');
+
+  if (tipo === 'Basic' && base64) {
+    const texto = Buffer.from(base64, 'base64').toString();
+    const i = texto.indexOf(':');
+    const usuario = texto.slice(0, i);
+    const senha = texto.slice(i + 1);
+    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) {
+      return next();
+    }
+  }
+
+  res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
+  return res.status(401).send('Acesso restrito');
+}
+
+app.use(exigirSenha);
+
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
