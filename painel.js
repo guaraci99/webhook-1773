@@ -596,6 +596,8 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #etiquetaConversa,#sub10Conversa{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
 .listaEtiquetas{display:none;flex-direction:column;gap:4px}
 .listaEtiquetas.aberta{display:flex}
+.listaTopo{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:240px;max-height:80vh;overflow:auto}
+.listaTopo button{width:100%;box-sizing:border-box}
 .opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}
 .opcaoEtiqueta:hover{background:#f5f6f6}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
@@ -636,13 +638,17 @@ button:disabled{opacity:.5;cursor:default}
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
+<span id="caixaEtiqueta" style="position:relative">
+<button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
+<span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span>
+</span>
+<span id="caixaSub10" style="position:relative">
+<button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
+<span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span>
+</span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
-<button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
-<span id="listaEtiquetasConversa" class="listaEtiquetas"></span>
-<button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
-<span id="listaSub10Conversa" class="listaEtiquetas"></span>
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
 <button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
@@ -665,7 +671,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="modalEtiquetas" class="modal">
 <div class="caixa">
 <h2>🏷️ Minhas 10 etiquetas</h2>
-<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa, abre o Menu e escolhe a etiqueta.</p>
+<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e clica no botão de etiquetas no topo, do lado do relógio.</p>
 <div id="camposEtiquetas"></div>
 <label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p>
@@ -729,6 +735,12 @@ document.addEventListener('click', function(e){
   if(!e.target.closest('#filtroEtiqueta')){
     document.getElementById('listaFiltro').classList.remove('aberta');
     document.getElementById('listaFiltroSub10').classList.remove('aberta');
+  }
+  if(!e.target.closest('#caixaEtiqueta')){
+    document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+  }
+  if(!e.target.closest('#caixaSub10')){
+    document.getElementById('listaSub10Conversa').classList.remove('aberta');
   }
 });
 function alternarMenu(e){
@@ -948,6 +960,7 @@ function montarSelectConversa(){
     ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾'
     : bolinha('#ccc') + 'Todas Etiquetas ▾';
   btn.style.display = atual ? '' : 'none';
+  if(!atual) document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
   document.getElementById('listaEtiquetasConversa').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Todas Etiquetas</button>' +
     nomes.map(function(n, i){
@@ -964,6 +977,7 @@ function montarSelectSub10(){
     : bolinha('#ccc') + 'Sem marcação ▾';
   const eh10 = atual && etiquetasConversas()[atual] === 9;
   btn.style.display = eh10 ? '' : 'none';
+  if(!eh10) document.getElementById('listaSub10Conversa').classList.remove('aberta');
   document.getElementById('listaSub10Conversa').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">' + bolinha('#ccc') + 'Sem marcação</button>' +
     nomesSub10().map(function(n, i){
