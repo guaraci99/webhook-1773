@@ -314,11 +314,11 @@ carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Painel 1773</title><style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#coluna{width:320px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
+#coluna{width:320px;flex-shrink:0;border-right:1px solid #e9edef;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}#filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
-#lista{flex:1;overflow:auto}#chat{flex:1;display:flex;flex-direction:column}
+#lista{flex:1;overflow:auto}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
 .item{padding:12px 12px 0;cursor:pointer;display:flex;gap:10px;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:12px}.item:hover{background:#f5f6f6}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:44px;height:44px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
