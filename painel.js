@@ -1,22 +1,30 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+
 const crypto = require('crypto');
 
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
+
   const auth = req.headers.authorization || '';
   const [tipo, base64] = auth.split(' ');
+
   if (tipo === 'Basic' && base64) {
     const texto = Buffer.from(base64, 'base64').toString();
     const i = texto.indexOf(':');
-    if (texto.slice(0, i) === process.env.PANEL_USER && texto.slice(i + 1) === process.env.PANEL_PASSWORD) return next();
+    const usuario = texto.slice(0, i);
+    const senha = texto.slice(i + 1);
+    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) {
+      return next();
+    }
   }
+
   res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
   return res.status(401).send('Acesso restrito');
 }
-app.use(exigirSenha);
 
+app.use(exigirSenha);
 app.use('/webhook', (req, res, next) => {
   if (req.method !== 'POST' || !process.env.APP_SECRET) return next();
   const assinatura = req.headers['x-hub-signature-256'] || '';
@@ -33,7 +41,6 @@ const conversas = new Map();
 let carregandoBanco = false;
 const { Pool } = require('pg');
 const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
-
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
   try {
@@ -63,7 +70,9 @@ async function carregarBanco() {
     const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
     for (const linha of r.rows) {
-      pegarConversa(linha.telefone, linha.nome).mensagens.push({ de: linha.de, texto: linha.texto, tipo: linha.tipo, midiaId: linha.midia_id, ts: Number(linha.ts) });
+      pegarConversa(linha.telefone, linha.nome).mensagens.push({
+        de: linha.de, texto: linha.texto, tipo: linha.tipo, midiaId: linha.midia_id, ts: Number(linha.ts)
+      });
     }
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
@@ -78,6 +87,7 @@ app.get('/webhook', (req, res) => {
   }
   res.sendStatus(403);
 });
+
 app.post('/webhook', (req, res) => {
   res.sendStatus(200);
   try {
@@ -106,20 +116,29 @@ app.post('/webhook', (req, res) => {
 
 app.get('/api/midia/:id', async (req, res) => {
   try {
-    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
     const dados = await r.json();
     if (!r.ok || !dados.url) throw new Error(dados.error?.message || 'mídia não encontrada');
-    const arquivo = await fetch(dados.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const arquivo = await fetch(dados.url, {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
     if (!arquivo.ok) throw new Error('erro ao baixar a mídia');
     res.type(dados.mime_type || arquivo.headers.get('content-type') || 'application/octet-stream');
     res.send(Buffer.from(await arquivo.arrayBuffer()));
   } catch (e) { res.status(400).send(e.message); }
 });
+
 app.get('/api/conversas', (req, res) => {
-  const lista = [...conversas.values()].map(c => ({ telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null }));
+  const lista = [...conversas.values()].map(c => ({
+    telefone: c.telefone, nome: c.nome,
+    ultima: c.mensagens[c.mensagens.length - 1] || null
+  }));
   lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
   res.json(lista);
 });
+
 app.get('/api/conversas/:telefone', (req, res) => {
   res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] });
 });
@@ -133,13 +152,16 @@ async function enviarWhats(payload) {
   const dados = await r.json();
   if (!r.ok) throw new Error(dados.error?.message || 'erro ao enviar');
 }
+
 async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
   form.append('messaging_product', 'whatsapp');
   form.append('type', tipoMime);
   form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
   const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
-    method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
+    body: form
   });
   const dados = await up.json();
   if (!up.ok) throw new Error(dados.error?.message || 'erro ao subir o arquivo');
@@ -153,6 +175,7 @@ app.post('/api/enviar', async (req, res) => {
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+
 app.post('/api/modelo', async (req, res) => {
   try {
     await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
@@ -163,12 +186,21 @@ app.post('/api/modelo', async (req, res) => {
 app.get('/api/modelos', async (req, res) => {
   try {
     if (!process.env.WABA_ID) throw new Error('sem WABA_ID no Render');
-    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100',
-      { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', {
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
+    });
     const dados = await r.json();
-    const aprovados = (dados.data || []).map(m => ({ nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto: (m.components || []).find(c => c.type === 'BODY')?.text || '' }));
+      const aprovados = (dados.data || []).map(m => ({
+      nome: m.name,
+      idioma: m.language,
+      categoria: m.category,
+      status: m.status,
+      texto: (m.components || []).find(c => c.type === 'BODY')?.text || ''
+    }));
     res.json(aprovados);
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+  } catch (e) {
+    res.status(400).json({ erro: e.message });
+  }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
@@ -176,11 +208,15 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
-    await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
+    await enviarWhats({
+      messaging_product: 'whatsapp', to: telefone, type: 'audio',
+      audio: { id: midiaId, voice: true }
+    });
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
     const telefone = req.query.telefone;
@@ -198,15 +234,19 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     if (legenda && tipo !== 'document') payload[tipo].caption = legenda;
     if (tipo === 'document') payload[tipo].filename = nome;
     await enviarWhats(payload);
-    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
+    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada')
+      : tipo === 'video' ? (legenda || '🎥 Vídeo enviado')
+      : '📄 ' + nome;
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+
 app.get('/encoderWorker.js', async (req, res) => {
   const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
   res.type('application/javascript').send(await r.text());
 });
+
 app.get('/OggOpusEncoder.wasm', async (req, res) => {
   const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm');
   res.type('application/wasm').send(Buffer.from(await r.arrayBuffer()));
@@ -361,31 +401,56 @@ button:disabled{opacity:.5;cursor:default}
 let atual = '';
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function nomesEtiquetas(){ try{ const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]'); return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); }); }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); } }
-function etiquetasConversas(){ try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; } }
-function nomesGrupos2(){ try{ const n = JSON.parse(localStorage.getItem('nomesGrupos2') || '[]'); return CORES.map(function(_, i){ return n[i] || ('Grupo ' + (i + 1)); }); }catch(e){ return CORES.map(function(_, i){ return 'Grupo ' + (i + 1); }); } }
-function nomesSubs2(){ try{ const n = JSON.parse(localStorage.getItem('nomesSubs2') || '[]'); return CORES.map(function(_, i){ return n[i] || ('Sub ' + (i + 1)); }); }catch(e){ return CORES.map(function(_, i){ return 'Sub ' + (i + 1); }); } }
-function etiquetas2Conversas(){ try{ return JSON.parse(localStorage.getItem('etiquetas2Conversas') || '{}'); }catch(e){ return {}; } }
-
+function nomesEtiquetas(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); }
+}
+function etiquetasConversas(){
+  try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
+}
+function nomesGrupos2(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesGrupos2') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Grupo ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Grupo ' + (i + 1); }); }
+}
+function nomesSubs2(){
+  try{
+    const n = JSON.parse(localStorage.getItem('nomesSubs2') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Sub ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Sub ' + (i + 1); }); }
+}
+function etiquetas2Conversas(){
+  try{ return JSON.parse(localStorage.getItem('etiquetas2Conversas') || '{}'); }catch(e){ return {}; }
+}
 function montarFiltro(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('filtro');
   const valor = sel.value || 'todas';
-  sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' + '<option value="sem">Sem etiqueta</option>' + nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' +
+    '<option value="sem">Sem etiqueta</option>' +
+    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
 }
 function montarFiltro2(){
   const g = document.getElementById('filtroGrupo2');
   const s = document.getElementById('filtroSub2');
   const vg = g.value || 'todos', vs = s.value || 'todas';
-  g.innerHTML = '<option value="todos">🏷️ Todos os grupos</option><option value="sem">Sem grupo</option>' + nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  s.innerHTML = '<option value="todas">Todas as sub</option><option value="sem">Sem sub</option>' + nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  g.innerHTML = '<option value="todos">🏷️ Todos os grupos</option>' +
+    '<option value="sem">Sem grupo</option>' +
+    nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  s.innerHTML = '<option value="todas">Todas as sub</option>' +
+    '<option value="sem">Sem sub</option>' +
+    nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   g.value = vg; s.value = vs;
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('etiquetaConversa');
-  sel.innerHTML = '<option value="">Sem etiqueta</option>' + nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  sel.innerHTML = '<option value="">Sem etiqueta</option>' +
+    nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   const mapa = etiquetasConversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   sel.style.display = atual ? '' : 'none';
@@ -396,8 +461,10 @@ function montarSelects2(){
   const e = (atual && mapa[atual]) || {};
   const g = document.getElementById('grupoConversa');
   const s = document.getElementById('subConversa');
-  g.innerHTML = '<option value="">Sem grupo</option>' + nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  s.innerHTML = '<option value="">Sem sub</option>' + nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  g.innerHTML = '<option value="">Sem grupo</option>' +
+    nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  s.innerHTML = '<option value="">Sem sub</option>' +
+    nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   g.value = e.grupo !== undefined ? String(e.grupo) : '';
   s.value = e.sub !== undefined ? String(e.sub) : '';
   s.disabled = g.value === '';
@@ -419,7 +486,8 @@ function trocarGrupo2(){
   if(v === '') delete mapa[atual];
   else mapa[atual] = { grupo: Number(v) };
   localStorage.setItem('etiquetas2Conversas', JSON.stringify(mapa));
-  montarSelects2(); carregarLista();
+  montarSelects2();
+  carregarLista();
 }
 function trocarSub2(){
   if(!atual) return;
@@ -441,30 +509,43 @@ function abrirEtiquetas(){
 }
 function fecharEtiquetas(){ document.getElementById('modalEtiquetas').style.display = 'none'; }
 function salvarEtiquetas(){
-  const nomes = CORES.map(function(_, i){ return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1)); });
+  const nomes = CORES.map(function(_, i){
+    return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1));
+  });
   localStorage.setItem('nomesEtiquetas', JSON.stringify(nomes));
-  fecharEtiquetas(); montarFiltro(); montarSelectConversa(); carregarLista();
+  fecharEtiquetas();
+  montarFiltro();
+  montarSelectConversa();
+  carregarLista();
   alert('Etiquetas salvas!');
 }
 function abrirEtiquetas2(){
   document.getElementById('camposGrupos2').innerHTML = nomesGrupos2().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span><input id="grupoNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
+      '<input id="grupoNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
   document.getElementById('camposSubs2').innerHTML = nomesSubs2().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:#b0bec5"></span><input id="subNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:#b0bec5"></span>' +
+      '<input id="subNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
   document.getElementById('modalEtiquetas2').style.display = 'flex';
 }
 function fecharEtiquetas2(){ document.getElementById('modalEtiquetas2').style.display = 'none'; }
 function salvarEtiquetas2(){
-  const grupos = CORES.map(function(_, i){ return document.getElementById('grupoNome' + i).value.trim() || ('Grupo ' + (i + 1)); });
-  const subs = CORES.map(function(_, i){ return document.getElementById('subNome' + i).value.trim() || ('Sub ' + (i + 1)); });
+  const grupos = CORES.map(function(_, i){
+    return document.getElementById('grupoNome' + i).value.trim() || ('Grupo ' + (i + 1));
+  });
+  const subs = CORES.map(function(_, i){
+    return document.getElementById('subNome' + i).value.trim() || ('Sub ' + (i + 1));
+  });
   localStorage.setItem('nomesGrupos2', JSON.stringify(grupos));
   localStorage.setItem('nomesSubs2', JSON.stringify(subs));
-  fecharEtiquetas2(); montarFiltro2(); montarSelects2(); carregarLista();
+  fecharEtiquetas2();
+  montarFiltro2();
+  montarSelects2();
+  carregarLista();
   alert('Etiquetas 2 salvas!');
 }
-
 async function carregarLista(){
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
@@ -485,13 +566,15 @@ async function carregarLista(){
   });
   document.getElementById('lista').innerHTML = filtrada.map(function(c){
     const idx = mapa[c.telefone];
-    const selo = idx !== undefined ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
+    const selo = idx !== undefined
+      ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
     const e2 = mapa2[c.telefone];
-    const selo2 = e2 ? (idx !== undefined ? '' : '<br>') + '<span class="etiqueta" style="background:' + CORES[e2.grupo] + '">' + esc(nomesGrupos2()[e2.grupo]) + (e2.sub !== undefined ? ' › ' + esc(nomesSubs2()[e2.sub]) : '') + '</span>' : '';
+    const selo2 = e2
+      ? (idx !== undefined ? '' : '<br>') + '<span class="etiqueta" style="background:' + CORES[e2.grupo] + '">' +
+        esc(nomesGrupos2()[e2.grupo]) + (e2.sub !== undefined ? ' › ' + esc(nomesSubs2()[e2.sub]) : '') + '</span>' : '';
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' +
-      selo + selo2 + '</div>';
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + selo2 + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
 function conteudoBalao(m){
@@ -546,15 +629,26 @@ async function enviarArquivo(input){
   const legenda = document.getElementById('texto').value.trim();
   if(!confirm('Enviar "' + arq.name + '" pra ' + telefone + '?' + (legenda ? '\\nLegenda: ' + legenda : ''))) return;
   const btn = document.getElementById('btnAnexar');
-  btn.disabled = true; btn.textContent = 'Enviando...';
+  btn.disabled = true;
+  btn.textContent = 'Enviando...';
   try{
-    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) + '&nome=' + encodeURIComponent(arq.name) + '&legenda=' + encodeURIComponent(legenda);
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': arq.type || 'application/octet-stream' }, body: arq });
+    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) +
+      '&nome=' + encodeURIComponent(arq.name) +
+      '&legenda=' + encodeURIComponent(legenda);
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': arq.type || 'application/octet-stream' },
+      body: arq
+    });
     const d = await r.json();
     if(d.erro) alert(d.erro);
-    else { document.getElementById('texto').value = ''; abrir(telefone); carregarLista(); }
+    else {
+      document.getElementById('texto').value = '';
+      abrir(telefone); carregarLista();
+    }
   }catch(e){ alert(e.message); }
-  btn.disabled = false; btn.textContent = '📎 Anexar';
+  btn.disabled = false;
+  btn.textContent = '📎 Anexar';
 }
 let gravador = null;
 let pedacos = [];
@@ -563,18 +657,28 @@ let inicioGravacao = 0;
 let relogio = null;
 async function alternarGravacao(){
   const btn = document.getElementById('btnGravar');
-  if(gravador && gravador.state === 'recording'){ gravador.stop(); return; }
+  if(gravador && gravador.state === 'recording'){
+    gravador.stop();
+    return;
+  }
   const telefone = document.getElementById('telefone').value.trim();
   if(!telefone) return alert('Abre uma conversa ou digita o número primeiro');
-  try{ fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }); }
-  catch(e){ return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.'); }
+  try{
+    fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  }catch(e){
+    return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.');
+  }
   pedacos = [];
   try{
     if(window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')){
       gravador = new MediaRecorder(fluxoMic, { mimeType: 'audio/ogg;codecs=opus', audioBitsPerSecond: 24000 });
     }else if(window.OpusMediaRecorder){
-      gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 },
-        { encoderWorkerFactory: function(){ return new Worker('/encoderWorker.js'); }, OggOpusEncoderWasmPath: '/OggOpusEncoder.wasm' });
+      gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 }, {
+        encoderWorkerFactory: function(){
+          return new Worker('/encoderWorker.js');
+        },
+        OggOpusEncoderWasmPath: '/OggOpusEncoder.wasm'
+      });
     }else{
       fluxoMic.getTracks().forEach(function(t){ t.stop(); });
       return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.');
@@ -592,14 +696,20 @@ async function alternarGravacao(){
     const blob = new Blob(pedacos, { type: 'audio/ogg' });
     if(!blob.size) return alert('Áudio vazio, tenta gravar de novo');
     if(!confirm('Enviar esse áudio pra ' + telefone + '?')) return;
-    btn.disabled = true; btn.textContent = 'Enviando áudio...';
+    btn.disabled = true;
+    btn.textContent = 'Enviando áudio...';
     try{
-      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), { method: 'POST', headers: { 'Content-Type': 'audio/ogg' }, body: blob });
+      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/ogg' },
+        body: blob
+      });
       const d = await r.json();
       if(d.erro) alert(d.erro);
       else { abrir(telefone); carregarLista(); }
     }catch(e){ alert(e.message); }
-    btn.disabled = false; btn.textContent = '🎤 Gravar áudio';
+    btn.disabled = false;
+    btn.textContent = '🎤 Gravar áudio';
   };
   gravador.start();
   inicioGravacao = Date.now();
@@ -617,10 +727,11 @@ async function montarDestino(){
   const lista = await (await fetch('/api/conversas')).json();
   const sel = document.getElementById('destinoDisparo');
   const valor = sel.value || 'manual';
-  sel.innerHTML = '<option value="manual">Números colados / lista salva</option>' + nomes.map(function(n, i){
-    const qtd = lista.filter(function(c){ return mapa[c.telefone] === i; }).length;
-    return '<option value="' + i + '">🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
-  }).join('');
+  sel.innerHTML = '<option value="manual">Números colados / lista salva</option>' +
+    nomes.map(function(n, i){
+      const qtd = lista.filter(function(c){ return mapa[c.telefone] === i; }).length;
+      return '<option value="' + i + '">🏷️ ' + esc(n) + ' (' + qtd + ' conversas)</option>';
+    }).join('');
   sel.value = valor;
   mudouDestino();
 }
@@ -632,7 +743,11 @@ function mudouDestino(){
     ? 'Usa os números colados abaixo ou uma lista salva.'
     : 'Vai disparar só pra quem tá com a etiqueta "' + nomesEtiquetas()[Number(destino)] + '" na conversa. Os números colados são ignorados.';
 }
-function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; atualizarSelectListas(); montarDestino(); }
+function abrirDisparo(){
+  document.getElementById('modal').style.display = 'flex';
+  atualizarSelectListas();
+  montarDestino();
+}
 function fecharDisparo(){ document.getElementById('modal').style.display = 'none'; }
 function lerArquivo(input){
   const arq = input.files[0];
@@ -645,7 +760,9 @@ function lerArquivo(input){
   };
   leitor.readAsText(arq);
 }
-function pegarListas(){ try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; } }
+function pegarListas(){
+  try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; }
+}
 function gravarListas(l){ localStorage.setItem('listasDisparo', JSON.stringify(l)); }
 function atualizarSelectListas(){
   const listas = pegarListas();
@@ -715,8 +832,7 @@ async function disparar(){
   const prog = document.getElementById('progresso');
   btn.disabled = true;
   document.getElementById('barraFundo').style.display = 'block';
-  let ok = 0;
-  const falhas = [];
+  let ok = 0; const falhas = [];
   for(let i = 0; i < numeros.length; i++){
     prog.textContent = 'Enviando ' + (i + 1) + ' de ' + numeros.length + '... (' + ok + ' enviados)';
     document.getElementById('barra').style.width = ((i + 1) / numeros.length * 100) + '%';
@@ -730,16 +846,20 @@ async function disparar(){
   prog.textContent = '✅ Terminou: ' + ok + ' de ' + numeros.length + ' enviados.' +
     (falhas.length ? '\\n\\n❌ Falharam ' + falhas.length + ':\\n' + falhas.slice(0,10).join('\\n') : '');
   btn.disabled = false;
-  carregarLista(); montarDestino();
+  carregarLista();
+  montarDestino();
 }
-montarFiltro(); montarFiltro2();
+montarFiltro();
+montarFiltro2();
 async function carregarModelos(){
   try{
     const r = await fetch('/api/modelos');
     const lista = await r.json();
     if(!r.ok || lista.erro) throw new Error(lista.erro || 'erro ao buscar modelos');
     const opcoes = lista.length
-      ? '<option value="">Escolhe o modelo</option>' + lista.map(function(m){ return '<option value="' + esc(m.nome) + '" title="' + esc(m.texto) + '">' + esc(m.nome) + '</option>'; }).join('')
+      ? '<option value="">Escolhe o modelo</option>' + lista.map(function(m){
+          return '<option value="' + esc(m.nome) + '" title="' + esc(m.texto) + '">' + esc(m.nome) + '</option>';
+        }).join('')
       : '<option value="">Nenhum modelo aprovado</option>';
     document.getElementById('modelo').innerHTML = opcoes;
     document.getElementById('modeloDisparo').innerHTML = opcoes;
