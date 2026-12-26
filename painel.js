@@ -267,7 +267,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .item:hover{background:#f5f5f5}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px;margin-right:4px}
+.etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
 #msgs{flex:1;overflow:auto;padding:16px;background:#ece5dd}
 .balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both}
 .cliente{background:#fff;float:left}
@@ -284,7 +284,6 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
-#btnTickets{background:#00897b}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
 .caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
 .caixa h2{margin:0 0 6px}
@@ -310,7 +309,6 @@ button:disabled{opacity:.5;cursor:default}
 <div id="coluna">
 <div id="filtroEtiqueta">
 <select id="filtro" onchange="carregarLista()"></select>
-<select id="filtroTicket" onchange="carregarLista()" style="margin-top:8px"></select>
 </div>
 <div id="lista"></div>
 </div>
@@ -318,9 +316,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="topo"><span id="titulo">Selecione uma conversa ou digite um número abaixo</span>
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
-<select id="ticketConversa" onchange="trocarTicket()" style="display:none"></select>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
-<button id="btnTickets" onclick="abrirTickets()">🎟️ Tickets</button>
 <button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
 <div id="msgs"></div>
@@ -343,17 +339,6 @@ button:disabled{opacity:.5;cursor:default}
 <div class="botoes">
 <button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
 <button onclick="salvarEtiquetas()">Salvar nomes</button>
-</div>
-</div></div>
-
-<div id="modalTickets" class="modal">
-<div class="caixa">
-<h2>🎟️ Meus 10 tickets</h2>
-<p>Escreve o nome que você quiser em cada um e salva. Pra marcar alguém, abre a conversa e escolhe o ticket lá no topo.</p>
-<div id="camposTickets"></div>
-<div class="botoes">
-<button class="btnFechar" onclick="fecharTickets()">Fechar</button>
-<button onclick="salvarTickets()">Salvar nomes</button>
 </div>
 </div></div>
 
@@ -405,15 +390,6 @@ function nomesEtiquetas(){
 function etiquetasConversas(){
   try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
 }
-function nomesTickets(){
-  try{
-    const n = JSON.parse(localStorage.getItem('nomesTickets') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Ticket ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Ticket ' + (i + 1); }); }
-}
-function ticketsConversas(){
-  try{ return JSON.parse(localStorage.getItem('ticketsConversas') || '{}'); }catch(e){ return {}; }
-}
 function montarFiltro(){
   const nomes = nomesEtiquetas();
   const sel = document.getElementById('filtro');
@@ -421,14 +397,6 @@ function montarFiltro(){
   sel.innerHTML = '<option value="todas">🏷️ Todas as conversas</option>' +
     '<option value="sem">Sem etiqueta</option>' +
     nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  sel.value = valor;
-}
-function montarFiltroTicket(){
-  const sel = document.getElementById('filtroTicket');
-  const valor = sel.value || 'todos';
-  sel.innerHTML = '<option value="todos">🎟️ Todos os tickets</option>' +
-    '<option value="sem">Sem ticket</option>' +
-    nomesTickets().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
 }
 function montarSelectConversa(){
@@ -439,15 +407,6 @@ function montarSelectConversa(){
   const mapa = etiquetasConversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   sel.style.display = atual ? '' : 'none';
-  montarSelectTicket();
-}
-function montarSelectTicket(){
-  const sel = document.getElementById('ticketConversa');
-  sel.innerHTML = '<option value="">Sem ticket</option>' +
-    nomesTickets().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  const mapa = ticketsConversas();
-  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
-  sel.style.display = atual ? '' : 'none';
 }
 function trocarEtiquetaConversa(){
   if(!atual) return;
@@ -455,14 +414,6 @@ function trocarEtiquetaConversa(){
   const v = document.getElementById('etiquetaConversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
-  carregarLista();
-}
-function trocarTicket(){
-  if(!atual) return;
-  const mapa = ticketsConversas();
-  const v = document.getElementById('ticketConversa').value;
-  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
-  localStorage.setItem('ticketsConversas', JSON.stringify(mapa));
   carregarLista();
 }
 function abrirEtiquetas(){
@@ -485,49 +436,23 @@ function salvarEtiquetas(){
   carregarLista();
   alert('Etiquetas salvas!');
 }
-function abrirTickets(){
-  document.getElementById('camposTickets').innerHTML = nomesTickets().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
-      '<input id="ticketNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
-  }).join('');
-  document.getElementById('modalTickets').style.display = 'flex';
-}
-function fecharTickets(){ document.getElementById('modalTickets').style.display = 'none'; }
-function salvarTickets(){
-  const nomes = CORES.map(function(_, i){
-    return document.getElementById('ticketNome' + i).value.trim() || ('Ticket ' + (i + 1));
-  });
-  localStorage.setItem('nomesTickets', JSON.stringify(nomes));
-  fecharTickets();
-  montarFiltroTicket();
-  montarSelectTicket();
-  carregarLista();
-  alert('Tickets salvos!');
-}
 async function carregarLista(){
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
-  const mapaT = ticketsConversas();
   const filtro = document.getElementById('filtro').value || 'todas';
-  const filtroT = document.getElementById('filtroTicket').value || 'todos';
   const filtrada = lista.filter(function(c){
-    if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
-    if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
-    if(filtroT === 'sem' && mapaT[c.telefone] !== undefined) return false;
-    if(filtroT !== 'todos' && filtroT !== 'sem' && mapaT[c.telefone] !== Number(filtroT)) return false;
-    return true;
+    if(filtro === 'todas') return true;
+    if(filtro === 'sem') return mapa[c.telefone] === undefined;
+    return mapa[c.telefone] === Number(filtro);
   });
   document.getElementById('lista').innerHTML = filtrada.map(function(c){
     const idx = mapa[c.telefone];
     const selo = idx !== undefined
       ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
-    const idxT = mapaT[c.telefone];
-    const seloT = idxT !== undefined
-      ? (idx !== undefined ? '' : '<br>') + '<span class="etiqueta" style="background:' + CORES[idxT] + '">🎟️ ' + esc(nomesTickets()[idxT]) + '</span>' : '';
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + seloT + '</div>';
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
 function conteudoBalao(m){
@@ -803,7 +728,6 @@ async function disparar(){
   montarDestino();
 }
 montarFiltro();
-montarFiltroTicket();
 async function carregarModelos(){
   try{
     const r = await fetch('/api/modelos');
