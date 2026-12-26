@@ -276,7 +276,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .eu{background:#dcf8c6;float:right}
 .balao audio{width:240px;max-width:100%}
 .balao img,.balao video{max-width:260px;border-radius:6px;display:block}
-#rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #ddd;flex-wrap:wrap;align-items:center}
+#rodape{display:flex;gap:8px;padding:10px;border-top:2px solid #333;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #ccc;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
