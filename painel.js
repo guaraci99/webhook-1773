@@ -299,6 +299,9 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #btnAnexar{background:#546e7a}
 #btnSirene{background:#e53935}
 #btnArquivar{background:#546e7a}
+.arrastavel{cursor:grab}
+.arrastavel:active{cursor:grabbing}
+.arrastavel.arrastando{opacity:.4}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
@@ -334,14 +337,16 @@ button:disabled{opacity:.5;cursor:default}
 </div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa ou digite um número abaixo</span></span>
-<span>
-<select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
+<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+<span id="botoesTopo" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+<select id="etiquetaConversa" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onchange="trocarEtiquetaConversa()" style="display:none"></select>
+<button id="btnArquivar" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onclick="alternarArquivar()" style="display:none">🗄️ Arquivar</button>
+<span id="relogioDigital" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
+<button id="btnSirene" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onclick="testarSirene()">🔊 Testar sirene</button>
+<button id="btnEtiquetas" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
+<button id="btnDisparo" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onclick="abrirDisparo()">📣 Disparo</button>
+</span>
 <select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
-<button id="btnArquivar" onclick="alternarArquivar()" style="display:none">🗄️ Arquivar</button>
-<span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px;margin-right:8px">00:00:00</span>
-<button id="btnSirene" onclick="testarSirene()">🔊 Testar sirene</button>
-<button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
-<button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
 <div id="msgs"></div>
 <div id="rodape">
@@ -442,6 +447,39 @@ function verificarSirene(){
     ultimaSirene = Date.now();
     tocarSirene();
   }
+}
+function prepararBotoesArrastaveis(){
+  const caixa = document.getElementById('botoesTopo');
+  try{
+    const ordem = JSON.parse(localStorage.getItem('ordemBotoesTopo') || '[]');
+    ordem.forEach(function(id){
+      const el = document.getElementById(id);
+      if(el && el.parentNode === caixa) caixa.appendChild(el);
+    });
+  }catch(e){}
+  let arrastando = null;
+  caixa.querySelectorAll('.arrastavel').forEach(function(el){
+    el.addEventListener('dragstart', function(){
+      arrastando = el;
+      el.classList.add('arrastando');
+    });
+    el.addEventListener('dragend', function(){
+      el.classList.remove('arrastando');
+      arrastando = null;
+      const ordem = [...caixa.querySelectorAll('.arrastavel')].map(function(x){ return x.id; });
+      localStorage.setItem('ordemBotoesTopo', JSON.stringify(ordem));
+    });
+  });
+  caixa.addEventListener('dragover', function(e){
+    e.preventDefault();
+    if(!arrastando) return;
+    const depois = [...caixa.querySelectorAll('.arrastavel:not(.arrastando)')].find(function(el){
+      const r = el.getBoundingClientRect();
+      return e.clientX < r.left + r.width / 2;
+    });
+    if(depois) caixa.insertBefore(arrastando, depois);
+    else caixa.appendChild(arrastando);
+  });
 }
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -962,6 +1000,7 @@ async function disparar(){
   carregarLista();
   montarDestino();
 }
+prepararBotoesArrastaveis();
 montarFiltro();
 async function carregarModelos(){
   try{
