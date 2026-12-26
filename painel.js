@@ -336,7 +336,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="lista"></div>
 </div>
 <div id="chat">
-<div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa ou digite um número abaixo</span></span>
+<div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
 <span id="botoesTopo" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
 <select id="etiquetaConversa" class="arrastavel" draggable="true" title="Segura e arrasta pra mudar de lugar" onchange="trocarEtiquetaConversa()" style="display:none"></select>
@@ -350,7 +350,7 @@ button:disabled{opacity:.5;cursor:default}
 </span></div>
 <div id="msgs"></div>
 <div id="rodape">
-<input id="telefone" placeholder="5511999999999" style="width:150px">
+<input type="hidden" id="telefone">
 <input id="texto" placeholder="Digite a mensagem">
 <button onclick="enviar()">Enviar</button>
 <button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
@@ -753,7 +753,8 @@ async function abrir(tel){
 async function enviar(){
   const telefone = document.getElementById('telefone').value.trim();
   const texto = document.getElementById('texto').value.trim();
-  if(!telefone || !texto) return alert('Preenche número e mensagem');
+  if(!telefone) return alert('Abre uma conversa primeiro');
+  if(!texto) return alert('Digite a mensagem');
   const r = await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})});
   const d = await r.json();
   if(d.erro) return alert(d.erro);
@@ -763,7 +764,8 @@ async function enviar(){
 async function enviarModelo(){
   const telefone = document.getElementById('telefone').value.trim();
   const modelo = document.getElementById('modelo').value.trim();
-  if(!telefone || !modelo) return alert('Preenche número e nome do modelo');
+  if(!telefone) return alert('Abre uma conversa primeiro');
+  if(!modelo) return alert('Escolhe o modelo');
   const r = await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modelo})});
   const d = await r.json();
   if(d.erro) return alert(d.erro);
@@ -774,7 +776,7 @@ async function enviarArquivo(input){
   input.value = '';
   if(!arq) return;
   const telefone = document.getElementById('telefone').value.trim();
-  if(!telefone) return alert('Abre uma conversa ou digita o número primeiro');
+  if(!telefone) return alert('Abre uma conversa primeiro');
   const legenda = document.getElementById('texto').value.trim();
   if(!confirm('Enviar "' + arq.name + '" pra ' + telefone + '?' + (legenda ? '\\nLegenda: ' + legenda : ''))) return;
   const btn = document.getElementById('btnAnexar');
@@ -811,7 +813,7 @@ async function alternarGravacao(){
     return;
   }
   const telefone = document.getElementById('telefone').value.trim();
-  if(!telefone) return alert('Abre uma conversa ou digita o número primeiro');
+  if(!telefone) return alert('Abre uma conversa primeiro');
   try{
     fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
   }catch(e){
