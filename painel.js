@@ -298,6 +298,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #btnGravar.gravando{background:#e53935}
 #btnAnexar{background:#546e7a}
 #btnSirene{background:#e53935}
+#btnArquivar{background:#546e7a}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
@@ -336,6 +337,7 @@ button:disabled{opacity:.5;cursor:default}
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
 <select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
+<button id="btnArquivar" onclick="alternarArquivar()" style="display:none">🗄️ Arquivar</button>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px;margin-right:8px">00:00:00</span>
 <button id="btnSirene" onclick="testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
@@ -405,6 +407,7 @@ button:disabled{opacity:.5;cursor:default}
 <script>
 let atual = '';
 let listaAtual = [];
+let verArquivadas = false;
 let audioCtx = null;
 let ultimaSirene = 0;
 document.addEventListener('click', function(){
@@ -431,8 +434,9 @@ function testarSirene(){
   audioCtx.resume().then(function(){ tocarSirene(); });
 }
 function verificarSirene(){
+  const arq = arquivadasConversas();
   const atrasada = listaAtual.some(function(c){
-    return c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
+    return !arq[c.telefone] && c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
   });
   if(atrasada && Date.now() - ultimaSirene > 30 * 1000){
     ultimaSirene = Date.now();
@@ -479,6 +483,26 @@ function sub10Conversas(){
 }
 function lidasConversas(){
   try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; }
+}
+function arquivadasConversas(){
+  try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
+}
+function atualizarBtnArquivar(){
+  const btn = document.getElementById('btnArquivar');
+  btn.style.display = atual ? '' : 'none';
+  btn.textContent = arquivadasConversas()[atual] ? '🗄️ Desarquivar' : '🗄️ Arquivar';
+}
+function alternarArquivar(){
+  if(!atual) return;
+  const arq = arquivadasConversas();
+  if(arq[atual]) delete arq[atual]; else arq[atual] = true;
+  localStorage.setItem('arquivadasConversas', JSON.stringify(arq));
+  atualizarBtnArquivar();
+  carregarLista();
+}
+function alternarVerArquivadas(){
+  verArquivadas = !verArquivadas;
+  carregarLista();
 }
 function formatarDuracao(ms){
   const seg = Math.max(0, Math.floor(ms / 1000));
@@ -602,11 +626,13 @@ async function carregarLista(){
   const mapa = etiquetasConversas();
   const mapaSub = sub10Conversas();
   const lidas = lidasConversas();
+  const arq = arquivadasConversas();
   const filtro = document.getElementById('filtro').value || 'todas';
   const filtroSub = document.getElementById('filtroSub10').value || 'todas';
   const busca = semAcento(document.getElementById('busca').value.trim());
   const buscaNum = busca.replace(/\\D/g, '');
   const filtrada = lista.filter(function(c){
+    if(!!arq[c.telefone] !== verArquivadas) return false;
     if(busca && semAcento(c.nome).indexOf(busca) === -1 && !(buscaNum && c.telefone.indexOf(buscaNum) !== -1)) return false;
     if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
     if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
@@ -642,10 +668,13 @@ async function carregarLista(){
       (atrasada ? '<div class="sirene">🚨</div>' : '') +
       (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
   }).join('');
-  const arquivadas = '<div class="item" onclick="alert(\\'Nenhuma conversa arquivada ainda\\')">' +
-    '<div class="iconeArquivadas">🗄️</div>' +
-    '<div style="flex:1;min-width:0"><div class="nome">Arquivadas</div></div></div>';
-  document.getElementById('lista').innerHTML = arquivadas + (itens || '<div class="item">Nenhuma conversa aqui</div>');
+  const qtdArq = lista.filter(function(c){ return arq[c.telefone]; }).length;
+  const arquivadas = '<div class="item" onclick="alternarVerArquivadas()">' +
+    '<div class="iconeArquivadas">' + (verArquivadas ? '⬅️' : '🗄️') + '</div>' +
+    '<div style="flex:1;min-width:0"><div class="nome">' +
+    (verArquivadas ? 'Voltar pras conversas' : 'Arquivadas' + (qtdArq ? ' (' + qtdArq + ')' : '')) +
+    '</div></div></div>';
+  document.getElementById('lista').innerHTML = arquivadas + (itens || '<div class="item">' + (verArquivadas ? 'Nenhuma conversa arquivada' : 'Nenhuma conversa aqui') + '</div>');
   atualizarPrazos();
 }
 function conteudoBalao(m){
@@ -664,6 +693,7 @@ async function abrir(tel){
   const foto = document.getElementById('fotoTopo');
   foto.textContent = (c.nome || '?').trim().charAt(0).toUpperCase();
   foto.style.display = 'flex';
+  atualizarBtnArquivar();
   const ultimaTs = c.mensagens.length ? c.mensagens[c.mensagens.length - 1].ts : 0;
   const lidas = lidasConversas();
   if((lidas[tel] || 0) < ultimaTs){
