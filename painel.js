@@ -259,7 +259,7 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 <style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;border-right:2px solid #333;display:flex;flex-direction:column}
-#filtroEtiqueta{padding:10px;border-bottom:1px solid #ddd}
+#filtroEtiqueta{padding:10px;border-bottom:2px solid #333}
 #filtroEtiqueta select{width:100%}
 #lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
@@ -283,7 +283,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #btnGravar{background:#128c7e}
 #btnGravar.gravando{background:#e53935}
 #btnAnexar{background:#546e7a}
-#topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+#topo{padding:12px;border-bottom:2px solid #333;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
