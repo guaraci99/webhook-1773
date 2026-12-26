@@ -344,7 +344,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:44px;height:44px;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
 .nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.naoLida{width:14px;height:14px;border-radius:50%;background:#ff9800;flex-shrink:0;margin-top:6px}
+.naoLida{width:16px;height:16px;border-radius:2px;background:#ff9800;flex-shrink:0;margin-top:6px;margin-left:6px}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
