@@ -67,6 +67,8 @@ async function carregarBanco() {
   if (!banco) { console.log('sem DATABASE_URL, rodando so na memoria'); return; }
   try {
     await banco.query('CREATE TABLE IF NOT EXISTS mensagens (id SERIAL PRIMARY KEY, telefone TEXT, nome TEXT, de TEXT, texto TEXT, tipo TEXT, midia_id TEXT, ts BIGINT)');
+    await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
     const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
     for (const linha of r.rows) {
@@ -79,6 +81,96 @@ async function carregarBanco() {
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
 }
 carregarBanco();
+
+app.get('/api/etiquetas', async (req, res) => {
+  if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [] });
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    const r = await banco.query('SELECT * FROM etiquetas_conversas');
+    const mapa = {}, sub = {};
+    for (const linha of r.rows) {
+      if (linha.etiqueta !== null) mapa[linha.telefone] = linha.etiqueta;
+      if (linha.sub10 !== null) sub[linha.telefone] = linha.sub10;
+    }
+    const c = await banco.query("SELECT * FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
+    let nomes = [], nomesSub = [];
+    for (const linha of c.rows) {
+      try {
+        if (linha.chave === 'nomesEtiquetas') nomes = JSON.parse(linha.valor);
+        if (linha.chave === 'nomesSub10') nomesSub = JSON.parse(linha.valor);
+      } catch (e) {}
+    }
+    res.json({ mapa, sub, nomes, nomesSub });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
+function indiceValido(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null;
+}
+
+app.post('/api/etiquetas/conversa', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    const telefone = String(req.body.telefone || '');
+    if (!telefone) throw new Error('sem telefone');
+    await banco.query(
+      'INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2',
+      [telefone, indiceValido(req.body.etiqueta)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
+app.post('/api/etiquetas/sub10', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    const telefone = String(req.body.telefone || '');
+    if (!telefone) throw new Error('sem telefone');
+    await banco.query(
+      'INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2',
+      [telefone, indiceValido(req.body.sub10)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
+app.post('/api/etiquetas/nomes', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    await banco.query(
+      "INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+      [JSON.stringify(nomes)]);
+    await banco.query(
+      "INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+      [JSON.stringify(nomesSub)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+
+app.post('/api/etiquetas/importar', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    const mapa = req.body.mapa || {}, sub = req.body.sub || {};
+    const telefones = [...new Set([...Object.keys(mapa), ...Object.keys(sub)])];
+    for (const telefone of telefones) {
+      await banco.query(
+        'INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO NOTHING',
+        [telefone, indiceValido(mapa[telefone]), indiceValido(sub[telefone])]);
+    }
+    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    if (nomes.length) await banco.query(
+      "INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING",
+      [JSON.stringify(nomes)]);
+    if (nomesSub.length) await banco.query(
+      "INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING",
+      [JSON.stringify(nomesSub)]);
+    res.json({ ok: true, importadas: telefones.length });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
 
 app.get('/webhook', (req, res) => {
   if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === VERIFY_TOKEN) {
@@ -314,23 +406,36 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 <script>
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function lerLocal(chave, padrao){
+  try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); }
+}
+let cacheNomesFunil = lerLocal('nomesEtiquetas', '[]');
+let cacheMapaFunil = lerLocal('etiquetasConversas', '{}');
 function nomesEtiquetas(){
-  try{
-    const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); }
+  return CORES.map(function(_, i){ return cacheNomesFunil[i] || ('Etiqueta ' + (i + 1)); });
 }
-function etiquetasConversas(){
-  try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
-}
+function etiquetasConversas(){ return cacheMapaFunil; }
 function arquivadasConversas(){
   try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
+}
+async function carregarEtiquetasBancoFunil(){
+  try{
+    const d = await (await fetch('/api/etiquetas')).json();
+    if(d.semBanco || d.erro) return;
+    if(Object.keys(d.mapa || {}).length || (d.nomes || []).length){
+      cacheMapaFunil = d.mapa || {};
+      if((d.nomes || []).length) cacheNomesFunil = d.nomes;
+      localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapaFunil));
+      localStorage.setItem('nomesEtiquetas', JSON.stringify(cacheNomesFunil));
+    }
+  }catch(e){}
 }
 let arrastandoTel = '';
 let chatAtual = '';
 let assinaturaChat = '';
 async function carregarFunil(){
   if(arrastandoTel) return;
+  await carregarEtiquetasBancoFunil();
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
@@ -377,9 +482,10 @@ async function carregarFunil(){
       col.classList.remove('sobre');
       if(!arrastandoTel) return;
       const idx = Number(col.dataset.idx);
-      const mapa2 = etiquetasConversas();
-      if(idx === -1) delete mapa2[arrastandoTel]; else mapa2[arrastandoTel] = idx;
-      localStorage.setItem('etiquetasConversas', JSON.stringify(mapa2));
+      const tel = arrastandoTel;
+      if(idx === -1) delete cacheMapaFunil[tel]; else cacheMapaFunil[tel] = idx;
+      localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapaFunil));
+      fetch('/api/etiquetas/conversa', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx === -1 ? null : idx})}).catch(function(){});
       arrastandoTel = '';
       carregarFunil();
     });
@@ -702,24 +808,50 @@ function pintarSelect(id){
     sel.style.fontWeight = '';
   }
 }
+function lerLocal(chave, padrao){
+  try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); }
+}
+let cacheNomes = lerLocal('nomesEtiquetas', '[]');
+let cacheNomesSub = lerLocal('nomesSub10', '[]');
+let cacheMapa = lerLocal('etiquetasConversas', '{}');
+let cacheSub = lerLocal('sub10Conversas', '{}');
+function backupEtiquetasLocal(){
+  localStorage.setItem('nomesEtiquetas', JSON.stringify(cacheNomes));
+  localStorage.setItem('nomesSub10', JSON.stringify(cacheNomesSub));
+  localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapa));
+  localStorage.setItem('sub10Conversas', JSON.stringify(cacheSub));
+}
+function postEtiquetas(rota, corpo){
+  fetch(rota, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){});
+}
+async function carregarEtiquetasBanco(){
+  try{
+    const d = await (await fetch('/api/etiquetas')).json();
+    if(d.semBanco || d.erro) return;
+    const bancoVazio = !Object.keys(d.mapa || {}).length && !Object.keys(d.sub || {}).length && !(d.nomes || []).length && !(d.nomesSub || []).length;
+    const localTem = Object.keys(cacheMapa).length || Object.keys(cacheSub).length || cacheNomes.length || cacheNomesSub.length;
+    if(bancoVazio && localTem){
+      await fetch('/api/etiquetas/importar', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
+    }else if(!bancoVazio){
+      cacheMapa = d.mapa || {};
+      cacheSub = d.sub || {};
+      if((d.nomes || []).length) cacheNomes = d.nomes;
+      if((d.nomesSub || []).length) cacheNomesSub = d.nomesSub;
+      backupEtiquetasLocal();
+    }
+    montarFiltro();
+    montarSelectConversa();
+    carregarLista();
+  }catch(e){}
+}
 function nomesEtiquetas(){
-  try{
-    const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Etiqueta ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Etiqueta ' + (i + 1); }); }
+  return CORES.map(function(_, i){ return cacheNomes[i] || ('Etiqueta ' + (i + 1)); });
 }
-function etiquetasConversas(){
-  try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
-}
+function etiquetasConversas(){ return cacheMapa; }
 function nomesSub10(){
-  try{
-    const n = JSON.parse(localStorage.getItem('nomesSub10') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Mario Lopes ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Mario Lopes ' + (i + 1); }); }
+  return CORES.map(function(_, i){ return cacheNomesSub[i] || ('Mario Lopes ' + (i + 1)); });
 }
-function sub10Conversas(){
-  try{ return JSON.parse(localStorage.getItem('sub10Conversas') || '{}'); }catch(e){ return {}; }
-}
+function sub10Conversas(){ return cacheSub; }
 function lidasConversas(){
   try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; }
 }
@@ -840,18 +972,18 @@ function montarSelectSub10(){
 }
 function escolherEtiqueta(v){
   if(!atual) return;
-  const mapa = etiquetasConversas();
-  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
-  localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
+  if(v === '') delete cacheMapa[atual]; else cacheMapa[atual] = Number(v);
+  backupEtiquetasLocal();
+  postEtiquetas('/api/etiquetas/conversa', {telefone: atual, etiqueta: v === '' ? null : Number(v)});
   document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
   montarSelectConversa();
   carregarLista();
 }
 function escolherSub10(v){
   if(!atual) return;
-  const mapa = sub10Conversas();
-  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
-  localStorage.setItem('sub10Conversas', JSON.stringify(mapa));
+  if(v === '') delete cacheSub[atual]; else cacheSub[atual] = Number(v);
+  backupEtiquetasLocal();
+  postEtiquetas('/api/etiquetas/sub10', {telefone: atual, sub10: v === '' ? null : Number(v)});
   document.getElementById('listaSub10Conversa').classList.remove('aberta');
   montarSelectSub10();
   carregarLista();
@@ -871,14 +1003,14 @@ function abrirEtiquetas(){
 }
 function fecharEtiquetas(){ document.getElementById('modalEtiquetas').style.display = 'none'; }
 function salvarEtiquetas(){
-  const nomes = CORES.map(function(_, i){
+  cacheNomes = CORES.map(function(_, i){
     return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1));
   });
-  localStorage.setItem('nomesEtiquetas', JSON.stringify(nomes));
-  const subs = CORES.map(function(_, i){
+  cacheNomesSub = CORES.map(function(_, i){
     return document.getElementById('sub10Nome' + i).value.trim() || ('Mario Lopes ' + (i + 1));
   });
-  localStorage.setItem('nomesSub10', JSON.stringify(subs));
+  backupEtiquetasLocal();
+  postEtiquetas('/api/etiquetas/nomes', {nomes: cacheNomes, nomesSub: cacheNomesSub});
   fecharEtiquetas();
   montarFiltro();
   montarSelectConversa();
@@ -1232,6 +1364,7 @@ async function disparar(){
   montarDestino();
 }
 montarFiltro();
+carregarEtiquetasBanco();
 async function carregarModelos(){
   try{
     const r = await fetch('/api/modelos');
