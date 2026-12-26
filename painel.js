@@ -201,7 +201,7 @@ app.get('/api/modelos', async (req, res) => {
       if (corpo && corpo.text) texto += corpo.text;
       if (rodape && rodape.text) texto += '\n\n' + rodape.text;
       if (botoes && botoes.buttons) texto += '\n\n' + botoes.buttons.map(b => '[ ' + b.text + ' ]').join('  ');
-      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto };
+      return { nome: m.nome, idioma: m.language, categoria: m.category, status: m.status, texto };
     }));
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
@@ -364,7 +364,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 button:disabled{opacity:.5;cursor:default}
 @media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
-<div id="coluna"><div id="filtroEtiqueta">
+<div id="coluna"><div style="display:flex;gap:12px;align-items:center;padding:14px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">G</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: Guaraci Mariano</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
@@ -649,7 +649,9 @@ if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(num
 if(i<numeros.length-1)await esperar(1000)}
 prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
 btn.disabled=false;carregarLista();montarDestino()}
-montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();
+function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador'),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent='G'}}
+function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador',tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
+montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();
 setInterval(carregarQualidade,5*60*1000);
 const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
 function atualizarRelogio(){const a=new Date();
