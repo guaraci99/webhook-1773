@@ -265,6 +265,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;border-right:2px solid #333;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:2px solid #333}
 #filtroEtiqueta select{width:100%}
+#busca{width:100%;box-sizing:border-box;margin-top:8px}
 #lista{flex:1;overflow:auto}
 #chat{flex:1;display:flex;flex-direction:column}
 .item{padding:12px;border-bottom:2px solid #333;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
@@ -321,6 +322,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="filtroEtiqueta">
 <select id="filtro" onchange="carregarLista()"></select>
 <select id="filtroSub10" onchange="carregarLista()" style="margin-top:8px;display:none"></select>
+<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 </div>
 <div id="lista"></div>
 </div>
@@ -398,6 +400,7 @@ button:disabled{opacity:.5;cursor:default}
 let atual = '';
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
 function nomesEtiquetas(){
   try{
     const n = JSON.parse(localStorage.getItem('nomesEtiquetas') || '[]');
@@ -535,7 +538,10 @@ async function carregarLista(){
   const lidas = lidasConversas();
   const filtro = document.getElementById('filtro').value || 'todas';
   const filtroSub = document.getElementById('filtroSub10').value || 'todas';
+  const busca = semAcento(document.getElementById('busca').value.trim());
+  const buscaNum = busca.replace(/\\D/g, '');
   const filtrada = lista.filter(function(c){
+    if(busca && semAcento(c.nome).indexOf(busca) === -1 && !(buscaNum && c.telefone.indexOf(buscaNum) !== -1)) return false;
     if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
     if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
     if(filtro === '9'){
