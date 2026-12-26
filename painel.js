@@ -340,7 +340,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
 #lista{flex:1;overflow-y:scroll;overflow-x:hidden}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
 .avatar,.iconeArquivadas{display:none}.item{gap:0}
-.item{padding:10px 10px 0;cursor:pointer;display:flex;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
+.item{padding:10px 2px 0 10px;cursor:pointer;display:flex;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
 .avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:44px;height:44px;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
 .nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -348,7 +348,7 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
-#msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+#msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px 16px 16px 6px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgs>.balao:first-child{margin-top:auto}
 #msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:14px}
 #msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:#e9edef}
