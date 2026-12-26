@@ -536,7 +536,7 @@ button:disabled{opacity:.5;cursor:default}
 <button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
-<button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Etiquetas</button>
+<button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
 </span>
 </span></div>
 <div id="msgs"></div>
@@ -775,10 +775,10 @@ function montarSelectConversa(){
   const idx = atual ? mapa[atual] : undefined;
   btn.innerHTML = idx !== undefined
     ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾'
-    : bolinha('#ccc') + 'Sem etiqueta ▾';
+    : bolinha('#ccc') + 'Todas Etiquetas ▾';
   btn.style.display = atual ? '' : 'none';
   document.getElementById('listaEtiquetasConversa').innerHTML =
-    '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Sem etiqueta</button>' +
+    '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Todas Etiquetas</button>' +
     nomes.map(function(n, i){
       return '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
     }).join('');
