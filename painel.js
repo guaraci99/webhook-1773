@@ -1,6 +1,98 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+// ===== SINO AGUARDANDO RESPOSTA =====
+const SCRIPT_SINO = `<script>
+(function() {
+  var aguardandoAtivo = false;
+  var vistos = {};
+  var primeiraVez = true;
+  function aguardando(c) {
+    return c.ultima && c.ultima.de === 'cliente' &&
+      !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
+  }
+  function tocarSino() {
+    try {
+      if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') {
+        var t = audioCtx.currentTime;
+        [1318, 1760].forEach(function(freq, i) {
+          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = 'sine'; o.frequency.value = freq;
+          g.gain.setValueAtTime(0.25, t + i * 0.18);
+          g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.18 + 0.5);
+          o.connect(g); g.connect(audioCtx.destination);
+          o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.55);
+        });
+      }
+    } catch (e) {}
+  }
+  function criarBotao() {
+    if (document.getElementById('btnAguardando')) return;
+    var caixa = document.getElementById('filtroEtiqueta');
+    if (!caixa) return;
+    var b = document.createElement('button');
+    b.id = 'btnAguardando';
+    b.textContent = '🔔 Aguardando resposta (0)';
+    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left';
+    b.onclick = function() {
+      aguardandoAtivo = !aguardandoAtivo;
+      if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+      atualizarSino();
+    };
+    caixa.insertBefore(b, caixa.firstChild);
+  }
+  function atualizarSino() {
+    criarBotao();
+    var b = document.getElementById('btnAguardando');
+    if (!b || typeof listaAtual === 'undefined') return;
+    var lista = listaAtual.filter(aguardando);
+    b.textContent = '🔔 Aguardando resposta (' + lista.length + ')' + (aguardandoAtivo ? ' ✔️ filtrando' : '');
+    b.style.background = aguardandoAtivo ? '#fb8c00' : (lista.length ? '#ffebee' : '#fff');
+    b.style.color = aguardandoAtivo ? '#fff' : '#333';
+    b.style.borderColor = lista.length ? '#e53935' : '#d1d7db';
+    var novos = [];
+    lista.forEach(function(c) {
+      if (!primeiraVez && vistos[c.telefone] !== c.ultima.ts &&
+          (typeof atual === 'undefined' || atual !== c.telefone)) novos.push(c);
+      vistos[c.telefone] = c.ultima.ts;
+    });
+    primeiraVez = false;
+    if (novos.length) {
+      tocarSino();
+      b.animate([
+        { transform: 'rotate(0deg)' }, { transform: 'rotate(-3deg)' },
+        { transform: 'rotate(3deg)' }, { transform: 'rotate(0deg)' }
+      ], { duration: 500, iterations: 3 });
+      if (window.Notification && Notification.permission === 'granted') {
+        novos.slice(0, 3).forEach(function(c) {
+          new Notification('🔔 ' + c.nome, { body: c.ultima.texto });
+        });
+      }
+    }
+    if (aguardandoAtivo) {
+      var tels = {};
+      lista.forEach(function(c) { tels[c.telefone] = true; });
+      document.querySelectorAll('#lista .item').forEach(function(el) {
+        var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
+        el.style.display = (m && tels[m[0]]) ? '' : 'none';
+      });
+    }
+  }
+  setInterval(atualizarSino, 1000);
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_SINO + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM SINO =====
 const crypto = require('crypto');
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
@@ -9,7 +101,7 @@ function exigirSenha(req, res, next) {
   if (tipo === 'Basic' && base64) {
     const texto = Buffer.from(base64, 'base64').toString();
     const i = texto.indexOf(':');
-    const usuario = texto.slice(0, i), senha = texto.slice(i + 1);
+      const usuario = texto.slice(0, i), senha = texto.slice(i + 1);
     if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) { req.operador = 'Guaraci Mariano'; return next(); }
     if (process.env.PANEL_USER2 && usuario === process.env.PANEL_USER2 && senha === process.env.PANEL_PASSWORD2) { req.operador = 'Enzo'; return next(); }
   }
