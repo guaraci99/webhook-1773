@@ -6,20 +6,15 @@ const crypto = require('crypto');
 
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
-
   const auth = req.headers.authorization || '';
   const [tipo, base64] = auth.split(' ');
-
   if (tipo === 'Basic' && base64) {
     const texto = Buffer.from(base64, 'base64').toString();
     const i = texto.indexOf(':');
     const usuario = texto.slice(0, i);
     const senha = texto.slice(i + 1);
-    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) {
-      return next();
-    }
+    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) return next();
   }
-
   res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
   return res.status(401).send('Acesso restrito');
 }
@@ -104,70 +99,54 @@ app.get('/api/etiquetas', async (req, res) => {
     res.json({ mapa, sub, nomes, nomesSub });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 function indiceValido(v) {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
   return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null;
 }
-
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try {
     const telefone = String(req.body.telefone || '');
     if (!telefone) throw new Error('sem telefone');
-    await banco.query(
-      'INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2',
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2',
       [telefone, indiceValido(req.body.etiqueta)]);
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.post('/api/etiquetas/sub10', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try {
     const telefone = String(req.body.telefone || '');
     if (!telefone) throw new Error('sem telefone');
-    await banco.query(
-      'INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2',
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2',
       [telefone, indiceValido(req.body.sub10)]);
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.post('/api/etiquetas/nomes', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try {
     const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
-    await banco.query(
-      "INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
-      [JSON.stringify(nomes)]);
-    await banco.query(
-      "INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
-      [JSON.stringify(nomesSub)]);
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(nomes)]);
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(nomesSub)]);
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.post('/api/etiquetas/importar', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try {
     const mapa = req.body.mapa || {}, sub = req.body.sub || {};
     const telefones = [...new Set([...Object.keys(mapa), ...Object.keys(sub)])];
     for (const telefone of telefones) {
-      await banco.query(
-        'INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO NOTHING',
+      await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO NOTHING',
         [telefone, indiceValido(mapa[telefone]), indiceValido(sub[telefone])]);
     }
     const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
-    if (nomes.length) await banco.query(
-      "INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING",
-      [JSON.stringify(nomes)]);
-    if (nomesSub.length) await banco.query(
-      "INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING",
-      [JSON.stringify(nomesSub)]);
+    if (nomes.length) await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomes)]);
+    if (nomesSub.length) await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
     res.json({ ok: true, importadas: telefones.length });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
@@ -179,7 +158,6 @@ app.get('/webhook', (req, res) => {
   }
   res.sendStatus(403);
 });
-
 app.post('/webhook', (req, res) => {
   res.sendStatus(200);
   try {
@@ -208,37 +186,26 @@ app.post('/webhook', (req, res) => {
 
 app.get('/api/midia/:id', async (req, res) => {
   try {
-    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, {
-      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
-    });
+    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     const dados = await r.json();
     if (!r.ok || !dados.url) throw new Error(dados.error?.message || 'mídia não encontrada');
-    const arquivo = await fetch(dados.url, {
-      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
-    });
+    const arquivo = await fetch(dados.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     if (!arquivo.ok) throw new Error('erro ao baixar a mídia');
     res.type(dados.mime_type || arquivo.headers.get('content-type') || 'application/octet-stream');
     res.send(Buffer.from(await arquivo.arrayBuffer()));
   } catch (e) { res.status(400).send(e.message); }
 });
-
 app.get('/api/conversas', (req, res) => {
   const lista = [...conversas.values()].map(c => {
     const ultimaCliente = [...c.mensagens].reverse().find(m => m.de === 'cliente');
-    return {
-      telefone: c.telefone, nome: c.nome,
-      ultima: c.mensagens[c.mensagens.length - 1] || null,
-      ultimaClienteTs: ultimaCliente ? ultimaCliente.ts : null
-    };
+    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: ultimaCliente ? ultimaCliente.ts : null };
   });
   lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
   res.json(lista);
 });
-
 app.get('/api/conversas/:telefone', (req, res) => {
   res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] });
 });
-
 async function enviarWhats(payload) {
   const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
     method: 'POST',
@@ -248,22 +215,18 @@ async function enviarWhats(payload) {
   const dados = await r.json();
   if (!r.ok) throw new Error(dados.error?.message || 'erro ao enviar');
 }
-
 async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
   form.append('messaging_product', 'whatsapp');
   form.append('type', tipoMime);
   form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
   const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
-    body: form
+    method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form
   });
   const dados = await up.json();
   if (!up.ok) throw new Error(dados.error?.message || 'erro ao subir o arquivo');
   return dados.id;
 }
-
 app.post('/api/enviar', async (req, res) => {
   try {
     await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
@@ -271,7 +234,6 @@ app.post('/api/enviar', async (req, res) => {
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.post('/api/modelo', async (req, res) => {
   try {
     await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
@@ -286,17 +248,20 @@ app.get('/api/modelos', async (req, res) => {
       headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }
     });
     const dados = await r.json();
-      const aprovados = (dados.data || []).map(m => ({
-      nome: m.name,
-      idioma: m.language,
-      categoria: m.category,
-      status: m.status,
-      texto: (m.components || []).find(c => c.type === 'BODY')?.text || ''
-    }));
+    const aprovados = (dados.data || []).map(m => {
+      const cab = (m.components || []).find(c => c.type === 'HEADER');
+      const corpo = (m.components || []).find(c => c.type === 'BODY');
+      const rodape = (m.components || []).find(c => c.type === 'FOOTER');
+      const botoes = (m.components || []).find(c => c.type === 'BUTTONS');
+      let texto = '';
+      if (cab && cab.text) texto += cab.text + '\n\n';
+      if (corpo && corpo.text) texto += corpo.text;
+      if (rodape && rodape.text) texto += '\n\n' + rodape.text;
+      if (botoes && botoes.buttons) texto += '\n\n' + botoes.buttons.map(b => '[ ' + b.text + ' ]').join('  ');
+      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto: texto };
+    });
     res.json(aprovados);
-  } catch (e) {
-    res.status(400).json({ erro: e.message });
-  }
+  } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
@@ -304,15 +269,11 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
-    await enviarWhats({
-      messaging_product: 'whatsapp', to: telefone, type: 'audio',
-      audio: { id: midiaId, voice: true }
-    });
+    await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
     const telefone = req.query.telefone;
@@ -330,19 +291,15 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     if (legenda && tipo !== 'document') payload[tipo].caption = legenda;
     if (tipo === 'document') payload[tipo].filename = nome;
     await enviarWhats(payload);
-    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada')
-      : tipo === 'video' ? (legenda || '🎥 Vídeo enviado')
-      : '📄 ' + nome;
+    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now() });
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-
 app.get('/encoderWorker.js', async (req, res) => {
   const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js');
   res.type('application/javascript').send(await r.text());
 });
-
 app.get('/OggOpusEncoder.wasm', async (req, res) => {
   const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm');
   res.type('application/wasm').send(Buffer.from(await r.arrayBuffer()));
@@ -385,39 +342,25 @@ body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
 #textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
 #btnEnviarFunil{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer;font-weight:bold}
 </style></head><body>
-<div id="topoFunil">
-<h1>📊 Funil de vendas</h1>
-<span>
-<button onclick="carregarFunil()">🔄 Atualizar</button>
-<button onclick="window.location.href='/'">💬 Voltar pras conversas</button>
-</span>
-</div>
+<div id="topoFunil"><h1>📊 Funil de vendas</h1>
+<span><button onclick="carregarFunil()">🔄 Atualizar</button>
+<button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
 <div id="quadro"></div>
-<div id="modalChat">
-<div id="caixaChat">
+<div id="modalChat"><div id="caixaChat">
 <div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
 <div id="msgsFunil"></div>
-<div id="rodapeChat">
-<input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()">
-<button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button>
-</div>
-</div>
-</div>
+<div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()">
+<button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div>
+</div></div>
 <script>
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
-function lerLocal(chave, padrao){
-  try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); }
-}
+function lerLocal(chave, padrao){ try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); } }
 let cacheNomesFunil = lerLocal('nomesEtiquetas', '[]');
 let cacheMapaFunil = lerLocal('etiquetasConversas', '{}');
-function nomesEtiquetas(){
-  return CORES.map(function(_, i){ return cacheNomesFunil[i] || ('Etiqueta ' + (i + 1)); });
-}
+function nomesEtiquetas(){ return CORES.map(function(_, i){ return cacheNomesFunil[i] || ('Etiqueta ' + (i + 1)); }); }
 function etiquetasConversas(){ return cacheMapaFunil; }
-function arquivadasConversas(){
-  try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
-}
+function arquivadasConversas(){ try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; } }
 async function carregarEtiquetasBancoFunil(){
   try{
     const d = await (await fetch('/api/etiquetas')).json();
@@ -430,64 +373,40 @@ async function carregarEtiquetasBancoFunil(){
     }
   }catch(e){}
 }
-let arrastandoTel = '';
-let chatAtual = '';
-let assinaturaChat = '';
+let arrastandoTel = ''; let chatAtual = ''; let assinaturaChat = '';
 async function carregarFunil(){
   if(arrastandoTel) return;
   await carregarEtiquetasBancoFunil();
   const lista = await (await fetch('/api/conversas')).json();
-  const nomes = nomesEtiquetas();
-  const mapa = etiquetasConversas();
-  const arq = arquivadasConversas();
+  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas(); const arq = arquivadasConversas();
   const ativas = lista.filter(function(c){ return !arq[c.telefone]; });
-  const colunas = [{ idx: -1, nome: 'Sem etiqueta', cor: '#ccc' }].concat(
-    nomes.map(function(n, i){ return { idx: i, nome: n, cor: CORES[i] }; })
-  );
+  const colunas = [{ idx: -1, nome: 'Sem etiqueta', cor: '#ccc' }].concat(nomes.map(function(n, i){ return { idx: i, nome: n, cor: CORES[i] }; }));
   document.getElementById('quadro').innerHTML = colunas.map(function(col){
-    const clientes = ativas.filter(function(c){
-      return col.idx === -1 ? mapa[c.telefone] === undefined : mapa[c.telefone] === col.idx;
-    });
+    const clientes = ativas.filter(function(c){ return col.idx === -1 ? mapa[c.telefone] === undefined : mapa[c.telefone] === col.idx; });
     const cartoes = clientes.map(function(c){
       return '<div class="cartao" draggable="true" data-tel="' + c.telefone + '" onclick="abrirCliente(\\'' + c.telefone + '\\')">' +
-        '<div class="nome">' + esc(c.nome) + '</div>' +
-        '<div class="numero">' + esc(c.telefone) + '</div>' +
+        '<div class="nome">' + esc(c.nome) + '</div><div class="numero">' + esc(c.telefone) + '</div>' +
         '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div></div>';
     }).join('');
-    return '<div class="coluna" data-idx="' + col.idx + '">' +
-      '<div class="cabecalho"><span class="bolinha" style="background:' + col.cor + '"></span>' +
+    return '<div class="coluna" data-idx="' + col.idx + '"><div class="cabecalho"><span class="bolinha" style="background:' + col.cor + '"></span>' +
       esc(col.nome) + '<span class="qtd">' + clientes.length + '</span></div>' +
       '<div class="cartoes">' + (cartoes || '<div class="vazio">Ninguém aqui</div>') + '</div></div>';
   }).join('');
   document.querySelectorAll('.cartao').forEach(function(el){
-    el.addEventListener('dragstart', function(){
-      arrastandoTel = el.dataset.tel;
-      el.classList.add('arrastando');
-    });
-    el.addEventListener('dragend', function(){
-      el.classList.remove('arrastando');
-      arrastandoTel = '';
-    });
+    el.addEventListener('dragstart', function(){ arrastandoTel = el.dataset.tel; el.classList.add('arrastando'); });
+    el.addEventListener('dragend', function(){ el.classList.remove('arrastando'); arrastandoTel = ''; });
   });
   document.querySelectorAll('.coluna').forEach(function(col){
-    col.addEventListener('dragover', function(e){
-      e.preventDefault();
-      col.classList.add('sobre');
-    });
-    col.addEventListener('dragleave', function(){
-      col.classList.remove('sobre');
-    });
+    col.addEventListener('dragover', function(e){ e.preventDefault(); col.classList.add('sobre'); });
+    col.addEventListener('dragleave', function(){ col.classList.remove('sobre'); });
     col.addEventListener('drop', function(e){
-      e.preventDefault();
-      col.classList.remove('sobre');
+      e.preventDefault(); col.classList.remove('sobre');
       if(!arrastandoTel) return;
-      const idx = Number(col.dataset.idx);
-      const tel = arrastandoTel;
+      const idx = Number(col.dataset.idx); const tel = arrastandoTel;
       if(idx === -1) delete cacheMapaFunil[tel]; else cacheMapaFunil[tel] = idx;
       localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapaFunil));
       fetch('/api/etiquetas/conversa', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx === -1 ? null : idx})}).catch(function(){});
-      arrastandoTel = '';
-      carregarFunil();
+      arrastandoTel = ''; carregarFunil();
     });
   });
 }
@@ -505,36 +424,20 @@ async function carregarChatFunil(){
   const assinatura = chatAtual + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
   if(assinatura !== assinaturaChat){
     assinaturaChat = assinatura;
-    document.getElementById('msgsFunil').innerHTML = c.mensagens.map(function(m){
-      return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>';
-    }).join('');
-    const box = document.getElementById('msgsFunil');
-    box.scrollTop = box.scrollHeight;
+    document.getElementById('msgsFunil').innerHTML = c.mensagens.map(function(m){ return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>'; }).join('');
+    const box = document.getElementById('msgsFunil'); box.scrollTop = box.scrollHeight;
   }
 }
-function abrirCliente(tel){
-  chatAtual = tel;
-  assinaturaChat = '';
-  document.getElementById('modalChat').style.display = 'flex';
-  carregarChatFunil();
-  document.getElementById('textoFunil').focus();
-}
-function fecharChatFunil(){
-  chatAtual = '';
-  document.getElementById('modalChat').style.display = 'none';
-  carregarFunil();
-}
-document.getElementById('modalChat').addEventListener('click', function(e){
-  if(e.target === this) fecharChatFunil();
-});
+function abrirCliente(tel){ chatAtual = tel; assinaturaChat = ''; document.getElementById('modalChat').style.display = 'flex'; carregarChatFunil(); document.getElementById('textoFunil').focus(); }
+function fecharChatFunil(){ chatAtual = ''; document.getElementById('modalChat').style.display = 'none'; carregarFunil(); }
+document.getElementById('modalChat').addEventListener('click', function(e){ if(e.target === this) fecharChatFunil(); });
 async function enviarFunil(){
   const texto = document.getElementById('textoFunil').value.trim();
   if(!chatAtual || !texto) return;
   const r = await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})});
   const d = await r.json();
   if(d.erro) return alert(d.erro);
-  document.getElementById('textoFunil').value = '';
-  carregarChatFunil();
+  document.getElementById('textoFunil').value = ''; carregarChatFunil();
 }
 carregarFunil();
 setInterval(function(){ carregarFunil(); carregarChatFunil(); }, 5000);
@@ -548,7 +451,6 @@ app.get('/', (req, res) => res.send(`<!DOCTYPE html>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;border-right:1px solid #e9edef;display:flex;flex-direction:column}
 #filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}
-#filtroEtiqueta select{width:100%}
 #filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
 #listaFiltro,#listaFiltroSub10{margin-top:6px}
@@ -564,52 +466,52 @@ body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
 @keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:bold;margin-top:2px}
-.parada{color:#e65100}
-.falta{color:#2e7d32}
-.vencido{color:#c62828}
+.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
 .item:hover{background:#f5f6f6}
 .nome{font-weight:bold}
 .ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
 #msgs{flex:1;overflow:auto;padding:16px;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 .balao{max-width:70%;padding:8px 12px;border-radius:8px;margin:6px 0;clear:both;box-shadow:0 1px 1px rgba(0,0,0,.15)}
-.cliente{background:#fff;float:left}
-.eu{background:#d9fdd3;float:right}
+.cliente{background:#fff;float:left}.eu{background:#d9fdd3;float:right}
 .balao audio{width:240px;max-width:100%}
 .balao img,.balao video{max-width:260px;border-radius:6px;display:block}
 #rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
 input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
 #texto{flex:1;min-width:160px}
 button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
-#btnGravar{background:#128c7e}
-#btnGravar.gravando{background:#e53935}
-#btnAnexar{background:#546e7a}
-#btnSirene{background:#e53935}
-#btnArquivar{background:#546e7a}
-#btnMenu{background:#546e7a;font-size:16px;font-weight:bold}
-#btnFunil{background:#00897b}
+#btnGravar{background:#128c7e}#btnGravar.gravando{background:#e53935}
+#btnAnexar{background:#546e7a}#btnSirene{background:#e53935}#btnArquivar{background:#546e7a}
+#btnMenu{background:#546e7a;font-size:16px;font-weight:bold}#btnFunil{background:#00897b}
 #menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:260px;max-height:80vh;overflow:auto}
 #menuTopo.aberto{display:flex}
-#menuTopo button,#menuTopo select{width:100%;box-sizing:border-box;text-align:center}
+#menuTopo button{width:100%;box-sizing:border-box;text-align:center}
 #relogioDigital{display:block;text-align:center}
 .bolinhaEtiqueta{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-2px;flex-shrink:0}
-#etiquetaConversa,#sub10Conversa{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
+#etiquetaConversa,#sub10Conversa,#modeloBtn,#modeloDisparoBtn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
+#modeloDisparoBtn{width:100%;box-sizing:border-box;text-align:left}
 .listaEtiquetas{display:none;flex-direction:column;gap:4px}
 .listaEtiquetas.aberta{display:flex}
 .listaTopo{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:240px;max-height:80vh;overflow:auto}
 .listaTopo button{width:100%;box-sizing:border-box}
+.listaModelosBox{position:absolute;right:0;bottom:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:260px;max-height:60vh;overflow:auto}
+.listaModelosBox button{width:100%;box-sizing:border-box}
+#listaModelosDisparo{margin-top:6px}
+#listaModelosDisparo button{width:100%;box-sizing:border-box}
+.previaModelo{display:none;position:absolute;right:272px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
+.previaModelo .previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
+#previaModeloDisparo{display:none;background:#d9fdd3;color:#111;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
+#previaModeloDisparo .previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
 .opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}
 .opcaoEtiqueta:hover{background:#f5f6f6}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-#btnDisparo{background:#128c7e}
-#btnEtiquetas{background:#7c4dff}
+#btnDisparo{background:#128c7e}#btnEtiquetas{background:#7c4dff}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
 .caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
-.caixa h2{margin:0 0 6px}
-.caixa p{color:#666;font-size:14px;margin:0 0 14px}
+.caixa h2{margin:0 0 6px}.caixa p{color:#666;font-size:14px;margin:0 0 14px}
 .caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
 #numeros{width:100%;height:140px;box-sizing:border-box}
-#modeloDisparo,#destinoDisparo{width:100%;box-sizing:border-box}
+#destinoDisparo{width:100%;box-sizing:border-box}
 .linhaLista{display:flex;gap:8px}
 .linhaLista input,.linhaLista select{flex:1;min-width:0}
 .linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}
@@ -618,12 +520,10 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #progresso{margin-top:14px;font-size:14px;white-space:pre-wrap}
 #barraFundo{display:none;height:12px;background:#eee;border-radius:6px;margin-top:10px;overflow:hidden}
 #barra{height:100%;width:0;background:#25d366;transition:width .3s}
-.botoes{display:flex;gap:10px;margin-top:18px}
-.botoes button{flex:1}
-.btnFechar{background:#999}
-#btnApagarLista{background:#e53935}
+.botoes{display:flex;gap:10px;margin-top:18px}.botoes button{flex:1}
+.btnFechar{background:#999}#btnApagarLista{background:#e53935}
 button:disabled{opacity:.5;cursor:default}
-@media(max-width:700px){#coluna{width:170px}}
+@media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
 <div id="coluna">
 <div id="filtroEtiqueta">
@@ -640,12 +540,10 @@ button:disabled{opacity:.5;cursor:default}
 <span style="position:relative;display:flex;gap:8px;align-items:center">
 <span id="caixaEtiqueta" style="position:relative">
 <button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
-<span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span>
-</span>
+<span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="caixaSub10" style="position:relative">
 <button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
-<span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span>
-</span>
+<span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
@@ -654,8 +552,7 @@ button:disabled{opacity:.5;cursor:default}
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
-</span>
-</span></div>
+</span></span></div>
 <div id="msgs"></div>
 <div id="rodape">
 <input type="hidden" id="telefone">
@@ -664,26 +561,26 @@ button:disabled{opacity:.5;cursor:default}
 <button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
 <input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
 <button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
-<select id="modelo" style="max-width:230px"><option value="">Carregando modelos...</option></select>
+<span id="caixaModelo" style="position:relative">
+<button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button>
+<span id="listaModelos" class="listaEtiquetas listaModelosBox"></span>
+<span id="previaModelo" class="previaModelo"></span>
+</span>
 <button onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
 
-<div id="modalEtiquetas" class="modal">
-<div class="caixa">
+<div id="modalEtiquetas" class="modal"><div class="caixa">
 <h2>🏷️ Minhas 10 etiquetas</h2>
 <p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e clica no botão de etiquetas no topo, do lado do relógio.</p>
 <div id="camposEtiquetas"></div>
 <label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p>
 <div id="camposSub10"></div>
-<div class="botoes">
-<button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
-<button onclick="salvarEtiquetas()">Salvar nomes</button>
-</div>
+<div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button>
+<button onclick="salvarEtiquetas()">Salvar nomes</button></div>
 </div></div>
 
-<div id="modal" class="modal">
-<div class="caixa">
+<div id="modal" class="modal"><div class="caixa">
 <h2>📣 Disparo em massa</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
 <label>🎯 Disparar para</label>
@@ -694,8 +591,7 @@ button:disabled{opacity:.5;cursor:default}
 <div class="linhaLista">
 <select id="listasSalvas"><option value="">Nenhuma lista salva</option></select>
 <button onclick="carregarListaSalva()">Carregar</button>
-<button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button>
-</div>
+<button id="btnApagarLista" onclick="apagarListaSalva()">Apagar</button></div>
 <label>Números, um por linha (pode colar da planilha)</label>
 <textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
 <label>Ou escolher arquivo CSV da planilha</label>
@@ -703,126 +599,122 @@ button:disabled{opacity:.5;cursor:default}
 <label>Salvar esses números como lista</label>
 <div class="linhaLista">
 <input id="nomeLista" placeholder="ex: Clientes julho">
-<button onclick="salvarLista()">💾 Salvar lista</button>
-</div>
+<button onclick="salvarLista()">💾 Salvar lista</button></div>
 </div>
 <label>Modelo aprovado</label>
-<select id="modeloDisparo"><option value="">Carregando modelos...</option></select>
+<span id="caixaModeloDisparo">
+<button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button>
+<span id="listaModelosDisparo" class="listaEtiquetas"></span>
+<div id="previaModeloDisparo"></div>
+</span>
 <div id="barraFundo"><div id="barra"></div></div>
 <div id="progresso"></div>
-<div class="botoes">
-<button class="btnFechar" onclick="fecharDisparo()">Fechar</button>
-<button id="btnDisparar" onclick="disparar()">Disparar</button>
-</div>
+<div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button>
+<button id="btnDisparar" onclick="disparar()">Disparar</button></div>
 </div></div>
 
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
-let atual = '';
-let listaAtual = [];
-let verArquivadas = false;
-let filtroValor = 'todas';
-let filtroSubValor = 'todas';
-let audioCtx = null;
-let ultimaSirene = 0;
+let atual = ''; let listaAtual = []; let verArquivadas = false;
+let filtroValor = 'todas'; let filtroSubValor = 'todas';
+let audioCtx = null; let ultimaSirene = 0;
+let modelosLista = []; let modeloEscolhido = ''; let modeloDisparoEscolhido = '';
 document.addEventListener('click', function(e){
   if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   if(audioCtx.state === 'suspended') audioCtx.resume();
   const menu = document.getElementById('menuTopo');
-  if(menu.classList.contains('aberto') && !e.target.closest('#menuTopo') && !e.target.closest('#btnMenu')){
-    menu.classList.remove('aberto');
-  }
+  if(menu.classList.contains('aberto') && !e.target.closest('#menuTopo') && !e.target.closest('#btnMenu')) menu.classList.remove('aberto');
   if(!e.target.closest('#filtroEtiqueta')){
     document.getElementById('listaFiltro').classList.remove('aberta');
     document.getElementById('listaFiltroSub10').classList.remove('aberta');
   }
-  if(!e.target.closest('#caixaEtiqueta')){
-    document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  }
-  if(!e.target.closest('#caixaSub10')){
-    document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  }
+  if(!e.target.closest('#caixaEtiqueta')) document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+  if(!e.target.closest('#caixaSub10')) document.getElementById('listaSub10Conversa').classList.remove('aberta');
+  if(!e.target.closest('#caixaModelo')){ document.getElementById('listaModelos').classList.remove('aberta'); esconderPrevia(); }
+  if(!e.target.closest('#caixaModeloDisparo')) document.getElementById('listaModelosDisparo').classList.remove('aberta');
 });
-function alternarMenu(e){
-  e.stopPropagation();
-  document.getElementById('menuTopo').classList.toggle('aberto');
-}
+function alternarMenu(e){ e.stopPropagation(); document.getElementById('menuTopo').classList.toggle('aberto'); }
 function fecharMenu(){
   document.getElementById('menuTopo').classList.remove('aberto');
   document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
   document.getElementById('listaSub10Conversa').classList.remove('aberta');
 }
-function alternarListaEtiquetas(){
-  document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  document.getElementById('listaEtiquetasConversa').classList.toggle('aberta');
+function alternarListaEtiquetas(){ document.getElementById('listaSub10Conversa').classList.remove('aberta'); document.getElementById('listaEtiquetasConversa').classList.toggle('aberta'); }
+function alternarListaSub10(){ document.getElementById('listaEtiquetasConversa').classList.remove('aberta'); document.getElementById('listaSub10Conversa').classList.toggle('aberta'); }
+function alternarListaFiltro(){ document.getElementById('listaFiltroSub10').classList.remove('aberta'); document.getElementById('listaFiltro').classList.toggle('aberta'); }
+function alternarListaFiltroSub10(){ document.getElementById('listaFiltro').classList.remove('aberta'); document.getElementById('listaFiltroSub10').classList.toggle('aberta'); }
+function alternarListaModelos(){ document.getElementById('listaModelos').classList.toggle('aberta'); if(!document.getElementById('listaModelos').classList.contains('aberta')) esconderPrevia(); }
+function alternarListaModelosDisparo(){ document.getElementById('listaModelosDisparo').classList.toggle('aberta'); }
+function mostrarPrevia(i){
+  const m = modelosLista[i]; if(!m) return;
+  const caixa = document.getElementById('previaModelo');
+  caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(m.texto || '(sem texto)');
+  caixa.style.display = 'block';
 }
-function alternarListaSub10(){
-  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  document.getElementById('listaSub10Conversa').classList.toggle('aberta');
+function esconderPrevia(){ document.getElementById('previaModelo').style.display = 'none'; }
+function mostrarPreviaDisparo(i){
+  const m = modelosLista[i]; if(!m) return;
+  const caixa = document.getElementById('previaModeloDisparo');
+  caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(m.texto || '(sem texto)');
+  caixa.style.display = 'block';
 }
-function alternarListaFiltro(){
-  document.getElementById('listaFiltroSub10').classList.remove('aberta');
-  document.getElementById('listaFiltro').classList.toggle('aberta');
+function escolherModelo(i){
+  const m = modelosLista[i]; if(!m) return;
+  modeloEscolhido = m.nome;
+  document.getElementById('modeloBtn').textContent = m.nome + ' ▾';
+  document.getElementById('listaModelos').classList.remove('aberta');
+  esconderPrevia();
 }
-function alternarListaFiltroSub10(){
-  document.getElementById('listaFiltro').classList.remove('aberta');
-  document.getElementById('listaFiltroSub10').classList.toggle('aberta');
+function escolherModeloDisparo(i){
+  const m = modelosLista[i]; if(!m) return;
+  modeloDisparoEscolhido = m.nome;
+  document.getElementById('modeloDisparoBtn').textContent = m.nome + ' ▾';
+  document.getElementById('listaModelosDisparo').classList.remove('aberta');
+  mostrarPreviaDisparo(i);
+}
+function montarModelos(){
+  const botoes = modelosLista.length
+    ? modelosLista.map(function(m, i){
+        return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia(' + i + ')" onmouseleave="esconderPrevia()" onclick="escolherModelo(' + i + ')">' + esc(m.nome) + '</button>';
+      }).join('')
+    : '<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+  document.getElementById('listaModelos').innerHTML = botoes;
+  document.getElementById('listaModelosDisparo').innerHTML = modelosLista.length
+    ? modelosLista.map(function(m, i){
+        return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo(' + i + ')" onclick="escolherModeloDisparo(' + i + ')">' + esc(m.nome) + '</button>';
+      }).join('')
+    : '<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+  if(!modeloEscolhido) document.getElementById('modeloBtn').textContent = 'Escolhe o modelo ▾';
+  if(!modeloDisparoEscolhido) document.getElementById('modeloDisparoBtn').textContent = 'Escolhe o modelo ▾';
 }
 function tocarSirene(){
   if(!audioCtx || audioCtx.state !== 'running') return;
   const t0 = audioCtx.currentTime;
-  const osc = audioCtx.createOscillator();
-  const ganho = audioCtx.createGain();
-  osc.type = 'sine';
-  ganho.gain.value = 0.25;
-  osc.connect(ganho);
-  ganho.connect(audioCtx.destination);
-  for(let i = 0; i < 6; i++){
-    osc.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
-  }
-  osc.start(t0);
-  osc.stop(t0 + 3);
+  const osc = audioCtx.createOscillator(); const ganho = audioCtx.createGain();
+  osc.type = 'sine'; ganho.gain.value = 0.25;
+  osc.connect(ganho); ganho.connect(audioCtx.destination);
+  for(let i = 0; i < 6; i++) osc.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
+  osc.start(t0); osc.stop(t0 + 3);
 }
-function testarSirene(){
-  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  audioCtx.resume().then(function(){ tocarSirene(); });
-}
+function testarSirene(){ if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume().then(function(){ tocarSirene(); }); }
 function verificarSirene(){
   const arq = arquivadasConversas();
-  const atrasada = listaAtual.some(function(c){
-    return !arq[c.telefone] && c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
-  });
-  if(atrasada && Date.now() - ultimaSirene > 30 * 1000){
-    ultimaSirene = Date.now();
-    tocarSirene();
-  }
+  const atrasada = listaAtual.some(function(c){ return !arq[c.telefone] && c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000; });
+  if(atrasada && Date.now() - ultimaSirene > 30 * 1000){ ultimaSirene = Date.now(); tocarSirene(); }
 }
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
-function bolinha(cor){
-  return '<span class="bolinhaEtiqueta" style="background:' + cor + '"></span>';
-}
-function estiloOpcao(i){
-  return ' style="background:' + CORES[i] + ';color:' + (i === 2 ? '#333' : '#fff') + ';font-weight:bold"';
-}
+function bolinha(cor){ return '<span class="bolinhaEtiqueta" style="background:' + cor + '"></span>'; }
+function estiloOpcao(i){ return ' style="background:' + CORES[i] + ';color:' + (i === 2 ? '#333' : '#fff') + ';font-weight:bold"'; }
 function pintarSelect(id){
-  const sel = document.getElementById(id);
-  if(!sel) return;
+  const sel = document.getElementById(id); if(!sel) return;
   if(sel.value !== '' && !isNaN(Number(sel.value))){
     const i = Number(sel.value);
-    sel.style.background = CORES[i];
-    sel.style.color = i === 2 ? '#333' : '#fff';
-    sel.style.fontWeight = 'bold';
-  }else{
-    sel.style.background = '';
-    sel.style.color = '';
-    sel.style.fontWeight = '';
-  }
+    sel.style.background = CORES[i]; sel.style.color = i === 2 ? '#333' : '#fff'; sel.style.fontWeight = 'bold';
+  }else{ sel.style.background = ''; sel.style.color = ''; sel.style.fontWeight = ''; }
 }
-function lerLocal(chave, padrao){
-  try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); }
-}
+function lerLocal(chave, padrao){ try{ return JSON.parse(localStorage.getItem(chave) || padrao); }catch(e){ return JSON.parse(padrao); } }
 let cacheNomes = lerLocal('nomesEtiquetas', '[]');
 let cacheNomesSub = lerLocal('nomesSub10', '[]');
 let cacheMapa = lerLocal('etiquetasConversas', '{}');
@@ -833,9 +725,7 @@ function backupEtiquetasLocal(){
   localStorage.setItem('etiquetasConversas', JSON.stringify(cacheMapa));
   localStorage.setItem('sub10Conversas', JSON.stringify(cacheSub));
 }
-function postEtiquetas(rota, corpo){
-  fetch(rota, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){});
-}
+function postEtiquetas(rota, corpo){ fetch(rota, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)}).catch(function(){}); }
 async function carregarEtiquetasBanco(){
   try{
     const d = await (await fetch('/api/etiquetas')).json();
@@ -845,31 +735,20 @@ async function carregarEtiquetasBanco(){
     if(bancoVazio && localTem){
       await fetch('/api/etiquetas/importar', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
     }else if(!bancoVazio){
-      cacheMapa = d.mapa || {};
-      cacheSub = d.sub || {};
+      cacheMapa = d.mapa || {}; cacheSub = d.sub || {};
       if((d.nomes || []).length) cacheNomes = d.nomes;
       if((d.nomesSub || []).length) cacheNomesSub = d.nomesSub;
       backupEtiquetasLocal();
     }
-    montarFiltro();
-    montarSelectConversa();
-    carregarLista();
+    montarFiltro(); montarSelectConversa(); carregarLista();
   }catch(e){}
 }
-function nomesEtiquetas(){
-  return CORES.map(function(_, i){ return cacheNomes[i] || ('Etiqueta ' + (i + 1)); });
-}
+function nomesEtiquetas(){ return CORES.map(function(_, i){ return cacheNomes[i] || ('Etiqueta ' + (i + 1)); }); }
 function etiquetasConversas(){ return cacheMapa; }
-function nomesSub10(){
-  return CORES.map(function(_, i){ return cacheNomesSub[i] || ('Mario Lopes ' + (i + 1)); });
-}
+function nomesSub10(){ return CORES.map(function(_, i){ return cacheNomesSub[i] || ('Mario Lopes ' + (i + 1)); }); }
 function sub10Conversas(){ return cacheSub; }
-function lidasConversas(){
-  try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; }
-}
-function arquivadasConversas(){
-  try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; }
-}
+function lidasConversas(){ try{ return JSON.parse(localStorage.getItem('lidasConversas') || '{}'); }catch(e){ return {}; } }
+function arquivadasConversas(){ try{ return JSON.parse(localStorage.getItem('arquivadasConversas') || '{}'); }catch(e){ return {}; } }
 function atualizarBtnArquivar(){
   const btn = document.getElementById('btnArquivar');
   btn.style.display = atual ? '' : 'none';
@@ -880,109 +759,67 @@ function alternarArquivar(){
   const arq = arquivadasConversas();
   if(arq[atual]) delete arq[atual]; else arq[atual] = true;
   localStorage.setItem('arquivadasConversas', JSON.stringify(arq));
-  atualizarBtnArquivar();
-  carregarLista();
+  atualizarBtnArquivar(); carregarLista();
 }
-function alternarVerArquivadas(){
-  verArquivadas = !verArquivadas;
-  carregarLista();
-}
+function alternarVerArquivadas(){ verArquivadas = !verArquivadas; carregarLista(); }
 function formatarDuracao(ms){
   const seg = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(seg / 3600);
-  const m = Math.floor((seg % 3600) / 60);
-  const s = seg % 60;
-  return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
+  return String(Math.floor(seg / 3600)).padStart(2,'0') + ':' + String(Math.floor((seg % 3600) / 60)).padStart(2,'0') + ':' + String(seg % 60).padStart(2,'0');
 }
 function atualizarPrazos(){
-  document.querySelectorAll('.cronometro').forEach(function(el){
-    el.textContent = '⏱ Parada há ' + formatarDuracao(Date.now() - Number(el.dataset.ts));
-  });
+  document.querySelectorAll('.cronometro').forEach(function(el){ el.textContent = '⏱ Parada há ' + formatarDuracao(Date.now() - Number(el.dataset.ts)); });
   document.querySelectorAll('.contagem24').forEach(function(el){
     const falta = Number(el.dataset.ts) + 24 * 60 * 60 * 1000 - Date.now();
-    if(falta <= 0){
-      el.textContent = '⏰ 24h vencido';
-      el.classList.remove('falta');
-      el.classList.add('vencido');
-    }else{
-      el.textContent = '⏳ Faltam ' + formatarDuracao(falta) + ' p/ 24h';
-      el.style.color = falta < 60 * 60 * 1000 ? '#c62828' : '';
-    }
+    if(falta <= 0){ el.textContent = '⏰ 24h vencido'; el.classList.remove('falta'); el.classList.add('vencido'); }
+    else{ el.textContent = '⏳ Faltam ' + formatarDuracao(falta) + ' p/ 24h'; el.style.color = falta < 60 * 60 * 1000 ? '#c62828' : ''; }
   });
 }
 function montarFiltro(){
-  const nomes = nomesEtiquetas();
-  const btn = document.getElementById('filtroBtn');
+  const nomes = nomesEtiquetas(); const btn = document.getElementById('filtroBtn');
   if(filtroValor === 'todas') btn.innerHTML = '🏷️ Todas as conversas ▾';
   else if(filtroValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem etiqueta ▾';
   else btn.innerHTML = bolinha(CORES[Number(filtroValor)]) + esc(nomes[Number(filtroValor)]) + ' ▾';
   document.getElementById('listaFiltro').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas</button>' +
     '<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">' + bolinha('#ccc') + 'Sem etiqueta</button>' +
-    nomes.map(function(n, i){
-      return '<button class="opcaoEtiqueta" onclick="escolherFiltro(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
-    }).join('');
+    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherFiltro(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
   montarFiltroSub10();
 }
-function escolherFiltro(v){
-  filtroValor = String(v);
-  document.getElementById('listaFiltro').classList.remove('aberta');
-  montarFiltro();
-  carregarLista();
-}
+function escolherFiltro(v){ filtroValor = String(v); document.getElementById('listaFiltro').classList.remove('aberta'); montarFiltro(); carregarLista(); }
 function montarFiltroSub10(){
-  const nomes = nomesSub10();
-  const btn = document.getElementById('filtroSub10Btn');
+  const nomes = nomesSub10(); const btn = document.getElementById('filtroSub10Btn');
   if(filtroSubValor === 'todas') btn.innerHTML = '↳ Todas de dentro da 10 ▾';
   else if(filtroSubValor === 'sem') btn.innerHTML = bolinha('#ccc') + 'Sem marcação dentro da 10 ▾';
   else btn.innerHTML = bolinha(CORES[Number(filtroSubValor)]) + esc(nomes[Number(filtroSubValor)]) + ' ▾';
   document.getElementById('listaFiltroSub10').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10</button>' +
     '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">' + bolinha('#ccc') + 'Sem marcação dentro da 10</button>' +
-    nomes.map(function(n, i){
-      return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
-    }).join('');
+    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
   btn.style.display = filtroValor === '9' ? '' : 'none';
   if(filtroValor !== '9') document.getElementById('listaFiltroSub10').classList.remove('aberta');
 }
-function escolherFiltroSub10(v){
-  filtroSubValor = String(v);
-  document.getElementById('listaFiltroSub10').classList.remove('aberta');
-  montarFiltroSub10();
-  carregarLista();
-}
+function escolherFiltroSub10(v){ filtroSubValor = String(v); document.getElementById('listaFiltroSub10').classList.remove('aberta'); montarFiltroSub10(); carregarLista(); }
 function montarSelectConversa(){
-  const nomes = nomesEtiquetas();
-  const btn = document.getElementById('etiquetaConversa');
-  const mapa = etiquetasConversas();
-  const idx = atual ? mapa[atual] : undefined;
-  btn.innerHTML = idx !== undefined
-    ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾'
-    : bolinha('#ccc') + 'Todas Etiquetas ▾';
+  const nomes = nomesEtiquetas(); const btn = document.getElementById('etiquetaConversa');
+  const idx = atual ? etiquetasConversas()[atual] : undefined;
+  btn.innerHTML = idx !== undefined ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾' : bolinha('#ccc') + 'Todas Etiquetas ▾';
   btn.style.display = atual ? '' : 'none';
   if(!atual) document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
   document.getElementById('listaEtiquetasConversa').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Todas Etiquetas</button>' +
-    nomes.map(function(n, i){
-      return '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
-    }).join('');
+    nomes.map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
   montarSelectSub10();
 }
 function montarSelectSub10(){
   const btn = document.getElementById('sub10Conversa');
-  const mapa = sub10Conversas();
-  const idx = atual ? mapa[atual] : undefined;
-  btn.innerHTML = idx !== undefined
-    ? bolinha(CORES[idx]) + esc(nomesSub10()[idx]) + ' ▾'
-    : bolinha('#ccc') + 'Sem marcação ▾';
+  const idx = atual ? sub10Conversas()[atual] : undefined;
+  btn.innerHTML = idx !== undefined ? bolinha(CORES[idx]) + esc(nomesSub10()[idx]) + ' ▾' : bolinha('#ccc') + 'Sem marcação ▾';
   const eh10 = atual && etiquetasConversas()[atual] === 9;
   btn.style.display = eh10 ? '' : 'none';
   if(!eh10) document.getElementById('listaSub10Conversa').classList.remove('aberta');
   document.getElementById('listaSub10Conversa').innerHTML =
     '<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">' + bolinha('#ccc') + 'Sem marcação</button>' +
-    nomesSub10().map(function(n, i){
-      return '<button class="opcaoEtiqueta" onclick="escolherSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
-    }).join('');
+    nomesSub10().map(function(n, i){ return '<button class="opcaoEtiqueta" onclick="escolherSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>'; }).join('');
 }
 function escolherEtiqueta(v){
   if(!atual) return;
@@ -990,8 +827,7 @@ function escolherEtiqueta(v){
   backupEtiquetasLocal();
   postEtiquetas('/api/etiquetas/conversa', {telefone: atual, etiqueta: v === '' ? null : Number(v)});
   document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-  montarSelectConversa();
-  carregarLista();
+  montarSelectConversa(); carregarLista();
 }
 function escolherSub10(v){
   if(!atual) return;
@@ -999,94 +835,68 @@ function escolherSub10(v){
   backupEtiquetasLocal();
   postEtiquetas('/api/etiquetas/sub10', {telefone: atual, sub10: v === '' ? null : Number(v)});
   document.getElementById('listaSub10Conversa').classList.remove('aberta');
-  montarSelectSub10();
-  carregarLista();
+  montarSelectSub10(); carregarLista();
 }
 function abrirEtiquetas(){
   const nomes = nomesEtiquetas();
   document.getElementById('camposEtiquetas').innerHTML = nomes.map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
-      '<input id="etiquetaNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span><input id="etiquetaNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
   document.getElementById('tituloSub10').textContent = 'Dentro da ' + nomes[9];
   document.getElementById('camposSub10').innerHTML = nomesSub10().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
-      '<input id="sub10Nome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span><input id="sub10Nome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
   document.getElementById('modalEtiquetas').style.display = 'flex';
 }
 function fecharEtiquetas(){ document.getElementById('modalEtiquetas').style.display = 'none'; }
 function salvarEtiquetas(){
-  cacheNomes = CORES.map(function(_, i){
-    return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1));
-  });
-  cacheNomesSub = CORES.map(function(_, i){
-    return document.getElementById('sub10Nome' + i).value.trim() || ('Mario Lopes ' + (i + 1));
-  });
+  cacheNomes = CORES.map(function(_, i){ return document.getElementById('etiquetaNome' + i).value.trim() || ('Etiqueta ' + (i + 1)); });
+  cacheNomesSub = CORES.map(function(_, i){ return document.getElementById('sub10Nome' + i).value.trim() || ('Mario Lopes ' + (i + 1)); });
   backupEtiquetasLocal();
   postEtiquetas('/api/etiquetas/nomes', {nomes: cacheNomes, nomesSub: cacheNomesSub});
-  fecharEtiquetas();
-  montarFiltro();
-  montarSelectConversa();
-  carregarLista();
+  fecharEtiquetas(); montarFiltro(); montarSelectConversa(); carregarLista();
   alert('Etiquetas salvas!');
 }
 async function carregarLista(){
   montarFiltroSub10();
   const lista = await (await fetch('/api/conversas')).json();
   listaAtual = lista;
-  const nomes = nomesEtiquetas();
-  const mapa = etiquetasConversas();
-  const mapaSub = sub10Conversas();
-  const lidas = lidasConversas();
-  const arq = arquivadasConversas();
-  const filtro = filtroValor;
-  const filtroSub = filtroSubValor;
+  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas(); const mapaSub = sub10Conversas();
+  const lidas = lidasConversas(); const arq = arquivadasConversas();
   const busca = semAcento(document.getElementById('busca').value.trim());
   const buscaNum = busca.replace(/\\D/g, '');
   const filtrada = lista.filter(function(c){
     if(!!arq[c.telefone] !== verArquivadas) return false;
     if(busca && semAcento(c.nome).indexOf(busca) === -1 && !(buscaNum && c.telefone.indexOf(buscaNum) !== -1)) return false;
-    if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
-    if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
-    if(filtro === '9'){
-      if(filtroSub === 'sem' && mapaSub[c.telefone] !== undefined) return false;
-      if(filtroSub !== 'todas' && filtroSub !== 'sem' && mapaSub[c.telefone] !== Number(filtroSub)) return false;
+    if(filtroValor === 'sem' && mapa[c.telefone] !== undefined) return false;
+    if(filtroValor !== 'todas' && filtroValor !== 'sem' && mapa[c.telefone] !== Number(filtroValor)) return false;
+    if(filtroValor === '9'){
+      if(filtroSubValor === 'sem' && mapaSub[c.telefone] !== undefined) return false;
+      if(filtroSubValor !== 'todas' && filtroSubValor !== 'sem' && mapaSub[c.telefone] !== Number(filtroSubValor)) return false;
     }
     return true;
   });
   const itens = filtrada.map(function(c){
     const idx = mapa[c.telefone];
-    let selo = idx !== undefined
-      ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
-    if(idx === 9 && mapaSub[c.telefone] !== undefined){
-      selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
-    }
+    let selo = idx !== undefined ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
+    if(idx === 9 && mapaSub[c.telefone] !== undefined) selo += ' <span class="etiqueta" style="background:' + CORES[mapaSub[c.telefone]] + '">↳ ' + esc(nomesSub10()[mapaSub[c.telefone]]) + '</span>';
     const inicial = esc((c.nome || '?').trim().charAt(0).toUpperCase());
     const naoLida = c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual && (lidas[c.telefone] || 0) < c.ultima.ts;
     const atrasada = c.ultima && c.ultima.de === 'cliente' && Date.now() - c.ultimaClienteTs > 2 * 60 * 1000;
     let relogios = '';
     if(c.ultimaClienteTs){
-      if(c.ultima && c.ultima.de === 'cliente'){
-        relogios += '<div class="prazo parada cronometro" data-ts="' + c.ultimaClienteTs + '"></div>';
-      }
+      if(c.ultima && c.ultima.de === 'cliente') relogios += '<div class="prazo parada cronometro" data-ts="' + c.ultimaClienteTs + '"></div>';
       relogios += '<div class="prazo falta contagem24" data-ts="' + c.ultimaClienteTs + '"></div>';
     }
-    return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
-      '<div class="avatar">' + inicial + '</div>' +
-      '<div style="flex:1;min-width:0">' +
-      '<div class="nome">' + esc(c.nome) + '</div>' +
+    return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')"><div class="avatar">' + inicial + '</div>' +
+      '<div style="flex:1;min-width:0"><div class="nome">' + esc(c.nome) + '</div>' +
       '<div class="numero">' + esc(c.telefone) + '</div>' +
       '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + relogios + selo + '</div>' +
-      (atrasada ? '<div class="sirene">🚨</div>' : '') +
-      (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
+      (atrasada ? '<div class="sirene">🚨</div>' : '') + (naoLida ? '<div class="naoLida"></div>' : '') + '</div>';
   }).join('');
   const qtdArq = lista.filter(function(c){ return arq[c.telefone]; }).length;
-  const arquivadas = '<div class="item" onclick="alternarVerArquivadas()">' +
-    '<div class="iconeArquivadas">' + (verArquivadas ? '⬅️' : '🗄️') + '</div>' +
-    '<div style="flex:1;min-width:0"><div class="nome">' +
-    (verArquivadas ? 'Voltar pras conversas' : 'Arquivadas' + (qtdArq ? ' (' + qtdArq + ')' : '')) +
-    '</div></div></div>';
+  const arquivadas = '<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">' + (verArquivadas ? '⬅️' : '🗄️') + '</div>' +
+    '<div style="flex:1;min-width:0"><div class="nome">' + (verArquivadas ? 'Voltar pras conversas' : 'Arquivadas' + (qtdArq ? ' (' + qtdArq + ')' : '')) + '</div></div></div>';
   document.getElementById('lista').innerHTML = arquivadas + (itens || '<div class="item">' + (verArquivadas ? 'Nenhuma conversa arquivada' : 'Nenhuma conversa aqui') + '</div>');
   atualizarPrazos();
 }
@@ -1109,19 +919,12 @@ async function abrir(tel){
   atualizarBtnArquivar();
   const ultimaTs = c.mensagens.length ? c.mensagens[c.mensagens.length - 1].ts : 0;
   const lidas = lidasConversas();
-  if((lidas[tel] || 0) < ultimaTs){
-    lidas[tel] = ultimaTs;
-    localStorage.setItem('lidasConversas', JSON.stringify(lidas));
-    carregarLista();
-  }
+  if((lidas[tel] || 0) < ultimaTs){ lidas[tel] = ultimaTs; localStorage.setItem('lidasConversas', JSON.stringify(lidas)); carregarLista(); }
   const assinatura = tel + ':' + c.mensagens.length + ':' + (c.mensagens[c.mensagens.length - 1]?.ts || 0);
   if(assinatura !== assinaturaAtual){
     assinaturaAtual = assinatura;
-    document.getElementById('msgs').innerHTML = c.mensagens.map(function(m){
-      return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>';
-    }).join('');
-    const box = document.getElementById('msgs');
-    box.scrollTop = box.scrollHeight;
+    document.getElementById('msgs').innerHTML = c.mensagens.map(function(m){ return '<div class="balao ' + m.de + '">' + conteudoBalao(m) + '</div>'; }).join('');
+    const box = document.getElementById('msgs'); box.scrollTop = box.scrollHeight;
   }
   montarSelectConversa();
 }
@@ -1138,71 +941,46 @@ async function enviar(){
 }
 async function enviarModelo(){
   const telefone = document.getElementById('telefone').value.trim();
-  const modelo = document.getElementById('modelo').value.trim();
   if(!telefone) return alert('Abre uma conversa primeiro');
-  if(!modelo) return alert('Escolhe o modelo');
-  const r = await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modelo})});
+  if(!modeloEscolhido) return alert('Escolhe o modelo');
+  const r = await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido})});
   const d = await r.json();
   if(d.erro) return alert(d.erro);
   abrir(telefone); carregarLista();
 }
 async function enviarArquivo(input){
-  const arq = input.files[0];
-  input.value = '';
+  const arq = input.files[0]; input.value = '';
   if(!arq) return;
   const telefone = document.getElementById('telefone').value.trim();
   if(!telefone) return alert('Abre uma conversa primeiro');
   const legenda = document.getElementById('texto').value.trim();
   if(!confirm('Enviar "' + arq.name + '" pra ' + telefone + '?' + (legenda ? '\\nLegenda: ' + legenda : ''))) return;
   const btn = document.getElementById('btnAnexar');
-  btn.disabled = true;
-  btn.textContent = 'Enviando...';
+  btn.disabled = true; btn.textContent = 'Enviando...';
   try{
-    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) +
-      '&nome=' + encodeURIComponent(arq.name) +
-      '&legenda=' + encodeURIComponent(legenda);
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': arq.type || 'application/octet-stream' },
-      body: arq
-    });
+    const url = '/api/arquivo?telefone=' + encodeURIComponent(telefone) + '&nome=' + encodeURIComponent(arq.name) + '&legenda=' + encodeURIComponent(legenda);
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': arq.type || 'application/octet-stream' }, body: arq });
     const d = await r.json();
     if(d.erro) alert(d.erro);
-    else {
-      document.getElementById('texto').value = '';
-      abrir(telefone); carregarLista();
-    }
+    else { document.getElementById('texto').value = ''; abrir(telefone); carregarLista(); }
   }catch(e){ alert(e.message); }
-  btn.disabled = false;
-  btn.textContent = '📎 Anexar';
+  btn.disabled = false; btn.textContent = '📎 Anexar';
 }
-let gravador = null;
-let pedacos = [];
-let fluxoMic = null;
-let inicioGravacao = 0;
-let relogio = null;
+let gravador = null; let pedacos = []; let fluxoMic = null; let inicioGravacao = 0; let relogio = null;
 async function alternarGravacao(){
   const btn = document.getElementById('btnGravar');
-  if(gravador && gravador.state === 'recording'){
-    gravador.stop();
-    return;
-  }
+  if(gravador && gravador.state === 'recording'){ gravador.stop(); return; }
   const telefone = document.getElementById('telefone').value.trim();
   if(!telefone) return alert('Abre uma conversa primeiro');
-  try{
-    fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-  }catch(e){
-    return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.');
-  }
+  try{ fluxoMic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } }); }
+  catch(e){ return alert('Não consegui usar o microfone. Libera a permissão no navegador e tenta de novo.'); }
   pedacos = [];
   try{
     if(window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')){
       gravador = new MediaRecorder(fluxoMic, { mimeType: 'audio/ogg;codecs=opus', audioBitsPerSecond: 24000 });
     }else if(window.OpusMediaRecorder){
       gravador = new OpusMediaRecorder(fluxoMic, { mimeType: 'audio/ogg', audioBitsPerSecond: 24000 }, {
-        encoderWorkerFactory: function(){
-          return new Worker('/encoderWorker.js');
-        },
+        encoderWorkerFactory: function(){ return new Worker('/encoderWorker.js'); },
         OggOpusEncoderWasmPath: '/OggOpusEncoder.wasm'
       });
     }else{
@@ -1216,31 +994,22 @@ async function alternarGravacao(){
   gravador.ondataavailable = function(e){ if(e.data && e.data.size) pedacos.push(e.data); };
   gravador.onstop = async function(){
     clearInterval(relogio);
-    btn.classList.remove('gravando');
-    btn.textContent = '🎤 Gravar áudio';
+    btn.classList.remove('gravando'); btn.textContent = '🎤 Gravar áudio';
     fluxoMic.getTracks().forEach(function(t){ t.stop(); });
     const blob = new Blob(pedacos, { type: 'audio/ogg' });
     if(!blob.size) return alert('Áudio vazio, tenta gravar de novo');
     if(!confirm('Enviar esse áudio pra ' + telefone + '?')) return;
-    btn.disabled = true;
-    btn.textContent = 'Enviando áudio...';
+    btn.disabled = true; btn.textContent = 'Enviando áudio...';
     try{
-      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), {
-        method: 'POST',
-        headers: { 'Content-Type': 'audio/ogg' },
-        body: blob
-      });
+      const r = await fetch('/api/audio?telefone=' + encodeURIComponent(telefone), { method: 'POST', headers: { 'Content-Type': 'audio/ogg' }, body: blob });
       const d = await r.json();
-      if(d.erro) alert(d.erro);
-      else { abrir(telefone); carregarLista(); }
+      if(d.erro) alert(d.erro); else { abrir(telefone); carregarLista(); }
     }catch(e){ alert(e.message); }
-    btn.disabled = false;
-    btn.textContent = '🎤 Gravar áudio';
+    btn.disabled = false; btn.textContent = '🎤 Gravar áudio';
   };
   gravador.start();
   inicioGravacao = Date.now();
-  btn.classList.add('gravando');
-  btn.textContent = '⏹ Parar (0s)';
+  btn.classList.add('gravando'); btn.textContent = '⏹ Parar (0s)';
   relogio = setInterval(function(){
     const seg = Math.floor((Date.now() - inicioGravacao) / 1000);
     btn.textContent = '⏹ Parar (' + seg + 's)';
@@ -1248,8 +1017,7 @@ async function alternarGravacao(){
   }, 500);
 }
 async function montarDestino(){
-  const nomes = nomesEtiquetas();
-  const mapa = etiquetasConversas();
+  const nomes = nomesEtiquetas(); const mapa = etiquetasConversas();
   const lista = await (await fetch('/api/conversas')).json();
   const sel = document.getElementById('destinoDisparo');
   const valor = sel.value || 'manual';
@@ -1271,15 +1039,10 @@ function mudouDestino(){
     ? 'Usa os números colados abaixo ou uma lista salva.'
     : 'Vai disparar só pra quem tá com a etiqueta "' + nomesEtiquetas()[Number(destino)] + '" na conversa. Os números colados são ignorados.';
 }
-function abrirDisparo(){
-  document.getElementById('modal').style.display = 'flex';
-  atualizarSelectListas();
-  montarDestino();
-}
+function abrirDisparo(){ document.getElementById('modal').style.display = 'flex'; atualizarSelectListas(); montarDestino(); }
 function fecharDisparo(){ document.getElementById('modal').style.display = 'none'; }
 function lerArquivo(input){
-  const arq = input.files[0];
-  if(!arq) return;
+  const arq = input.files[0]; if(!arq) return;
   const leitor = new FileReader();
   leitor.onload = function(){
     const achados = String(leitor.result).match(/\\d[\\d\\s()\\-]{8,}\\d/g) || [];
@@ -1288,13 +1051,10 @@ function lerArquivo(input){
   };
   leitor.readAsText(arq);
 }
-function pegarListas(){
-  try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; }
-}
+function pegarListas(){ try{ return JSON.parse(localStorage.getItem('listasDisparo') || '{}'); }catch(e){ return {}; } }
 function gravarListas(l){ localStorage.setItem('listasDisparo', JSON.stringify(l)); }
 function atualizarSelectListas(){
-  const listas = pegarListas();
-  const nomes = Object.keys(listas);
+  const listas = pegarListas(); const nomes = Object.keys(listas);
   document.getElementById('listasSalvas').innerHTML = nomes.length
     ? nomes.map(function(n){ return '<option value="' + esc(n) + '">' + esc(n) + ' (' + listas[n].numeros.split('\\n').filter(Boolean).length + ' números)</option>'; }).join('')
     : '<option value="">Nenhuma lista salva</option>';
@@ -1306,19 +1066,20 @@ function salvarLista(){
   if(!numeros) return alert('Cola os números primeiro');
   const listas = pegarListas();
   if(listas[nome] && !confirm('Já existe uma lista com esse nome. Substituir?')) return;
-  listas[nome] = { numeros: numeros, modelo: document.getElementById('modeloDisparo').value.trim() };
-  gravarListas(listas);
-  atualizarSelectListas();
+  listas[nome] = { numeros: numeros, modelo: modeloDisparoEscolhido };
+  gravarListas(listas); atualizarSelectListas();
   document.getElementById('listasSalvas').value = nome;
   document.getElementById('progresso').textContent = '💾 Lista "' + nome + '" salva.';
 }
 function carregarListaSalva(){
   const nome = document.getElementById('listasSalvas').value;
   if(!nome) return alert('Escolhe uma lista');
-  const lista = pegarListas()[nome];
-  if(!lista) return;
+  const lista = pegarListas()[nome]; if(!lista) return;
   document.getElementById('numeros').value = lista.numeros;
-  if(lista.modelo) document.getElementById('modeloDisparo').value = lista.modelo;
+  if(lista.modelo){
+    const i = modelosLista.findIndex(function(m){ return m.nome === lista.modelo; });
+    if(i >= 0) escolherModeloDisparo(i);
+  }
   document.getElementById('nomeLista').value = nome;
   document.getElementById('progresso').textContent = '📋 Lista "' + nome + '" carregada.';
 }
@@ -1326,10 +1087,8 @@ function apagarListaSalva(){
   const nome = document.getElementById('listasSalvas').value;
   if(!nome) return alert('Escolhe uma lista');
   if(!confirm('Apagar a lista "' + nome + '"?')) return;
-  const listas = pegarListas();
-  delete listas[nome];
-  gravarListas(listas);
-  atualizarSelectListas();
+  const listas = pegarListas(); delete listas[nome];
+  gravarListas(listas); atualizarSelectListas();
 }
 function limparNumero(n){
   let d = n.replace(/\\D/g,'');
@@ -1338,18 +1097,16 @@ function limparNumero(n){
 }
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 async function disparar(){
-  const modelo = document.getElementById('modeloDisparo').value.trim();
-  if(!modelo) return alert('Escreve o nome do modelo');
+  if(!modeloDisparoEscolhido) return alert('Escolhe o modelo');
+  const modelo = modeloDisparoEscolhido;
   const destino = document.getElementById('destinoDisparo').value;
-  let numeros = [];
-  let paraQuem = '';
+  let numeros = []; let paraQuem = '';
   if(destino === 'manual'){
     numeros = [...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n => n.length >= 12 && n.length <= 13))];
     paraQuem = numeros.length + ' números';
     if(!numeros.length) return alert('Cola pelo menos um número válido');
   }else{
-    const idx = Number(destino);
-    const mapa = etiquetasConversas();
+    const idx = Number(destino); const mapa = etiquetasConversas();
     const lista = await (await fetch('/api/conversas')).json();
     numeros = lista.filter(function(c){ return mapa[c.telefone] === idx; }).map(function(c){ return c.telefone; });
     paraQuem = numeros.length + ' conversas da etiqueta "' + nomesEtiquetas()[idx] + '"';
@@ -1374,8 +1131,7 @@ async function disparar(){
   prog.textContent = '✅ Terminou: ' + ok + ' de ' + numeros.length + ' enviados.' +
     (falhas.length ? '\\n\\n❌ Falharam ' + falhas.length + ':\\n' + falhas.slice(0,10).join('\\n') : '');
   btn.disabled = false;
-  carregarLista();
-  montarDestino();
+  carregarLista(); montarDestino();
 }
 montarFiltro();
 carregarEtiquetasBanco();
@@ -1384,17 +1140,11 @@ async function carregarModelos(){
     const r = await fetch('/api/modelos');
     const lista = await r.json();
     if(!r.ok || lista.erro) throw new Error(lista.erro || 'erro ao buscar modelos');
-    const opcoes = lista.length
-      ? '<option value="">Escolhe o modelo</option>' + lista.map(function(m){
-          return '<option value="' + esc(m.nome) + '" title="' + esc(m.texto) + '">' + esc(m.nome) + '</option>';
-        }).join('')
-      : '<option value="">Nenhum modelo aprovado</option>';
-    document.getElementById('modelo').innerHTML = opcoes;
-    document.getElementById('modeloDisparo').innerHTML = opcoes;
+    modelosLista = lista;
+    montarModelos();
   }catch(e){
-    const erro = '<option value="">Erro: ' + esc(e.message) + '</option>';
-    document.getElementById('modelo').innerHTML = erro;
-    document.getElementById('modeloDisparo').innerHTML = erro;
+    document.getElementById('modeloBtn').textContent = 'Erro: ' + e.message;
+    document.getElementById('modeloDisparoBtn').textContent = 'Erro: ' + e.message;
   }
 }
 carregarModelos();
@@ -1404,11 +1154,8 @@ if(telUrl) abrir(telUrl);
 function atualizarRelogio(){
   const agora = new Date();
   document.getElementById('relogioDigital').textContent =
-    String(agora.getHours()).padStart(2,'0') + ':' +
-    String(agora.getMinutes()).padStart(2,'0') + ':' +
-    String(agora.getSeconds()).padStart(2,'0');
-  atualizarPrazos();
-  verificarSirene();
+    String(agora.getHours()).padStart(2,'0') + ':' + String(agora.getMinutes()).padStart(2,'0') + ':' + String(agora.getSeconds()).padStart(2,'0');
+  atualizarPrazos(); verificarSirene();
 }
 atualizarRelogio();
 setInterval(atualizarRelogio, 1000);
