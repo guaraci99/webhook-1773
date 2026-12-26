@@ -1,6 +1,6 @@
 const express = require('express');
 const app = express();
-app.use(express.json());
+app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
 
 const crypto = require('crypto');
 
@@ -25,6 +25,14 @@ function exigirSenha(req, res, next) {
 }
 
 app.use(exigirSenha);
+app.use('/webhook', (req, res, next) => {
+  if (req.method !== 'POST' || !process.env.APP_SECRET) return next();
+  const assinatura = req.headers['x-hub-signature-256'] || '';
+  const esperada = 'sha256=' + crypto.createHmac('sha256', process.env.APP_SECRET).update(req.rawBody || '').digest('hex');
+  const valida = assinatura.length === esperada.length && crypto.timingSafeEqual(Buffer.from(assinatura), Buffer.from(esperada));
+  if (!valida) { console.log('webhook recusado: assinatura invalida'); return res.sendStatus(200); }
+  next();
+});
 
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
