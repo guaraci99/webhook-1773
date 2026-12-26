@@ -300,10 +300,16 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #btnSirene{background:#e53935}
 #btnArquivar{background:#546e7a}
 #btnMenu{background:#546e7a;font-size:16px;font-weight:bold}
-#menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:230px}
+#menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:260px;max-height:80vh;overflow:auto}
 #menuTopo.aberto{display:flex}
 #menuTopo button,#menuTopo select{width:100%;box-sizing:border-box;text-align:center}
 #relogioDigital{display:block;text-align:center}
+.bolinhaEtiqueta{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-2px;flex-shrink:0}
+#etiquetaConversa,#sub10Conversa{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
+.listaEtiquetas{display:none;flex-direction:column;gap:4px}
+.listaEtiquetas.aberta{display:flex}
+.opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}
+.opcaoEtiqueta:hover{background:#f5f6f6}
 #topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
@@ -342,8 +348,10 @@ button:disabled{opacity:.5;cursor:default}
 <span style="position:relative">
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
-<select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
-<select id="sub10Conversa" onchange="trocarSub10()" style="display:none"></select>
+<button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button>
+<span id="listaEtiquetasConversa" class="listaEtiquetas"></span>
+<button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button>
+<span id="listaSub10Conversa" class="listaEtiquetas"></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
 <button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
@@ -366,7 +374,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="modalEtiquetas" class="modal">
 <div class="caixa">
 <h2>🏷️ Minhas 10 etiquetas</h2>
-<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e escolhe a etiqueta lá no topo.</p>
+<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa, abre o Menu e escolhe a etiqueta.</p>
 <div id="camposEtiquetas"></div>
 <label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p>
@@ -432,6 +440,16 @@ function alternarMenu(e){
 }
 function fecharMenu(){
   document.getElementById('menuTopo').classList.remove('aberto');
+  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+  document.getElementById('listaSub10Conversa').classList.remove('aberta');
+}
+function alternarListaEtiquetas(){
+  document.getElementById('listaSub10Conversa').classList.remove('aberta');
+  document.getElementById('listaEtiquetasConversa').classList.toggle('aberta');
+}
+function alternarListaSub10(){
+  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+  document.getElementById('listaSub10Conversa').classList.toggle('aberta');
 }
 function tocarSirene(){
   if(!audioCtx || audioCtx.state !== 'running') return;
@@ -465,6 +483,9 @@ function verificarSirene(){
 const CORES = ['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
+function bolinha(cor){
+  return '<span class="bolinhaEtiqueta" style="background:' + cor + '"></span>';
+}
 function estiloOpcao(i){
   return ' style="background:' + CORES[i] + ';color:' + (i === 2 ? '#333' : '#fff') + ';font-weight:bold"';
 }
@@ -569,42 +590,51 @@ function montarFiltroSub10(){
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
-  const sel = document.getElementById('etiquetaConversa');
-  sel.innerHTML = '<option value="">Sem etiqueta</option>' +
-    nomes.map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
+  const btn = document.getElementById('etiquetaConversa');
   const mapa = etiquetasConversas();
-  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
-  sel.style.display = atual ? '' : 'none';
-  pintarSelect('etiquetaConversa');
+  const idx = atual ? mapa[atual] : undefined;
+  btn.innerHTML = idx !== undefined
+    ? bolinha(CORES[idx]) + esc(nomes[idx]) + ' ▾'
+    : bolinha('#ccc') + 'Sem etiqueta ▾';
+  btn.style.display = atual ? '' : 'none';
+  document.getElementById('listaEtiquetasConversa').innerHTML =
+    '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">' + bolinha('#ccc') + 'Sem etiqueta</button>' +
+    nomes.map(function(n, i){
+      return '<button class="opcaoEtiqueta" onclick="escolherEtiqueta(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
+    }).join('');
   montarSelectSub10();
 }
 function montarSelectSub10(){
-  const sel = document.getElementById('sub10Conversa');
-  sel.innerHTML = '<option value="">Sem marcação</option>' +
-    nomesSub10().map(function(n, i){ return '<option value="' + i + '"' + estiloOpcao(i) + '>' + esc(n) + '</option>'; }).join('');
+  const btn = document.getElementById('sub10Conversa');
   const mapa = sub10Conversas();
-  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
+  const idx = atual ? mapa[atual] : undefined;
+  btn.innerHTML = idx !== undefined
+    ? bolinha(CORES[idx]) + esc(nomesSub10()[idx]) + ' ▾'
+    : bolinha('#ccc') + 'Sem marcação ▾';
   const eh10 = atual && etiquetasConversas()[atual] === 9;
-  sel.style.display = eh10 ? '' : 'none';
-  pintarSelect('sub10Conversa');
+  btn.style.display = eh10 ? '' : 'none';
+  document.getElementById('listaSub10Conversa').innerHTML =
+    '<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">' + bolinha('#ccc') + 'Sem marcação</button>' +
+    nomesSub10().map(function(n, i){
+      return '<button class="opcaoEtiqueta" onclick="escolherSub10(' + i + ')">' + bolinha(CORES[i]) + esc(n) + '</button>';
+    }).join('');
 }
-function trocarEtiquetaConversa(){
+function escolherEtiqueta(v){
   if(!atual) return;
   const mapa = etiquetasConversas();
-  const v = document.getElementById('etiquetaConversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
-  pintarSelect('etiquetaConversa');
-  montarSelectSub10();
+  document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+  montarSelectConversa();
   carregarLista();
 }
-function trocarSub10(){
+function escolherSub10(v){
   if(!atual) return;
   const mapa = sub10Conversas();
-  const v = document.getElementById('sub10Conversa').value;
   if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
   localStorage.setItem('sub10Conversas', JSON.stringify(mapa));
-  pintarSelect('sub10Conversa');
+  document.getElementById('listaSub10Conversa').classList.remove('aberta');
+  montarSelectSub10();
   carregarLista();
 }
 function abrirEtiquetas(){
