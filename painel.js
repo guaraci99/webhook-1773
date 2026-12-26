@@ -284,7 +284,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 #topo{padding:12px;border-bottom:1px solid #ddd;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 #btnDisparo{background:#128c7e}
 #btnEtiquetas{background:#7c4dff}
-#btnEtiquetas2{background:#00897b}
+#btnTickets{background:#00897b}
 .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
 .caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
 .caixa h2{margin:0 0 6px}
@@ -310,8 +310,7 @@ button:disabled{opacity:.5;cursor:default}
 <div id="coluna">
 <div id="filtroEtiqueta">
 <select id="filtro" onchange="carregarLista()"></select>
-<select id="filtroGrupo2" onchange="carregarLista()" style="margin-top:8px"></select>
-<select id="filtroSub2" onchange="carregarLista()" style="margin-top:8px"></select>
+<select id="filtroTicket" onchange="carregarLista()" style="margin-top:8px"></select>
 </div>
 <div id="lista"></div>
 </div>
@@ -319,10 +318,9 @@ button:disabled{opacity:.5;cursor:default}
 <div id="topo"><span id="titulo">Selecione uma conversa ou digite um número abaixo</span>
 <span>
 <select id="etiquetaConversa" onchange="trocarEtiquetaConversa()" style="display:none"></select>
-<select id="grupoConversa" onchange="trocarGrupo2()" style="display:none"></select>
-<select id="subConversa" onchange="trocarSub2()" style="display:none"></select>
+<select id="ticketConversa" onchange="trocarTicket()" style="display:none"></select>
 <button id="btnEtiquetas" onclick="abrirEtiquetas()">🏷️ Etiquetas</button>
-<button id="btnEtiquetas2" onclick="abrirEtiquetas2()">🏷️ Etiquetas 2</button>
+<button id="btnTickets" onclick="abrirTickets()">🎟️ Tickets</button>
 <button id="btnDisparo" onclick="abrirDisparo()">📣 Disparo</button>
 </span></div>
 <div id="msgs"></div>
@@ -348,17 +346,14 @@ button:disabled{opacity:.5;cursor:default}
 </div>
 </div></div>
 
-<div id="modalEtiquetas2" class="modal">
+<div id="modalTickets" class="modal">
 <div class="caixa">
-<h2>🏷️ Segundo grupo de etiquetas</h2>
-<p>Renomeia os 10 grupos e as 10 sub-etiquetas. Pra marcar alguém, abre a conversa e escolhe nos menus lá no topo.</p>
-<label>Grupos</label>
-<div id="camposGrupos2"></div>
-<label>Sub-etiquetas</label>
-<div id="camposSubs2"></div>
+<h2>🎟️ Meus 10 tickets</h2>
+<p>Escreve o nome que você quiser em cada um e salva. Pra marcar alguém, abre a conversa e escolhe o ticket lá no topo.</p>
+<div id="camposTickets"></div>
 <div class="botoes">
-<button class="btnFechar" onclick="fecharEtiquetas2()">Fechar</button>
-<button onclick="salvarEtiquetas2()">Salvar nomes</button>
+<button class="btnFechar" onclick="fecharTickets()">Fechar</button>
+<button onclick="salvarTickets()">Salvar nomes</button>
 </div>
 </div></div>
 
@@ -410,20 +405,14 @@ function nomesEtiquetas(){
 function etiquetasConversas(){
   try{ return JSON.parse(localStorage.getItem('etiquetasConversas') || '{}'); }catch(e){ return {}; }
 }
-function nomesGrupos2(){
+function nomesTickets(){
   try{
-    const n = JSON.parse(localStorage.getItem('nomesGrupos2') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Grupo ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Grupo ' + (i + 1); }); }
+    const n = JSON.parse(localStorage.getItem('nomesTickets') || '[]');
+    return CORES.map(function(_, i){ return n[i] || ('Ticket ' + (i + 1)); });
+  }catch(e){ return CORES.map(function(_, i){ return 'Ticket ' + (i + 1); }); }
 }
-function nomesSubs2(){
-  try{
-    const n = JSON.parse(localStorage.getItem('nomesSubs2') || '[]');
-    return CORES.map(function(_, i){ return n[i] || ('Sub ' + (i + 1)); });
-  }catch(e){ return CORES.map(function(_, i){ return 'Sub ' + (i + 1); }); }
-}
-function etiquetas2Conversas(){
-  try{ return JSON.parse(localStorage.getItem('etiquetas2Conversas') || '{}'); }catch(e){ return {}; }
+function ticketsConversas(){
+  try{ return JSON.parse(localStorage.getItem('ticketsConversas') || '{}'); }catch(e){ return {}; }
 }
 function montarFiltro(){
   const nomes = nomesEtiquetas();
@@ -434,17 +423,13 @@ function montarFiltro(){
     nomes.map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
   sel.value = valor;
 }
-function montarFiltro2(){
-  const g = document.getElementById('filtroGrupo2');
-  const s = document.getElementById('filtroSub2');
-  const vg = g.value || 'todos', vs = s.value || 'todas';
-  g.innerHTML = '<option value="todos">🏷️ Todos os grupos</option>' +
-    '<option value="sem">Sem grupo</option>' +
-    nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  s.innerHTML = '<option value="todas">Todas as sub</option>' +
-    '<option value="sem">Sem sub</option>' +
-    nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  g.value = vg; s.value = vs;
+function montarFiltroTicket(){
+  const sel = document.getElementById('filtroTicket');
+  const valor = sel.value || 'todos';
+  sel.innerHTML = '<option value="todos">🎟️ Todos os tickets</option>' +
+    '<option value="sem">Sem ticket</option>' +
+    nomesTickets().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  sel.value = valor;
 }
 function montarSelectConversa(){
   const nomes = nomesEtiquetas();
@@ -454,22 +439,15 @@ function montarSelectConversa(){
   const mapa = etiquetasConversas();
   sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
   sel.style.display = atual ? '' : 'none';
-  montarSelects2();
+  montarSelectTicket();
 }
-function montarSelects2(){
-  const mapa = etiquetas2Conversas();
-  const e = (atual && mapa[atual]) || {};
-  const g = document.getElementById('grupoConversa');
-  const s = document.getElementById('subConversa');
-  g.innerHTML = '<option value="">Sem grupo</option>' +
-    nomesGrupos2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  s.innerHTML = '<option value="">Sem sub</option>' +
-    nomesSubs2().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
-  g.value = e.grupo !== undefined ? String(e.grupo) : '';
-  s.value = e.sub !== undefined ? String(e.sub) : '';
-  s.disabled = g.value === '';
-  g.style.display = atual ? '' : 'none';
-  s.style.display = atual ? '' : 'none';
+function montarSelectTicket(){
+  const sel = document.getElementById('ticketConversa');
+  sel.innerHTML = '<option value="">Sem ticket</option>' +
+    nomesTickets().map(function(n, i){ return '<option value="' + i + '">' + esc(n) + '</option>'; }).join('');
+  const mapa = ticketsConversas();
+  sel.value = (atual && mapa[atual] !== undefined) ? String(mapa[atual]) : '';
+  sel.style.display = atual ? '' : 'none';
 }
 function trocarEtiquetaConversa(){
   if(!atual) return;
@@ -479,24 +457,12 @@ function trocarEtiquetaConversa(){
   localStorage.setItem('etiquetasConversas', JSON.stringify(mapa));
   carregarLista();
 }
-function trocarGrupo2(){
+function trocarTicket(){
   if(!atual) return;
-  const mapa = etiquetas2Conversas();
-  const v = document.getElementById('grupoConversa').value;
-  if(v === '') delete mapa[atual];
-  else mapa[atual] = { grupo: Number(v) };
-  localStorage.setItem('etiquetas2Conversas', JSON.stringify(mapa));
-  montarSelects2();
-  carregarLista();
-}
-function trocarSub2(){
-  if(!atual) return;
-  const mapa = etiquetas2Conversas();
-  if(!mapa[atual]) return;
-  const v = document.getElementById('subConversa').value;
-  if(v === '') delete mapa[atual].sub;
-  else mapa[atual].sub = Number(v);
-  localStorage.setItem('etiquetas2Conversas', JSON.stringify(mapa));
+  const mapa = ticketsConversas();
+  const v = document.getElementById('ticketConversa').value;
+  if(v === '') delete mapa[atual]; else mapa[atual] = Number(v);
+  localStorage.setItem('ticketsConversas', JSON.stringify(mapa));
   carregarLista();
 }
 function abrirEtiquetas(){
@@ -519,62 +485,49 @@ function salvarEtiquetas(){
   carregarLista();
   alert('Etiquetas salvas!');
 }
-function abrirEtiquetas2(){
-  document.getElementById('camposGrupos2').innerHTML = nomesGrupos2().map(function(n, i){
+function abrirTickets(){
+  document.getElementById('camposTickets').innerHTML = nomesTickets().map(function(n, i){
     return '<div class="linhaEtiqueta"><span class="bolinha" style="background:' + CORES[i] + '"></span>' +
-      '<input id="grupoNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
+      '<input id="ticketNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
   }).join('');
-  document.getElementById('camposSubs2').innerHTML = nomesSubs2().map(function(n, i){
-    return '<div class="linhaEtiqueta"><span class="bolinha" style="background:#b0bec5"></span>' +
-      '<input id="subNome' + i + '" value="' + esc(n) + '" maxlength="30"></div>';
-  }).join('');
-  document.getElementById('modalEtiquetas2').style.display = 'flex';
+  document.getElementById('modalTickets').style.display = 'flex';
 }
-function fecharEtiquetas2(){ document.getElementById('modalEtiquetas2').style.display = 'none'; }
-function salvarEtiquetas2(){
-  const grupos = CORES.map(function(_, i){
-    return document.getElementById('grupoNome' + i).value.trim() || ('Grupo ' + (i + 1));
+function fecharTickets(){ document.getElementById('modalTickets').style.display = 'none'; }
+function salvarTickets(){
+  const nomes = CORES.map(function(_, i){
+    return document.getElementById('ticketNome' + i).value.trim() || ('Ticket ' + (i + 1));
   });
-  const subs = CORES.map(function(_, i){
-    return document.getElementById('subNome' + i).value.trim() || ('Sub ' + (i + 1));
-  });
-  localStorage.setItem('nomesGrupos2', JSON.stringify(grupos));
-  localStorage.setItem('nomesSubs2', JSON.stringify(subs));
-  fecharEtiquetas2();
-  montarFiltro2();
-  montarSelects2();
+  localStorage.setItem('nomesTickets', JSON.stringify(nomes));
+  fecharTickets();
+  montarFiltroTicket();
+  montarSelectTicket();
   carregarLista();
-  alert('Etiquetas 2 salvas!');
+  alert('Tickets salvos!');
 }
 async function carregarLista(){
   const lista = await (await fetch('/api/conversas')).json();
   const nomes = nomesEtiquetas();
   const mapa = etiquetasConversas();
-  const mapa2 = etiquetas2Conversas();
+  const mapaT = ticketsConversas();
   const filtro = document.getElementById('filtro').value || 'todas';
-  const filtroG = document.getElementById('filtroGrupo2').value || 'todos';
-  const filtroS = document.getElementById('filtroSub2').value || 'todas';
+  const filtroT = document.getElementById('filtroTicket').value || 'todos';
   const filtrada = lista.filter(function(c){
     if(filtro === 'sem' && mapa[c.telefone] !== undefined) return false;
     if(filtro !== 'todas' && filtro !== 'sem' && mapa[c.telefone] !== Number(filtro)) return false;
-    const e2 = mapa2[c.telefone];
-    if(filtroG === 'sem' && e2) return false;
-    if(filtroG !== 'todos' && filtroG !== 'sem' && (!e2 || e2.grupo !== Number(filtroG))) return false;
-    if(filtroS === 'sem' && e2 && e2.sub !== undefined) return false;
-    if(filtroS !== 'todas' && filtroS !== 'sem' && (!e2 || e2.sub !== Number(filtroS))) return false;
+    if(filtroT === 'sem' && mapaT[c.telefone] !== undefined) return false;
+    if(filtroT !== 'todos' && filtroT !== 'sem' && mapaT[c.telefone] !== Number(filtroT)) return false;
     return true;
   });
   document.getElementById('lista').innerHTML = filtrada.map(function(c){
     const idx = mapa[c.telefone];
     const selo = idx !== undefined
       ? '<br><span class="etiqueta" style="background:' + CORES[idx] + '">' + esc(nomes[idx]) + '</span>' : '';
-    const e2 = mapa2[c.telefone];
-    const selo2 = e2
-      ? (idx !== undefined ? '' : '<br>') + '<span class="etiqueta" style="background:' + CORES[e2.grupo] + '">' +
-        esc(nomesGrupos2()[e2.grupo]) + (e2.sub !== undefined ? ' › ' + esc(nomesSubs2()[e2.sub]) : '') + '</span>' : '';
+    const idxT = mapaT[c.telefone];
+    const seloT = idxT !== undefined
+      ? (idx !== undefined ? '' : '<br>') + '<span class="etiqueta" style="background:' + CORES[idxT] + '">🎟️ ' + esc(nomesTickets()[idxT]) + '</span>' : '';
     return '<div class="item" onclick="abrir(\\'' + c.telefone + '\\')">' +
       '<div class="nome">' + esc(c.nome) + '</div>' +
-      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + selo2 + '</div>';
+      '<div class="ultima">' + (c.ultima ? esc(c.ultima.texto) : '') + '</div>' + selo + seloT + '</div>';
   }).join('') || '<div class="item">Nenhuma conversa aqui</div>';
 }
 function conteudoBalao(m){
@@ -850,7 +803,7 @@ async function disparar(){
   montarDestino();
 }
 montarFiltro();
-montarFiltro2();
+montarFiltroTicket();
 async function carregarModelos(){
   try{
     const r = await fetch('/api/modelos');
