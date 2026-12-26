@@ -9,7 +9,9 @@ function exigirSenha(req, res, next) {
   if (tipo === 'Basic' && base64) {
     const texto = Buffer.from(base64, 'base64').toString();
     const i = texto.indexOf(':');
-    if (texto.slice(0, i) === process.env.PANEL_USER && texto.slice(i + 1) === process.env.PANEL_PASSWORD) return next();
+    const usuario = texto.slice(0, i), senha = texto.slice(i + 1);
+    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) { req.operador = 'Guaraci Mariano'; return next(); }
+    if (process.env.PANEL_USER2 && usuario === process.env.PANEL_USER2 && senha === process.env.PANEL_PASSWORD2) { req.operador = 'Enzo'; return next(); }
   }
   res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
   return res.status(401).send('Acesso restrito');
@@ -32,7 +34,7 @@ const { Pool } = require('pg');
 const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
-  try { await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts) VALUES ($1,$2,$3,$4,$5,$6,$7)', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now()]); }
+  try { await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null]); }
   catch (e) { console.log('erro salvando no banco', e.message); }
 }
 function pegarConversa(telefone, nome) {
@@ -50,11 +52,12 @@ async function carregarBanco() {
   if (!banco) { console.log('sem DATABASE_URL, rodando so na memoria'); return; }
   try {
     await banco.query('CREATE TABLE IF NOT EXISTS mensagens (id SERIAL PRIMARY KEY, telefone TEXT, nome TEXT, de TEXT, texto TEXT, tipo TEXT, midia_id TEXT, ts BIGINT)');
+    await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS operador TEXT');
     await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
     await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
     const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
-    for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({ de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts) });
+    for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({ de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador });
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
@@ -148,7 +151,8 @@ app.get('/api/midia/:id', async (req, res) => {
 app.get('/api/conversas', (req, res) => {
   const lista = [...conversas.values()].map(c => {
     const u = [...c.mensagens].reverse().find(m => m.de === 'cliente');
-    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: u ? u.ts : null };
+    const eu = [...c.mensagens].reverse().find(m => m.de === 'eu');
+    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: u ? u.ts : null, operador: eu ? (eu.operador || 'Guaraci Mariano') : null };
   });
   lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
   res.json(lista);
@@ -170,12 +174,12 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
 }
 app.post('/api/enviar', async (req, res) => {
   try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now() }); res.json({ ok: true }); }
+    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/modelo', async (req, res) => {
   try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now() }); res.json({ ok: true }); }
+    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/api/fechadas', async (req, res) => {
@@ -230,7 +234,7 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
     await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now() });
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now(), operador: req.operador });
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
@@ -247,18 +251,19 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     if (tipo === 'document') payload[tipo].filename = nome;
     await enviarWhats(payload);
     const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now() });
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now(), operador: req.operador });
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
 const CSS_BALAO = `.balao{max-width:75%;width:fit-content;padding:8px 12px;border-radius:8px;margin:6px 0;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word}.cliente{background:#fff;align-self:flex-start}.eu{background:#d9fdd3;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
 const JS_BALAO = `function conteudoBalao(m){
-  if(m.midiaId && m.tipo==='audio') return '<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
-  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return '<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
-  if(m.midiaId && m.tipo==='video') return '<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto);
-  if(m.midiaId && m.tipo==='document') return '<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>';
-  return esc(m.texto);
+  const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
+  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
+  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto);
+  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>';
+  return cab+esc(m.texto);
 }`;
 app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
 body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
@@ -390,11 +395,11 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 button:disabled{opacity:.5;cursor:default}
 @media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
-<div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">G</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: Guaraci Mariano</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
+<div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
-</div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
+</div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnOpTodos" onclick="alternarFiltroOperador('todos')" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">👥 Todos</button><button id="btnOpGuaraci" onclick="alternarFiltroOperador('Guaraci Mariano')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Guaraci</button><button id="btnOpEnzo" onclick="alternarFiltroOperador('Enzo')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Enzo</button></div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
@@ -446,7 +451,8 @@ button:disabled{opacity:.5;cursor:default}
 <div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button><button id="btnDisparar" onclick="disparar()">Disparar</button></div></div></div>
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
-let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
+const OPERADOR='${req.operador}';
+let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',filtroOperador='todos',audioCtx=null,ultimaSirene=0;
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='';
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -465,6 +471,10 @@ else if(Object.keys(cacheFechadas).length)salvarFechadas();carregarLista()}catch
 function salvarFechadas(){localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas));
 fetch('/api/fechadas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheFechadas})}).catch(function(){})}
 function alternarVerFechadas(v){verFechadas=v;carregarLista()}
+function alternarFiltroOperador(v){filtroOperador=v;
+document.getElementById('btnOpTodos').style.background=v==='todos'?'#128c7e':'#999';
+document.getElementById('btnOpGuaraci').style.background=v==='Guaraci Mariano'?'#128c7e':'#999';
+document.getElementById('btnOpEnzo').style.background=v==='Enzo'?'#7c4dff':'#999';carregarLista()}
 function atualizarBotoesFechadas(){const q=listaAtual.filter(function(c){return cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada}).length;
 document.getElementById('btnAbertas').textContent='🟢 Abertas ('+(listaAtual.length-q)+')';
 document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+q+')';
@@ -589,6 +599,7 @@ const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=bu
 const filtrada=lista.filter(function(c){
 if(!!arq[c.telefone]!==verArquivadas)return false;
 if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)return false;
+if(filtroOperador!=='todos'&&c.operador!==filtroOperador)return false;
 if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
@@ -598,6 +609,7 @@ return true});
 const itens=filtrada.map(function(c){const idx=cacheMapa[c.telefone];
 let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[idx]+'">'+esc(nomes[idx])+'</span>':'';
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
 const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.telefone]||0)<c.ultima.ts;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000;
@@ -716,8 +728,8 @@ if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(num
 if(i<numeros.length-1)await esperar(1000)}
 prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
 btn.disabled=false;carregarLista();montarDestino()}
-function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador'),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent='G'}}
-function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador',tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
+function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador_'+OPERADOR)||(OPERADOR==='Guaraci Mariano'?localStorage.getItem('fotoOperador'):null),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent=OPERADOR.charAt(0)}}
+function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador_'+OPERADOR,tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
 montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
 setInterval(carregarQualidade,5*60*1000);
 const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
