@@ -30,13 +30,47 @@ const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const conversas = new Map();
-
+let carregandoBanco = false;
+const { Pool } = require('pg');
+const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
+async function salvarNoBanco(telefone, nome, m) {
+  if (!banco || carregandoBanco) return;
+  try {
+    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now()]);
+  } catch (e) { console.log('erro salvando no banco', e.message); }
+}
 function pegarConversa(telefone, nome) {
-  if (!conversas.has(telefone)) conversas.set(telefone, { telefone, nome: nome || telefone, mensagens: [] });
+  if (!conversas.has(telefone)) {
+    const nova = { telefone, nome: nome || telefone, mensagens: [] };
+    const pushOriginal = nova.mensagens.push.bind(nova.mensagens);
+    nova.mensagens.push = function (...msgs) {
+      const resultado = pushOriginal(...msgs);
+      msgs.forEach(m => salvarNoBanco(nova.telefone, nova.nome, m));
+      return resultado;
+    };
+    conversas.set(telefone, nova);
+  }
   const c = conversas.get(telefone);
   if (nome) c.nome = nome;
   return c;
 }
+async function carregarBanco() {
+  if (!banco) { console.log('sem DATABASE_URL, rodando so na memoria'); return; }
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS mensagens (id SERIAL PRIMARY KEY, telefone TEXT, nome TEXT, de TEXT, texto TEXT, tipo TEXT, midia_id TEXT, ts BIGINT)');
+    const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
+    carregandoBanco = true;
+    for (const linha of r.rows) {
+      pegarConversa(linha.telefone, linha.nome).mensagens.push({
+        de: linha.de, texto: linha.texto, tipo: linha.tipo, midiaId: linha.midia_id, ts: Number(linha.ts)
+      });
+    }
+    carregandoBanco = false;
+    console.log('banco carregado:', r.rows.length, 'mensagens');
+  } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
+}
+carregarBanco();
 
 app.get('/webhook', (req, res) => {
   if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === VERIFY_TOKEN) {
