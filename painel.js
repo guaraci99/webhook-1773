@@ -65,7 +65,7 @@ const SCRIPT_SINO = `<script>
       ], { duration: 500, iterations: 3 });
       if (window.Notification && Notification.permission === 'granted') {
         novos.slice(0, 3).forEach(function(c) {
-          new Notification('🔔 ' + c.nome, { body: c.ultima.texto });
+          var n = new Notification('🔔 ' + c.nome, { body: c.ultima.texto, requireInteraction: true, tag: c.telefone });           n.onclick = function() { window.focus(); if (typeof abrir === 'function') abrir(c.telefone); n.close(); };
         });
       }
     }
