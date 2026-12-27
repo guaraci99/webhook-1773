@@ -106,7 +106,7 @@ app.get('/api/atribuicoes', async (req, res) => {
     const r = await banco.query('SELECT telefone, operador FROM atribuicoes');
     const mapa = {};
     r.rows.forEach(l => { mapa[l.telefone] = l.operador; });
-    res.json({ mapa, souGuaraci: req.operador === 'Guaraci Mariano' });
+    res.json({ mapa });
   } catch (e) { res.json({ erro: e.message, mapa: {} }); }
 });
 app.post('/api/atribuir', async (req, res) => {
@@ -134,6 +134,7 @@ app.post('/api/atribuir', async (req, res) => {
 const SCRIPT_ATRIBUIR = `<script>
 (function() {
   var mapaAtribuidas = {};
+  var souGuaraci = (typeof OPERADOR !== 'undefined' && OPERADOR === 'Guaraci Mariano');
   var fetchOriginal = window.fetch.bind(window);
   window.fetch = async function(url, opcoes) {
     var r = await fetchOriginal(url, opcoes);
@@ -179,38 +180,41 @@ const SCRIPT_ATRIBUIR = `<script>
       if (typeof carregarLista === 'function') carregarLista();
       alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Enzo');
     };
-    menu.appendChild(b);var b2 = document.createElement('button');
-b2.id = 'btnAtribuirG';
-b2.className = 'menu-item';
-b2.textContent = '📌 Atribuir ao Guaraci';
-b2.onclick = async function() {
-  if (typeof atual === 'undefined' || !atual) return;
-  var tirar = mapaAtribuidas[atual] === 'Guaraci Mariano';
-  var d = await (await fetchOriginal('/api/atribuir', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Guaraci Mariano' })
-  })).json();
-  if (d.erro) return alert(d.erro);
-  if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Guaraci Mariano';
-  if (typeof fecharMenu === 'function') fecharMenu();
-  if (typeof carregarLista === 'function') carregarLista();
-  alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Guaraci');
-};
-menu.appendChild(b2);
+    menu.appendChild(b);
+    var b2 = document.createElement('button');
+    b2.id = 'btnAtribuirG';
+    b2.style.background = '#128c7e';
+    b2.textContent = '📌 Atribuir ao Guaraci';
+    b2.onclick = async function() {
+      if (typeof atual === 'undefined' || !atual) return alert('Abre uma conversa primeiro');
+      var tirar = mapaAtribuidas[atual] === 'Guaraci Mariano';
+      var d = await (await fetchOriginal('/api/atribuir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Guaraci Mariano' })
+      })).json();
+      if (d.erro) return alert(d.erro);
+      if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Guaraci Mariano';
+      if (typeof fecharMenu === 'function') fecharMenu();
+      if (typeof carregarLista === 'function') carregarLista();
+      alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Guaraci');
+    };
+    menu.appendChild(b2);
   }
   function atualizarBotao() {
     criarBotao();
     var b = document.getElementById('btnAtribuir');
     if (!b) return;
-    b.style.display = (souGuaraci && typeof atual !== 'undefined' && atual) ? '' : 'none';
+    var mostrar = (souGuaraci && typeof atual !== 'undefined' && atual) ? '' : 'none';
+    b.style.display = mostrar;
     b.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Enzo')
-      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';var b2 = document.getElementById('btnAtribuirG');
-if (b2) {
-  b2.style.display = b.style.display;
-  b2.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Guaraci Mariano')
-    ? '📌 Tirar do Guaraci' : '📌 Atribuir ao Guaraci';
-}
+      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';
+    var b2 = document.getElementById('btnAtribuirG');
+    if (b2) {
+      b2.style.display = mostrar;
+      b2.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Guaraci Mariano')
+        ? '📌 Tirar do Guaraci' : '📌 Atribuir ao Guaraci';
+    }
   }
   carregarAtribuidas().then(function() {
     if (typeof carregarLista === 'function') carregarLista();
