@@ -177,6 +177,9 @@ const SCRIPT_TIMER = `<script>
     return h + ':' + m + ':' + seg;
   }
   function atualizarTimer() {
+      document.querySelectorAll('.prazo').forEach(function(e) {
+      if (e.textContent.includes('24h')) e.style.display = 'none';
+    });
     var relogio = document.getElementById('relogioDigital');
     if (!relogio) return;
     var el = document.getElementById('timer24h');
