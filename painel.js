@@ -292,6 +292,15 @@ app.use((req, res, next) => {
 // ===== FECHADA TRAVA E BOLINHA =====
 const SCRIPT_FECHADA = `<script>
 (function() {
+  var estiloTopo = document.createElement('style');
+  estiloTopo.textContent =
+    '#coluna>div:first-child{padding:6px 10px!important}' +
+    '#coluna>div:first-child div{font-size:11px!important}' +
+    '#fotoOperador{width:32px!important;height:32px!important;font-size:16px!important}' +
+    '#filtroEtiqueta{padding:6px 10px!important}' +
+    '#filtroEtiqueta button{padding:3px 4px!important;font-size:11px!important;margin-bottom:4px!important}' +
+    '#busca{padding:3px 4px!important;font-size:11px!important;margin-top:0!important}';
+  document.head.appendChild(estiloTopo);
   function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
   function aplicar() {
     if (typeof listaAtual === 'undefined' || typeof cacheFechadas === 'undefined') return;
