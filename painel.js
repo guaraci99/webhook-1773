@@ -302,7 +302,13 @@ const SCRIPT_FECHADA = `<script>
     '#busca{padding:6px 8px!important;font-size:13px!important;margin-top:0!important}' +
     '#lista .item:first-child{padding:6px 10px!important}' +
     '#lista .item:first-child .nome{font-size:13px!important}' +
-    '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important}';
+    '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important;gap:4px!important;flex-wrap:nowrap!important}' +
+    '#topo{flex-wrap:nowrap!important;padding:6px 10px!important}' +
+    '#titulo{font-size:14px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;max-width:240px!important}' +
+    '#topo button{padding:4px 8px!important;font-size:12px!important}' +
+    '#relogioDigital{font-size:14px!important;padding:4px 8px!important}' +
+    '#timer24h{font-size:12px!important;padding:4px 8px!important}' +
+    '#statusLeitura{font-size:12px!important;white-space:nowrap!important}';
   document.head.appendChild(estiloTopo);
     var btnAb = document.getElementById('btnAbertas');
   if (btnAb) btnAb.onclick = function() {
