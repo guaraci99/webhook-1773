@@ -437,11 +437,20 @@ const SCRIPT_LEITURA = `<script>
         relogio.parentNode.insertBefore(el, relogio);
       }
       var atualDados = (typeof atual !== 'undefined' && atual) ? dados[atual] : null;
-      if (!atualDados) { el.textContent = ''; return; }
-      var hora = new Date(atualDados.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      el.textContent = atualDados.status === 'read' ? '✓✓ Lida ' + hora :
-        atualDados.status === 'delivered' ? '✓✓ Entregue ' + hora : '✓ Enviada ' + hora;
-      el.style.color = atualDados.status === 'read' ? '#53bdeb' : '#8696a0';
+         el.style.display = 'none';
+    if (!atualDados) return;
+    var hora = new Date(atualDados.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    var simbolo = (atualDados.status === 'read' || atualDados.status === 'delivered') ? '✓✓' : '✓';
+    var cor = atualDados.status === 'read' ? '#53bdeb' : '#8696a0';
+    var horas = document.querySelectorAll('#mensagens .minha .hora');
+    horas.forEach(function(h, i){
+      if (i === horas.length - 1) h.textContent = hora;
+      var t = h.querySelector('.ticks');
+      if (!t) { t = document.createElement('span'); t.className = 'ticks'; h.appendChild(t); }
+      t.textContent = ' ' + simbolo;
+      t.style.color = cor;
+      t.style.fontWeight = 'bold';
+    });
     } catch (e) {}
   }
   setInterval(verificar, 3000);
