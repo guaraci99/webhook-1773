@@ -437,15 +437,11 @@ const SCRIPT_LEITURA = `<script>
         relogio.parentNode.insertBefore(el, relogio);
       }
       var atualDados = (typeof atual !== 'undefined' && atual) ? dados[atual] : null;
-var bolhas = Array.from(document.querySelectorAll('.balao')).filter(function(b){ return getComputedStyle(b).alignSelf === 'flex-end' || b.className.indexOf('eu') >= 0; });
-    var svg2 = '<svg width="20" height="11" viewBox="0 0 20 11"><path d="M1 6 L5 10 L14 1" fill="none" stroke="' + cor + '" stroke-width="2" stroke-linecap="round"/><path d="M7 6 L11 10 L20 1" fill="none" stroke="' + cor + '" stroke-width="2" stroke-linecap="round"/></svg>';
-    var bolhas = document.querySelectorAll('#mensagens .minha');
-    bolhas.forEach(function(b, i){
-      var t = b.querySelector('.statusMsg');
-      if (!t) { t = document.createElement('span'); t.className = 'statusMsg'; b.appendChild(t); }
-      t.style.cssText = 'float:right;font-size:11px;color:#667781;margin:8px 0 0 10px;white-space:nowrap';
-      t.innerHTML = (i === bolhas.length - 1 ? hora + ' ' : '') + (simbolo === '✓✓' ? svg2 : svg1);
-    });
+         el.style.display = 'none';
+    if (!atualDados) return;
+    var hora = new Date(atualDados.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    var simbolo = (atualDados.status === 'read' || atualDados.status === 'delivered') ? '✓✓' : '✓';
+    var cor = atualDados.status === 'read' ? '#53bdeb' : '#8696a0';
     var horas = document.querySelectorAll('#mensagens .minha .hora');
     horas.forEach(function(h, i){
       if (i === horas.length - 1) h.textContent = hora;
@@ -874,7 +870,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-
+const CSS_BALAO = `.balao{max-width:75%;width:fit-content;padding:8px 12px;border-radius:8px;margin:6px 0;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word}.cliente{background:#fff;align-self:flex-start}.eu{background:#d9fdd3;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
 const JS_BALAO = `function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
