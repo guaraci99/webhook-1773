@@ -308,7 +308,10 @@ const SCRIPT_FECHADA = `<script>
     '#topo button{padding:4px 8px!important;font-size:12px!important}' +
     '#relogioDigital{font-size:14px!important;padding:4px 8px!important}' +
     '#timer24h{font-size:12px!important;padding:4px 8px!important}' +
-    '#statusLeitura{font-size:12px!important;white-space:nowrap!important}';
+        '#statusLeitura{font-size:12px!important;white-space:nowrap!important}' +
+    '#lista .nome{font-size:13px!important}' +
+    '#lista .numero{font-size:12px!important}' +
+    '#lista .ultima{font-size:12px!important}';
   document.head.appendChild(estiloTopo);
     var btnAb = document.getElementById('btnAbertas');
   if (btnAb) btnAb.onclick = function() {
