@@ -299,7 +299,9 @@ const SCRIPT_FECHADA = `<script>
     '#fotoOperador{width:32px!important;height:32px!important;font-size:16px!important}' +
     '#filtroEtiqueta{padding:6px 10px!important}' +
     '#filtroEtiqueta button{padding:3px 4px!important;font-size:11px!important;margin-bottom:4px!important}' +
-    '#busca{padding:3px 4px!important;font-size:11px!important;margin-top:0!important}';
+        '#busca{padding:3px 4px!important;font-size:11px!important;margin-top:0!important}' +
+    '#lista .item:first-child{padding:3px 10px!important}' +
+    '#lista .item:first-child .nome{font-size:11px!important}';
   document.head.appendChild(estiloTopo);
   function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
   function aplicar() {
