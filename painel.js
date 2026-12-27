@@ -909,7 +909,7 @@ if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por 
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
 const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.telefone]||0)<c.ultima.ts;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
-let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente')relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
+let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
 return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="sirene">🚨</div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
