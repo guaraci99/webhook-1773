@@ -304,6 +304,15 @@ const SCRIPT_FECHADA = `<script>
     '#lista .item:first-child .nome{font-size:13px!important}' +
     '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important}';
   document.head.appendChild(estiloTopo);
+    var btnAb = document.getElementById('btnAbertas');
+  if (btnAb) btnAb.onclick = function() {
+    verFechadas = false;
+    verArquivadas = false;
+    filtroValor = 'todas';
+    filtroSubValor = 'todas';
+    if (typeof alternarFiltroOperador === 'function') alternarFiltroOperador('todos');
+    else if (typeof carregarLista === 'function') carregarLista();
+  };
   function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
   function aplicar() {
     if (typeof listaAtual === 'undefined' || typeof cacheFechadas === 'undefined') return;
