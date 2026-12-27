@@ -57,7 +57,7 @@ const SCRIPT_SINO = `<script>
       vistos[c.telefone] = c.ultima.ts;
     });
     primeiraVez = false;
-    lista.forEach(function(c){var chave=c.telefone+c.ultima.ts;if(Date.now()-c.ultima.ts>120000&&!vistos[chave]){vistos[chave]=1;try{tocarSirene()}catch(e){}}});
+    lista.forEach(function(c){var chave=c.telefone+c.ultima.ts;if(Date.now()-c.ultima.ts>120000&&(!vistos[chave]||Date.now()-vistos[chave]>60000)){vistos[chave]=Date.now();try{tocarSirene()}catch(e){}}});
     if (novos.length) {
       tocarSino();
       b.animate([
