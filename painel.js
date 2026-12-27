@@ -179,7 +179,25 @@ const SCRIPT_ATRIBUIR = `<script>
       if (typeof carregarLista === 'function') carregarLista();
       alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Enzo');
     };
-    menu.appendChild(b);
+    menu.appendChild(b);var b2 = document.createElement('button');
+b2.id = 'btnAtribuirG';
+b2.className = 'menu-item';
+b2.textContent = '📌 Atribuir ao Guaraci';
+b2.onclick = async function() {
+  if (typeof atual === 'undefined' || !atual) return;
+  var tirar = mapaAtribuidas[atual] === 'Guaraci Mariano';
+  var d = await (await fetchOriginal('/api/atribuir', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Guaraci Mariano' })
+  })).json();
+  if (d.erro) return alert(d.erro);
+  if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Guaraci Mariano';
+  if (typeof fecharMenu === 'function') fecharMenu();
+  if (typeof carregarLista === 'function') carregarLista();
+  alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Guaraci');
+};
+menu.appendChild(b2);
   }
   function atualizarBotao() {
     criarBotao();
@@ -187,7 +205,12 @@ const SCRIPT_ATRIBUIR = `<script>
     if (!b) return;
     b.style.display = (typeof atual !== 'undefined' && atual) ? '' : 'none';
     b.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Enzo')
-      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';
+      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';var b2 = document.getElementById('btnAtribuirG');
+if (b2) {
+  b2.style.display = b.style.display;
+  b2.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Guaraci Mariano')
+    ? '📌 Tirar do Guaraci' : '📌 Atribuir ao Guaraci';
+}
   }
   carregarAtribuidas().then(function() {
     if (typeof carregarLista === 'function') carregarLista();
