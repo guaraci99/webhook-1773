@@ -289,7 +289,80 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM ALERTA VERMELHO 2 MIN =====
-
+// ===== FECHADA TRAVA E BOLINHA =====
+const SCRIPT_FECHADA = `<script>
+(function() {
+  function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
+  function aplicar() {
+    if (typeof listaAtual === 'undefined' || typeof cacheFechadas === 'undefined') return;
+    var mudou = false;
+    listaAtual.forEach(function(c) {
+      var naoLida = c.ultima && c.ultima.de === 'cliente' &&
+        (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts);
+      if (fechada(c.telefone) && naoLida) { delete cacheFechadas[c.telefone]; mudou = true; }
+    });
+    if (mudou) {
+      if (typeof salvarFechadas === 'function') salvarFechadas();
+      if (typeof atualizarBtnFechar === 'function') atualizarBtnFechar();
+      if (typeof carregarLista === 'function') carregarLista();
+    }
+    document.querySelectorAll('#lista .item').forEach(function(el) {
+      var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
+      if (!m) return;
+      var bolinha = el.querySelector('.bolinhaStatus');
+      if (!bolinha) {
+        bolinha = document.createElement('span');
+        bolinha.className = 'bolinhaStatus';
+        bolinha.textContent = '● ';
+        var nome = el.querySelector('.nome');
+        if (nome) nome.insertBefore(bolinha, nome.firstChild); else el.insertBefore(bolinha, el.firstChild);
+      }
+      var cor = fechada(m[0]) ? '#e53935' : '#25d366';
+      if (bolinha.style.color !== cor) bolinha.style.color = cor;
+    });
+    var rodape = document.getElementById('rodape');
+    if (!rodape) return;
+    var btn = document.getElementById('btnReabrirConversa');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'btnReabrirConversa';
+      btn.textContent = '🔓 Reabrir conversa';
+      btn.style.cssText = 'background:#e53935;font-weight:bold;width:100%';
+      btn.onclick = function() {
+        if (!atual) return;
+        delete cacheFechadas[atual];
+        if (typeof salvarFechadas === 'function') salvarFechadas();
+        if (typeof atualizarBtnFechar === 'function') atualizarBtnFechar();
+        if (typeof carregarLista === 'function') carregarLista();
+        aplicar();
+      };
+      rodape.appendChild(btn);
+    }
+    var travada = !!(typeof atual !== 'undefined' && atual && fechada(atual));
+    btn.style.display = travada ? '' : 'none';
+    rodape.querySelectorAll('button,input,select').forEach(function(e) {
+      if (e.id !== 'btnReabrirConversa') e.disabled = travada;
+    });
+    var texto = document.getElementById('texto');
+    var ph = travada ? '🔒 Conversa fechada. Reabre pra responder' : 'Digite a mensagem';
+    if (texto && texto.placeholder !== ph) texto.placeholder = ph;
+  }
+  new MutationObserver(aplicar).observe(document.body, { childList: true, subtree: true });
+  setInterval(aplicar, 1000);
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_FECHADA + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM FECHADA TRAVA E BOLINHA =====
 // ===== ATRIBUIR AO ENZO =====
 let tabelaAtribuirPronta = false;
 async function garantirTabelaAtribuir() {
