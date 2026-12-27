@@ -451,7 +451,7 @@ app.get('/api/modelos', async (req, res) => {
     const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     const dados = await r.json();
     if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar modelos');
-    res.json((dados.data || []).filter(m => m.status === 'APPROVED').map(m => {
+    res.json((dados.data || []).map(m => {
       const cab = (m.components || []).find(c => c.type === 'HEADER');
       const corpo = (m.components || []).find(c => c.type === 'BODY');
       const rodape = (m.components || []).find(c => c.type === 'FOOTER');
