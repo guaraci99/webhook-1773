@@ -437,7 +437,7 @@ const SCRIPT_LEITURA = `<script>
         relogio.parentNode.insertBefore(el, relogio);
       }
       var atualDados = (typeof atual !== 'undefined' && atual) ? dados[atual] : null;
-            var svg1 = '<svg width="16" height="11" viewBox="0 0 16 11"><path d="M1 6 L5 10 L14 1" fill="none" stroke="' + cor + '" stroke-width="2" stroke-linecap="round"/></svg>';
+var bolhas = Array.from(document.querySelectorAll('.balao')).filter(function(b){ return getComputedStyle(b).alignSelf === 'flex-end' || b.className.indexOf('eu') >= 0; });
     var svg2 = '<svg width="20" height="11" viewBox="0 0 20 11"><path d="M1 6 L5 10 L14 1" fill="none" stroke="' + cor + '" stroke-width="2" stroke-linecap="round"/><path d="M7 6 L11 10 L20 1" fill="none" stroke="' + cor + '" stroke-width="2" stroke-linecap="round"/></svg>';
     var bolhas = document.querySelectorAll('#mensagens .minha');
     bolhas.forEach(function(b, i){
@@ -874,7 +874,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-var bolhas = Array.from(document.querySelectorAll('.balao')).filter(function(b){ return getComputedStyle(b).alignSelf === 'flex-end' || b.className.indexOf('eu') >= 0; });
+
 const JS_BALAO = `function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
