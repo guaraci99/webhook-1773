@@ -199,7 +199,9 @@ const SCRIPT_TIMER = `<script>
       el.style.background = '#999';
       return;
     }
-    var restante = c.ultimaClienteTs + 24 * 60 * 60 * 1000 - Date.now();
+        var ancora = Number(localStorage.getItem('janela24_' + atual) || 0);
+    if (!ancora || Date.now() >= ancora + 86400000) { ancora = c.ultimaClienteTs; localStorage.setItem('janela24_' + atual, ancora); }
+    var restante = ancora + 86400000 - Date.now();
     if (restante <= 0) {
       el.textContent = '⏰ Janela de 24h vencida';
       el.style.background = '#c62828';
