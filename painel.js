@@ -106,7 +106,7 @@ app.get('/api/atribuicoes', async (req, res) => {
     const r = await banco.query('SELECT telefone, operador FROM atribuicoes');
     const mapa = {};
     r.rows.forEach(l => { mapa[l.telefone] = l.operador; });
-    res.json({ mapa });
+    res.json({ mapa, souGuaraci: req.operador === 'Guaraci Mariano' });
   } catch (e) { res.json({ erro: e.message, mapa: {} }); }
 });
 app.post('/api/atribuir', async (req, res) => {
@@ -203,7 +203,7 @@ menu.appendChild(b2);
     criarBotao();
     var b = document.getElementById('btnAtribuir');
     if (!b) return;
-    b.style.display = (typeof atual !== 'undefined' && atual) ? '' : 'none';
+    b.style.display = (souGuaraci && typeof atual !== 'undefined' && atual) ? '' : 'none';
     b.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Enzo')
       ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';var b2 = document.getElementById('btnAtribuirG');
 if (b2) {
@@ -422,7 +422,7 @@ app.get('/api/fechadas', async (req, res) => {
     const r = await banco.query("SELECT valor FROM config WHERE chave = 'fechadasConversas'");
     let mapa = {};
     try { mapa = r.rows.length ? JSON.parse(r.rows[0].valor) : {}; } catch (e) {}
-    res.json({ mapa });
+    res.json({ mapa, souGuaraci: req.operador === 'Guaraci Mariano' });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/fechadas', async (req, res) => {
