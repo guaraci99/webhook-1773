@@ -405,13 +405,13 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
 app.post('/api/enviar', async (req, res) => {
   const c = pegarConversa(req.body.telefone);
 const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-if (at && at.operador !== req.operador) return res.status(403).json({ erro: 'Conversa atribuída ao ' + at.operador });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
+if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
     c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/modelo', async (req, res) => {
 const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-if (at && at.operador !== req.operador) return res.status(403).json({ erro: 'Conversa atribuída ao ' + at.operador });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
+if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' } } });
     pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
 });
