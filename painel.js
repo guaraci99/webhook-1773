@@ -93,6 +93,63 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM SINO =====
+// ===== ALERTA QUALIDADE =====
+const SCRIPT_QUALIDADE = `<script>
+(function() {
+  var nota = { GREEN: 3, YELLOW: 2, RED: 1 };
+  var nome = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+  function sirene() {
+    if (typeof tocarSirene === 'function') { tocarSirene(); return; }
+    try {
+      if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') {
+        var t0 = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = 'sine'; g.gain.value = 0.25; o.connect(g); g.connect(audioCtx.destination);
+        for (var i = 0; i < 6; i++) o.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
+        o.start(t0); o.stop(t0 + 3);
+      }
+    } catch (e) {}
+  }
+  function avisar(antes, agora) {
+    var el = document.getElementById('qualidadeNumero');
+    if (el) {
+      el.style.background = '#e53935';
+      el.style.color = '#fff';
+      el.animate([{ opacity: 1 }, { opacity: 0.2 }, { opacity: 1 }], { duration: 600, iterations: 10 });
+      setTimeout(function() { el.style.background = ''; el.style.color = ''; }, 6000);
+    }
+    sirene();
+    setTimeout(sirene, 3500);
+    setTimeout(sirene, 7000);
+    if (window.Notification && Notification.permission === 'granted')
+      new Notification('🚨 Qualidade do número caiu!', { body: 'Era ' + nome[antes] + ', agora é ' + nome[agora] });
+    alert('🚨 QUALIDADE DO NÚMERO CAIU!\nEra ' + nome[antes] + ', agora é ' + nome[agora] + '.\nCuidado com os disparos!');
+  }
+  async function verificar() {
+    try {
+      var d = await (await fetch('/api/qualidade')).json();
+      var agora = d.qualidade;
+      if (!nota[agora]) return;
+      var antes = localStorage.getItem('qualidadeAnterior');
+      if (antes && nota[antes] && nota[agora] < nota[antes]) avisar(antes, agora);
+      localStorage.setItem('qualidadeAnterior', agora);
+    } catch (e) {}
+  }
+  verificar();
+  setInterval(verificar, 60000);
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_QUALIDADE + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM ALERTA QUALIDADE =====
 // ===== ATRIBUIR AO ENZO =====
 let tabelaAtribuirPronta = false;
 async function garantirTabelaAtribuir() {
