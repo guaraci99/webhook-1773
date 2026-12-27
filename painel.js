@@ -917,7 +917,7 @@ document.getElementById('lista').innerHTML=(filtrandoEtiqueta?'':'<div class="it
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
-async function abrir(tel){atual=tel;document.getElementById('telefone').value=tel;
+async function abrir(tel,marcar){atual=tel;document.getElementById('telefone').value=tel;
 const c=await(await fetch('/api/conversas/'+tel)).json();
 document.getElementById('titulo').textContent=c.nome+' ('+c.telefone+')';
 const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').trim().charAt(0).toUpperCase();foto.style.display='flex';
@@ -1032,7 +1032,7 @@ function atualizarRelogio(){const a=new Date();
 document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
 atualizarPrazos();verificarSirene()}
 atualizarRelogio();setInterval(atualizarRelogio,1000);
-setInterval(function(){carregarLista();if(atual)abrir(atual)},3000);
+setInterval(function(){carregarLista();if(atual)abrir(atual,false)},3000);
 </script></body></html>`));
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
