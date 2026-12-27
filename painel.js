@@ -450,7 +450,8 @@ app.get('/api/modelos', async (req, res) => {
     if (!process.env.WABA_ID) throw new Error('sem WABA_ID no Render');
     const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     const dados = await r.json();
-    res.json((dados.data || []).map(m => {
+    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar modelos');
+    res.json((dados.data || []).filter(m => m.status === 'APPROVED').map(m => {
       const cab = (m.components || []).find(c => c.type === 'HEADER');
       const corpo = (m.components || []).find(c => c.type === 'BODY');
       const rodape = (m.components || []).find(c => c.type === 'FOOTER');
@@ -460,11 +461,10 @@ app.get('/api/modelos', async (req, res) => {
       if (corpo && corpo.text) texto += corpo.text;
       if (rodape && rodape.text) texto += '\n\n' + rodape.text;
       if (botoes && botoes.buttons) texto += '\n\n' + botoes.buttons.map(b => '[ ' + b.text + ' ]').join('  ');
-      return { nome: m.nome, idioma: m.language, categoria: m.category, status: m.status, texto };
+      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto };
     }));
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
     const telefone = req.query.telefone;
     if (!telefone) throw new Error('sem telefone');
