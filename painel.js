@@ -15,7 +15,7 @@ const SCRIPT_SINO = `<script>
     try {
       if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') {
         var t = audioCtx.currentTime;
-        [1318, 1760].forEach(function(freq, i) {
+        [988, 1318].forEach(function(freq, i) {
           var o = audioCtx.createOscillator(), g = audioCtx.createGain();
           o.type = 'sine'; o.frequency.value = freq;
           g.gain.setValueAtTime(0.25, t + i * 0.18);
