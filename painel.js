@@ -874,7 +874,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-    var bolhas = Array.from(document.querySelectorAll('.balao')).filter(function(b){ return getComputedStyle(b).alignSelf === 'flex-end' || b.className.indexOf('eu') >= 0; });
+var bolhas = Array.from(document.querySelectorAll('.balao')).filter(function(b){ return getComputedStyle(b).alignSelf === 'flex-end' || b.className.indexOf('eu') >= 0; });
 const JS_BALAO = `function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
