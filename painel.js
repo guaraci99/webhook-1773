@@ -465,8 +465,9 @@ app.get('/api/modelos', async (req, res) => {
     }));
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
-    const telefone = req.query.telefone;
+    const telefone = req.query.telefone;    const telefone = req.query.telefone;
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
