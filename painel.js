@@ -248,9 +248,27 @@ const SCRIPT_ALERTA2MIN = `<script>
     if (typeof listaAtual === 'undefined') return;
     var tels = {};
     listaAtual.filter(aguardando2min).forEach(function(c) { tels[c.telefone] = true; });
-    document.querySelectorAll('#lista .item').forEach(function(el) {
+      document.querySelectorAll('#lista .item').forEach(function(el) {
       var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
-      el.classList.toggle('alerta2min', !!(m && tels[m[0]]));
+      var tel = m ? m[0] : '';
+      el.classList.toggle('alerta2min', !!tels[tel]);
+      var c = listaAtual.find(function(x) { return x.telefone === tel; });
+      var esperando = c && c.ultima && c.ultima.de === 'cliente' &&
+        (typeof atual === 'undefined' || atual !== tel) &&
+        (typeof lidasConversas === 'undefined' || (lidasConversas()[tel] || 0) < c.ultima.ts) &&
+        !(typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada);
+      var cron = el.querySelector('.cronometroEspera');
+      if (!esperando) { if (cron) cron.remove(); return; }
+      if (!cron) {
+        cron = document.createElement('div');
+        cron.className = 'cronometroEspera';
+        cron.style.cssText = 'font-weight:bold;font-size:14px;margin-top:2px';
+        (el.children[1] || el).appendChild(cron);
+      }
+      var seg = Math.max(0, Math.floor((Date.now() - c.ultima.ts) / 1000));
+      var texto = '⏱️ ' + String(Math.floor(seg / 60)).padStart(2, '0') + ':' + String(seg % 60).padStart(2, '0');
+      if (cron.textContent !== texto) cron.textContent = texto;
+      cron.style.color = seg >= 120 ? '#c62828' : '#e65100';
     });
   }
   new MutationObserver(pintar).observe(document.body, { childList: true, subtree: true });
