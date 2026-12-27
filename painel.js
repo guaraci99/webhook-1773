@@ -292,17 +292,17 @@ app.use((req, res, next) => {
 // ===== FECHADA TRAVA E BOLINHA =====
 const SCRIPT_FECHADA = `<script>
 (function() {
-  var estiloTopo = document.createElement('style');
+   var estiloTopo = document.createElement('style');
   estiloTopo.textContent =
-    '#coluna>div:first-child{padding:6px 10px!important}' +
-    '#coluna>div:first-child div{font-size:11px!important}' +
-    '#fotoOperador{width:32px!important;height:32px!important;font-size:16px!important}' +
-    '#filtroEtiqueta{padding:6px 10px!important}' +
-    '#filtroEtiqueta button{padding:3px 4px!important;font-size:11px!important;margin-bottom:4px!important}' +
-        '#busca{padding:3px 4px!important;font-size:11px!important;margin-top:0!important}' +
-    '#lista .item:first-child{padding:3px 10px!important}' +
-    '#lista .item:first-child .nome{font-size:11px!important}' +
-    '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important}';    
+    '#coluna>div:first-child{padding:8px 10px!important}' +
+    '#coluna>div:first-child div{font-size:13px!important}' +
+    '#fotoOperador{width:40px!important;height:40px!important;font-size:18px!important}' +
+    '#filtroEtiqueta{padding:8px 10px!important}' +
+    '#filtroEtiqueta button{padding:6px 8px!important;font-size:13px!important;margin-bottom:6px!important}' +
+    '#busca{padding:6px 8px!important;font-size:13px!important;margin-top:0!important}' +
+    '#lista .item:first-child{padding:6px 10px!important}' +
+    '#lista .item:first-child .nome{font-size:13px!important}' +
+    '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important}';
   document.head.appendChild(estiloTopo);
   function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
   function aplicar() {
