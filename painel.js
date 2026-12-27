@@ -230,6 +230,45 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM TIMER 24H =====
+// ===== ALERTA VERMELHO 2 MIN =====
+const SCRIPT_ALERTA2MIN = `<script>
+(function() {
+  var estilo = document.createElement('style');
+  estilo.textContent = '@keyframes piscarVermelho{from{background:#ffebee}to{background:#ffcdd2}}' +
+    '.alerta2min{animation:piscarVermelho .6s infinite alternate;box-shadow:inset 4px 0 0 #e53935}';
+  document.head.appendChild(estilo);
+  function aguardando2min(c) {
+    return c.ultima && c.ultima.de === 'cliente' &&
+      Date.now() - c.ultima.ts >= 120000 &&
+      (typeof atual === 'undefined' || atual !== c.telefone) &&
+      (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts) &&
+      !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
+  }
+  function pintar() {
+    if (typeof listaAtual === 'undefined') return;
+    var tels = {};
+    listaAtual.filter(aguardando2min).forEach(function(c) { tels[c.telefone] = true; });
+    document.querySelectorAll('#lista .item').forEach(function(el) {
+      var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
+      el.classList.toggle('alerta2min', !!(m && tels[m[0]]));
+    });
+  }
+  new MutationObserver(pintar).observe(document.body, { childList: true, subtree: true });
+  setInterval(pintar, 1000);
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_ALERTA2MIN + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM ALERTA VERMELHO 2 MIN =====
 
 // ===== ATRIBUIR AO ENZO =====
 let tabelaAtribuirPronta = false;
