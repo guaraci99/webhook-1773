@@ -374,6 +374,73 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM FECHADA TRAVA E BOLINHA =====
+// ===== AVISO DE LEITURA =====
+const leituras = {};
+app.post('/webhook', (req, res, next) => {
+  try {
+    const value = req.body.entry?.[0]?.changes?.[0]?.value;
+    for (const s of value?.statuses || [])
+      leituras[s.recipient_id] = { status: s.status, ts: Number(s.timestamp) * 1000 };
+  } catch (e) {}
+  next();
+});
+app.get('/api/leitura', (req, res) => {
+  const cab = req.headers.authorization || '';
+  const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
+  const i = dec.indexOf(':');
+  const ok = i >= 0 && ((dec.slice(0, i) === process.env.PANEL_USER && dec.slice(i + 1) === process.env.PANEL_PASSWORD) ||
+    (process.env.PANEL_USER2 && dec.slice(0, i) === process.env.PANEL_USER2 && dec.slice(i + 1) === process.env.PANEL_PASSWORD2));
+  if (!ok) return res.status(401).json({});
+  res.json(leituras);
+});
+const SCRIPT_LEITURA = `<script>
+(function() {
+  var anteriores = {};
+  async function verificar() {
+    try {
+      var dados = await (await fetch('/api/leitura')).json();
+      Object.keys(dados).forEach(function(tel) {
+        var antes = anteriores[tel];
+        if (antes && antes.status !== 'read' && dados[tel].status === 'read') {
+          var c = (typeof listaAtual !== 'undefined') ? listaAtual.find(function(x) { return x.telefone === tel; }) : null;
+          if (window.Notification && Notification.permission === 'granted')
+            new Notification('👀 Leu sua mensagem', { body: c ? c.nome : tel });
+        }
+        anteriores[tel] = dados[tel];
+      });
+      var relogio = document.getElementById('relogioDigital');
+      if (!relogio) return;
+      var el = document.getElementById('statusLeitura');
+      if (!el) {
+        el = document.createElement('span');
+        el.id = 'statusLeitura';
+        el.style.cssText = 'font-size:14px;font-weight:bold;white-space:nowrap';
+        relogio.parentNode.insertBefore(el, relogio);
+      }
+      var atualDados = (typeof atual !== 'undefined' && atual) ? dados[atual] : null;
+      if (!atualDados) { el.textContent = ''; return; }
+      var hora = new Date(atualDados.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      el.textContent = atualDados.status === 'read' ? '✓✓ Lida ' + hora :
+        atualDados.status === 'delivered' ? '✓✓ Entregue ' + hora : '✓ Enviada ' + hora;
+      el.style.color = atualDados.status === 'read' ? '#53bdeb' : '#8696a0';
+    } catch (e) {}
+  }
+  setInterval(verificar, 3000);
+  verificar();
+})();
+<\/script>`;
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_LEITURA + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM AVISO DE LEITURA =====
 // ===== ATRIBUIR AO ENZO =====
 let tabelaAtribuirPronta = false;
 async function garantirTabelaAtribuir() {
