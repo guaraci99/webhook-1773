@@ -801,7 +801,7 @@ app.post('/api/modelo', async (req, res) => {
       template: {
         name: req.body.modelo,
         language: { code: 'pt_BR' },
-        components: [{ type: 'body', parameters: [{ type: 'text', text: (pegarConversa(req.body.telefone).nome && !/^\d+$/.test(pegarConversa(req.body.telefone).nome) ? pegarConversa(req.body.telefone).nome.split(' ')[0] : 'Tudo bem ?') }, { type: 'text', text: 'condições especiais essa semana' }] }]      }
+        components: [{ type: 'body', parameters: [{ type: 'text', text: (pegarConversa(req.body.telefone).nome && !/^\d+$/.test(pegarConversa(req.body.telefone).nome) ? pegarConversa(req.body.telefone).nome.split(' ')[0] + '.' : 'tudo bem?') }, { type: 'text', text: 'condições especiais essa semana' }] }]      }
     });
     pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now(), operador: req.operador });
     res.json({ ok: true });
