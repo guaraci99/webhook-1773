@@ -791,7 +791,7 @@ if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador))
 });
 app.post('/api/modelo', async (req, res) => {
 const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template:template: { 
+if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { 
 try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'template', template: { name: req.body.modelo, language: { code: 'pt_BR' }, components: [{ type: 'body', parameters: [{ type: 'text', text: 'cliente' }] }] } });
 };
     pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
