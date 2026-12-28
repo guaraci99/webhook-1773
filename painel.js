@@ -286,6 +286,39 @@ enviarWhats = async function (payload) {
   return enviarWhatsOriginal2(payload);
 };
 // ===== FIM LISTA NEGRA TRAVA 2 =====
+// ===== MENU 4 BOTOES =====
+const SCRIPT_MENU4 = '<script>(function(){' +
+'function criar(){' +
+'var velho1=document.getElementById("btnListaNegra");if(velho1)velho1.style.display="none";' +
+'var velho2=document.getElementById("btnTelaDisparo");if(velho2)velho2.style.display="none";' +
+'if(document.getElementById("menu4"))return;' +
+'var coluna=document.getElementById("coluna")||document.body;' +
+'var barra=document.createElement("div");barra.id="menu4";' +
+'barra.style.cssText="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;background:#111b21";' +
+'function botao(texto,cor,acao){var b=document.createElement("button");b.textContent=texto;' +
+'b.style.cssText="background:"+cor+";color:#fff;font-weight:bold;padding:12px 4px;border:0;border-radius:8px;cursor:pointer;font-size:14px";' +
+'b.onclick=acao;barra.appendChild(b);}' +
+'botao("📥 Caixa de Entrada","#075e54",function(){location.href="/"});' +
+'botao("📣 Disparo","#f57c00",function(){if(window.abrirDisparo)abrirDisparo();else location.href="/?disparo=1"});' +
+'botao("🚫 Lista Negra","#c62828",function(){location.href="/lista-negra"});' +
+'botao("🛟 Resgate Disparo","#1565c0",function(){location.href="/disparos"});' +
+'if(coluna===document.body)document.body.prepend(barra);else coluna.prepend(barra);' +
+'if(location.search.includes("disparo=1")&&window.abrirDisparo)setTimeout(abrirDisparo,500);' +
+'}' +
+'setInterval(criar,1000);criar();' +
+'})();</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && ['/', '/disparos', '/lista-negra'].includes(req.path)) {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_MENU4 + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM MENU 4 BOTOES =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
