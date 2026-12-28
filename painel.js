@@ -319,6 +319,32 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM MENU 4 BOTOES =====
+// ===== 4 BOTOES NO MENU =====
+const SCRIPT_4_NO_MENU = '<script>(function(){' +
+'function arrumar(){' +
+'var menu=document.getElementById("menu4");if(!menu)return;' +
+'["Funil de vendas","Testar sirene","Renomear etiquetas"].forEach(function(nome){' +
+'document.querySelectorAll("button").forEach(function(b){' +
+'if(b.textContent.includes(nome)&&!menu.contains(b)){' +
+'b.style.width="100%";b.style.gridColumn="1/3";menu.appendChild(b);}});});' +
+'document.querySelectorAll("button").forEach(function(b){' +
+'if(b.textContent.trim().endsWith("Disparo")&&!b.textContent.includes("Resgate")&&!menu.contains(b)){' +
+'b.style.width="100%";b.style.gridColumn="1/3";menu.appendChild(b);}});' +
+'}' +
+'setInterval(arrumar,500);arrumar();' +
+'})();</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_4_NO_MENU + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM 4 BOTOES NO MENU =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
