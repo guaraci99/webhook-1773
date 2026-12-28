@@ -965,6 +965,41 @@ const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'
 if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
 carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
+const SCRIPT_DISPARO2=`<script>(function(){
+function criar(){if(document.getElementById('btnTelaDisparo'))return;
+const b=document.createElement('button');b.id='btnTelaDisparo';b.textContent='📣 Disparo em massa';
+b.style.cssText='background:#f57c00;color:#fff;font-weight:bold;width:100%;padding:12px;border:0;cursor:pointer';
+b.onclick=function(){location.href='/disparos'};
+const coluna=document.getElementById('coluna');if(coluna)coluna.prepend(b);}
+setInterval(criar,1000);criar();
+window.disparar=async function(){
+ if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
+ const produto=prompt('Produto do {{2}} (deixa vazio se o modelo só tem {{1}} nome):','')||'';
+ const destino=document.getElementById('destinoDisparo').value;let numeros=[];
+ if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];}
+ else{const lista=await(await fetch('/api/conversas')).json();
+  numeros=lista.filter(c=>cacheMapa[c.telefone]===Number(destino)).map(c=>c.telefone);}
+ if(!numeros.length)return alert('Nenhum número válido');
+ if(!confirm('Disparar "'+modeloDisparoEscolhido+'" pra '+numeros.length+' números, 5 a 10s entre cada?'))return;
+ const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
+ btn.disabled=true;document.getElementById('barraFundo').style.display='block';
+ let ok=0,pulados=0;const falhas=[];
+ for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados, '+pulados+' pulados)';
+  document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
+  const conv=(typeof listaAtual!=='undefined'?listaAtual:[]).find(c=>c.telefone===numeros[i]);
+  try{const d=await(await fetch('/api/disparo/enviar',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({telefone:numeros[i],modelo:modeloDisparoEscolhido,nome:conv?conv.nome:'',produto})})).json();
+   if(d.ok)ok++;else if(d.bloqueado||d.jaRecebeu)pulados++;else falhas.push(numeros[i]+': '+d.erro);}
+  catch(e){falhas.push(numeros[i]+': '+e.message)}
+  if(i<numeros.length-1)await esperar(5000+Math.floor(Math.random()*5000));}
+ btn.disabled=false;
+ alert('Pronto! Enviados: '+ok+' Pulados: '+pulados+' Falhas: '+falhas.length+(falhas.length?' '+falhas.join(' | '):''));};
+})();<\/script>`;
+app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
+  const sendOriginal=res.send.bind(res);
+  res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
+    corpo=corpo.replace('</body>',SCRIPT_DISPARO2+'</body>');return sendOriginal(corpo);};}
+  next();});
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Painel 1773</title><style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;flex-shrink:0;border-right:1px solid #e9edef;display:flex;flex-direction:column}
