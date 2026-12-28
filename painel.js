@@ -345,6 +345,34 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM 4 BOTOES NO MENU =====
+// ===== 8 NO MENU DO TOPO =====
+const SCRIPT_8_MENU_TOPO = '<script>(function(){' +
+'function arrumar(){' +
+'var topo=document.getElementById("menuTopo");if(!topo)return;' +
+'var menu=document.getElementById("menu4");' +
+'var abrir=document.getElementById("btnAbrirMenu");if(abrir)abrir.style.display="none";' +
+'if(menu){menu.querySelectorAll("button").forEach(function(b){' +
+'b.style.cssText+=";width:100%;display:block;margin:4px 0";topo.appendChild(b);});' +
+'menu.style.display="none";}' +
+'["btnFunil","btnDisparo","btnSirene","btnEtiquetas"].forEach(function(id){' +
+'var b=document.getElementById(id);' +
+'if(b){b.style.width="100%";b.style.display="block";b.style.margin="4px 0";topo.appendChild(b);}});' +
+'topo.style.minWidth="240px";' +
+'}' +
+'setInterval(arrumar,500);arrumar();' +
+'})();</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_8_MENU_TOPO + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM 8 NO MENU DO TOPO =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
