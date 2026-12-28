@@ -271,6 +271,21 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM LISTA NEGRA TRAVA TUDO =====
+// ===== LISTA NEGRA TRAVA 2 =====
+const enviarWhatsOriginal2 = enviarWhats;
+enviarWhats = async function (payload) {
+  const tel = String(payload.to || '').replace(/\D/g, '');
+  if (banco && tel) {
+    await garantirListaNegra();
+    const neg = await banco.query('SELECT motivo FROM lista_negra WHERE telefone=$1', [tel]);
+    if (neg.rows.length) {
+      console.log('LISTA NEGRA bloqueou envio', tel, neg.rows[0].motivo);
+      throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
+    }
+  }
+  return enviarWhatsOriginal2(payload);
+};
+// ===== FIM LISTA NEGRA TRAVA 2 =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
