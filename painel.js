@@ -1515,6 +1515,31 @@ app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
     corpo=corpo.replace('</body>',SCRIPT_DISPARO+'</body>');return sendOriginal(corpo);};}
   next();});
 // ===== FIM DISPARO COMPLETO =====
+// Botão Disparo em Massa
+app.get('/disparo', (req, res) => {
+  // lógica do disparo
+});
+
+// Configuração das colunas
+const colunas = [
+  { titulo: 'Disparos', campo: 'disparos' },
+  { titulo: 'Resgate', campo: 'resgate' },
+  { titulo: 'Já Recebeu', campo: 'recebeu' },
+  { titulo: 'Bloqueio', campo: 'bloqueio' },
+  { titulo: 'Falha', campo: 'falha' }
+];
+
+// Lista negra
+const listaNegra = [];
+
+// REDISPARO
+let redisparoAtivo = false;
+
+// Botão REDISPARO ON/OFF
+app.post('/redisparo', (req, res) => {
+  redisparoAtivo = !redisparoAtivo;
+  res.json({ ativo: redisparoAtivo });
+});
 const PORT
 = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
