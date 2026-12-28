@@ -1,6 +1,125 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+// ===== ERROS META COMPLETO =====
+const errosMeta = {};
+const historicoErros = [];
+const TRADUCAO_ERRO = {
+  368: 'Conta bloqueada temporariamente por spam',
+  130429: 'Limite de velocidade atingido, manda mais devagar',
+  131000: 'Erro interno da Meta, tenta de novo',
+  131005: 'Sem permissão, token ou conta com problema',
+  131008: 'Faltou parâmetro obrigatório',
+  131009: 'Parâmetro inválido',
+  131016: 'Serviço da Meta indisponível, tenta de novo',
+  131021: 'Não pode mandar pra você mesmo',
+  131026: 'Número sem WhatsApp ou inválido',
+  131031: 'CONTA RESTRITA, fatura vencida ou conta bloqueada',
+  131042: 'Problema de cobrança, fatura ou forma de pagamento',
+  131045: 'Certificado ou registro do número com problema',
+  131047: 'Fora da janela de 24h, só template',
+  131049: 'Limite de marketing da Meta nesse número',
+  131051: 'Tipo de mensagem não suportado',
+  131052: 'Mídia não baixou',
+  131053: 'Mídia não subiu',
+  131056: 'Muitas mensagens pro mesmo número, spam',
+  131057: 'Conta em manutenção da Meta',
+  132000: 'Quantidade de variáveis do template errada',
+  132001: 'Template não existe, pausado ou idioma errado',
+  132005: 'Texto do template longo demais',
+  132007: 'Template violou regra da Meta',
+  132012: 'Formato de variável errado',
+  132015: 'Template pausado por qualidade baixa',
+  132016: 'Template desativado',
+  133000: 'Erro ao registrar o número',
+  133004: 'Servidor da Meta fora do ar',
+  133005: 'PIN de verificação errado',
+  133006: 'Número precisa verificar de novo',
+  133008: 'Muitas tentativas de PIN',
+  133009: 'PIN tentado rápido demais',
+  133010: 'Número não registrado',
+  133015: 'Espera antes de registrar de novo',
+  133016: 'Muitos registros, espera',
+  135000: 'Erro genérico da Meta'
+};
+function traduzirErro(codigo, titulo, detalhe) {
+  const t = TRADUCAO_ERRO[codigo] || titulo || 'Erro desconhecido';
+  return codigo + ' ' + t + (detalhe ? ' | ' + detalhe : '');
+}
+function registrarErro(telefone, codigo, titulo, detalhe) {
+  const erro = traduzirErro(codigo, titulo, detalhe);
+  errosMeta[telefone] = { status: 'failed', ts: Date.now(), codigo: codigo, erro: erro };
+  historicoErros.unshift({ telefone: telefone, codigo: codigo, erro: erro, ts: Date.now() });
+  if (historicoErros.length > 500) historicoErros.pop();
+  console.log('ERRO META', telefone, erro);
+  return erro;
+}
+app.post('/webhook', (req, res, next) => {
+  try {
+    const v = req.body.entry?.[0]?.changes?.[0]?.value;
+    for (const s of v?.statuses || []) {
+      if (s.errors && s.errors.length) {
+        for (const e of s.errors)
+          registrarErro(s.recipient_id, e.code, e.title, (e.error_data && e.error_data.details) || e.message);
+      } else if (s.status === 'delivered' || s.status === 'read') {
+        delete errosMeta[s.recipient_id];
+      }
+    }
+    if (v && v.errors) for (const e of v.errors) registrarErro('conta', e.code, e.title, e.message);
+  } catch (e) { console.log('erro capturando erro', e.message); }
+  next();
+});
+app.get('/api/erros-meta', (req, res) => {
+  if (!req.headers.authorization) return res.status(401).json({});
+  res.json({ atuais: errosMeta, historico: historicoErros });
+});
+app.post('/api/erros-meta/limpar', (req, res) => {
+  if (!req.headers.authorization) return res.status(401).json({});
+  for (const t of Object.keys(errosMeta)) delete errosMeta[t];
+  res.json({ ok: true });
+});
+const SCRIPT_ERROS = '<script>' +
+'var somErroTocado={};' +
+'setInterval(async function(){try{' +
+'var d=await(await fetch("/api/erros-meta")).json();' +
+'var tels=Object.keys(d.atuais||{});' +
+'var el=document.getElementById("bannerErro");' +
+'if(!tels.length){if(el)el.remove();return;}' +
+'if(!el){el=document.createElement("div");el.id="bannerErro";' +
+'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px";' +
+'document.body.appendChild(el);}' +
+'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
+'"<br><button onclick=\\"fetch(\'/api/erros-meta/limpar\',{method:\'POST\'}).then(function(){document.getElementById(\'bannerErro\').remove()})\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
+'tels.forEach(function(t){var chave=t+d.atuais[t].ts;if(!somErroTocado[chave]){somErroTocado[chave]=1;try{var ctx=new (window.AudioContext||window.webkitAudioContext)();var o=ctx.createOscillator();o.frequency.value=220;o.connect(ctx.destination);o.start();o.stop(ctx.currentTime+0.4);}catch(e){}}});' +
+'}catch(e){}},3000);' +
+'</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_ERROS + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+async function enviarWhats(payload) {
+  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = dados.error || {};
+    const erro = registrarErro(payload.to || 'conta', e.code, e.message,
+      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | '));
+    throw new Error(erro);
+  }
+  return dados;
+}
+// ===== FIM ERROS META COMPLETO =====
 // ===== SINO AGUARDANDO RESPOSTA =====
 const SCRIPT_SINO = `<script>
 (function() {
