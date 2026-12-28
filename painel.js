@@ -403,34 +403,7 @@ app.post('/webhook', (req, res, next) => {
   } catch (e) {}
   next();
 });
-const SCRIPT_DISPARO_NOVO=`<script>
-window.disparar=async function(){
-if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
-const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
-let numeros=[];
-if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split(String.fromCharCode(10)).map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];}
-else{const lista=await(await fetch('/api/conversas')).json();numeros=lista.filter(c=>cacheMapa[c.telefone]===Number(destino)).map(c=>c.telefone);}
-if(!numeros.length)return alert('Nenhum número válido');
-const produto=prompt('Produto do {{2}} (vazio se o modelo só tem {{1}} nome):','')||'';
-if(!confirm('Disparar '+modelo+' pra '+numeros.length+' números?'))return;
-const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
-btn.disabled=true;document.getElementById('barraFundo').style.display='block';
-let ok=0,pulados=0;const falhas=[];
-for(let i=0;i<numeros.length;i++){
-prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados, '+pulados+' pulados)';
-document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
-try{const d=await(await fetch('/api/disparo/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo,produto:produto})})).json();
-if(d.ok)ok++;else if(d.bloqueado||d.jaRecebeu)pulados++;else falhas.push(numeros[i]+': '+d.erro);}
-catch(e){falhas.push(numeros[i]+': '+e.message)}
-if(i<numeros.length-1)await esperar(5000+Math.floor(Math.random()*5000));}
-prog.textContent='Terminou: '+ok+' enviados, '+pulados+' pulados, '+falhas.length+' falhas.';
-btn.disabled=false;carregarLista();montarDestino();};
-<\/script>`;
-app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
-const sendOriginal=res.send.bind(res);
-res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
-corpo=corpo.replace('</body>',SCRIPT_DISPARO_NOVO+'</body>');return sendOriginal(corpo);};}
-next();});app.get('/api/leitura', (req, res) => {
+app.get('/api/leitura', (req, res) => {
   const cab = req.headers.authorization || '';
   const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
   const i = dec.indexOf(':');
@@ -992,41 +965,6 @@ const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'
 if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
 carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
-const SCRIPT_DISPARO2=`<script>(function(){
-function criar(){if(document.getElementById('btnTelaDisparo'))return;
-const b=document.createElement('button');b.id='btnTelaDisparo';b.textContent='📣 Disparo em massa';
-b.style.cssText='background:#f57c00;color:#fff;font-weight:bold;width:100%;padding:12px;border:0;cursor:pointer';
-b.onclick=function(){location.href='/disparos'};
-const coluna=document.getElementById('coluna');if(coluna)coluna.prepend(b);}
-setInterval(criar,1000);criar();
-window.disparar=async function(){
- if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
- const produto=prompt('Produto do {{2}} (deixa vazio se o modelo só tem {{1}} nome):','')||'';
- const destino=document.getElementById('destinoDisparo').value;let numeros=[];
- if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];}
- else{const lista=await(await fetch('/api/conversas')).json();
-  numeros=lista.filter(c=>cacheMapa[c.telefone]===Number(destino)).map(c=>c.telefone);}
- if(!numeros.length)return alert('Nenhum número válido');
- if(!confirm('Disparar "'+modeloDisparoEscolhido+'" pra '+numeros.length+' números, 5 a 10s entre cada?'))return;
- const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
- btn.disabled=true;document.getElementById('barraFundo').style.display='block';
- let ok=0,pulados=0;const falhas=[];
- for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados, '+pulados+' pulados)';
-  document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
-  const conv=(typeof listaAtual!=='undefined'?listaAtual:[]).find(c=>c.telefone===numeros[i]);
-  try{const d=await(await fetch('/api/disparo/enviar',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({telefone:numeros[i],modelo:modeloDisparoEscolhido,nome:conv?conv.nome:'',produto})})).json();
-   if(d.ok)ok++;else if(d.bloqueado||d.jaRecebeu)pulados++;else falhas.push(numeros[i]+': '+d.erro);}
-  catch(e){falhas.push(numeros[i]+': '+e.message)}
-  if(i<numeros.length-1)await esperar(5000+Math.floor(Math.random()*5000));}
- btn.disabled=false;
- alert('Pronto! Enviados: '+ok+' Pulados: '+pulados+' Falhas: '+falhas.length+(falhas.length?' '+falhas.join(' | '):''));};
-})();<\/script>`;
-app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
-  const sendOriginal=res.send.bind(res);
-  res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
-    corpo=corpo.replace('</body>',SCRIPT_DISPARO2+'</body>');return sendOriginal(corpo);};}
-  next();});
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Painel 1773</title><style>
 body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
 #coluna{width:320px;flex-shrink:0;border-right:1px solid #e9edef;display:flex;flex-direction:column}
@@ -1085,7 +1023,7 @@ button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#ff
 button:disabled{opacity:.5;cursor:default}
 @media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
 </style></head><body>
-<div id="coluna"><button onclick="location.href='/disparos'" style="background:#f57c00;color:#fff;font-weight:bold;width:100%;padding:12px;border:0;cursor:pointer;font-size:15px">📣 Disparo em massa</button><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
+<div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
@@ -1429,144 +1367,5 @@ atualizarPrazos();verificarSirene()}
 atualizarRelogio();setInterval(atualizarRelogio,1000);
 setInterval(function(){carregarLista();if(atual)abrir(atual,false)},3000);
 </script></body></html>`));
-// ===== DISPARO COMPLETO =====
-async function garantirDisparo(){
-  if(!banco) return;
-  await banco.query(`CREATE TABLE IF NOT EXISTS disparos(id SERIAL PRIMARY KEY,telefone TEXT,modelo TEXT,nome TEXT,status TEXT DEFAULT 'enviado',erro TEXT,ts BIGINT,atualizado BIGINT)`);
-  await banco.query(`CREATE TABLE IF NOT EXISTS lista_negra(telefone TEXT PRIMARY KEY,motivo TEXT,ts BIGINT)`);
-  await banco.query(`CREATE TABLE IF NOT EXISTS config(chave TEXT PRIMARY KEY,valor TEXT)`);
-}
-function primeiroNome(n){n=String(n||'').trim();if(!n||/^\d+$/.test(n))return 'tudo bem';
-  const p=n.split(/\s+/)[0].replace(/[^\p{L}'-]/gu,'');
-  return p?p.charAt(0).toUpperCase()+p.slice(1).toLowerCase():'tudo bem';}
-app.post('/api/disparo/enviar',async(req,res)=>{
-  const tel=String(req.body.telefone||'').replace(/\D/g,''),modelo=req.body.modelo;
-  if(!tel||!modelo)return res.status(400).json({erro:'Faltou telefone ou modelo'});
-  try{await garantirDisparo();
-    if(banco){
-      const neg=await banco.query('SELECT 1 FROM lista_negra WHERE telefone=$1',[tel]);
-      if(neg.rows.length)return res.json({ok:false,bloqueado:true,erro:'Lista negra'});
-      const cfg=await banco.query("SELECT valor FROM config WHERE chave='redisparo'");
-      const ja=await banco.query("SELECT 1 FROM disparos WHERE telefone=$1 AND modelo=$2 AND status IN('enviado','entregue','lido','resgate') LIMIT 1",[tel,modelo]);
-      if(ja.rows.length&&cfg.rows[0]?.valor!=='on'){
-        await banco.query("INSERT INTO disparos(telefone,modelo,nome,status,erro,ts,atualizado)VALUES($1,$2,$3,'ja_recebeu','tentativa bloqueada',$4,$4)",[tel,modelo,primeiroNome(req.body.nome),Date.now()]);
-        return res.json({ok:false,jaRecebeu:true,erro:'Ja recebeu'});}
-    }
-    const nome=primeiroNome(req.body.nome||pegarConversa(tel).nome);
-    const produto=String(req.body.produto||'').trim();
-    const vars=produto?[nome,produto]:[nome];
-    await enviarWhats({messaging_product:'whatsapp',to:tel,type:'template',
-      template:{name:modelo,language:{code:'pt_BR'},
-      components:[{type:'body',parameters:vars.map(v=>({type:'text',text:v}))}]}});
-    pegarConversa(tel).mensagens.push({de:'eu',texto:'[modelo: '+modelo+'] Ola '+nome,ts:Date.now(),operador:req.operador});
-    if(banco)await banco.query("INSERT INTO disparos(telefone,modelo,nome,status,ts,atualizado)VALUES($1,$2,$3,'enviado',$4,$4)",[tel,modelo,nome,Date.now()]);
-    res.json({ok:true,nome});
-  }catch(e){
-    if(banco)await banco.query("INSERT INTO disparos(telefone,modelo,nome,status,erro,ts,atualizado)VALUES($1,$2,$3,'falha',$4,$5,$5)",[tel,modelo,primeiroNome(req.body.nome),e.message,Date.now()]).catch(()=>{});
-    res.status(400).json({erro:e.message});}
-});
-const PALAVRAS_BLOQUEIO=['bloquear','sair','nao tem interesse','não tem interesse','nao quero receber','não quero receber','denunciar','parar','stop'];
-async function atualizarDisparos(){await garantirDisparo();if(!banco)return;
-  const r=await banco.query("SELECT*FROM disparos WHERE status IN('enviado','entregue','lido')ORDER BY id DESC LIMIT 1000");
-  for(const d of r.rows){const c=conversas.get(d.telefone);
-    const resp=c?.mensagens.find(m=>m.de==='cliente'&&m.ts>Number(d.ts));
-    if(resp){const bloq=PALAVRAS_BLOQUEIO.some(p=>String(resp.texto||'').toLowerCase().includes(p));
-      await banco.query('UPDATE disparos SET status=$1,erro=$2,atualizado=$3 WHERE id=$4',[bloq?'bloqueio':'resgate',bloq?resp.texto:null,Date.now(),d.id]);
-      if(bloq)await banco.query('INSERT INTO lista_negra(telefone,motivo,ts)VALUES($1,$2,$3)ON CONFLICT(telefone)DO NOTHING',[d.telefone,resp.texto,Date.now()]);
-      continue;}
-    const l=typeof leituras!=='undefined'?leituras[d.telefone]:null;
-    const mapa={sent:'enviado',delivered:'entregue',read:'lido',failed:'falha'};
-    if(l&&l.ts>=Number(d.ts)&&mapa[l.status])
-      await banco.query('UPDATE disparos SET status=$1,atualizado=$2 WHERE id=$3',[mapa[l.status],Date.now(),d.id]);}}
-app.get('/api/disparos',async(req,res)=>{try{await atualizarDisparos();
-  const r=banco?await banco.query('SELECT*FROM disparos ORDER BY atualizado DESC LIMIT 2000'):{rows:[]};
-  const cfg=banco?await banco.query("SELECT valor FROM config WHERE chave='redisparo'"):{rows:[]};
-  res.json({disparos:r.rows,redisparo:cfg.rows[0]?.valor==='on'});}catch(e){res.status(400).json({erro:e.message})}});
-app.post('/api/redisparo',async(req,res)=>{try{await garantirDisparo();
-  await banco.query("INSERT INTO config(chave,valor)VALUES('redisparo',$1)ON CONFLICT(chave)DO UPDATE SET valor=$1",[req.body.ligado?'on':'off']);
-  res.json({ok:true,redisparo:!!req.body.ligado});}catch(e){res.status(400).json({erro:e.message})}});
-app.post('/api/disparos/transferir',async(req,res)=>{try{await garantirDisparo();
-  await banco.query("UPDATE disparos SET status='transferido',erro=$1,atualizado=$2 WHERE id=$3",['Transferido para '+req.body.destino,Date.now(),req.body.id]);
-  if(['Enzo','Guaraci Mariano'].includes(req.body.destino)){await garantirTabelaAtribuir();
-    await banco.query('INSERT INTO atribuicoes(telefone,operador)VALUES($1,$2)ON CONFLICT(telefone)DO UPDATE SET operador=$2',[req.body.telefone,req.body.destino]);}
-  res.json({ok:true});}catch(e){res.status(400).json({erro:e.message})}});
-app.get('/disparos',(req,res)=>res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Disparo em massa</title>
-<style>body{font-family:Arial;margin:0;background:#f0f2f5}header{background:#075e54;color:#fff;padding:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}button{padding:10px 14px;border:0;border-radius:6px;cursor:pointer;font-weight:bold}#btnRedisparo{background:#c62828;color:#fff}#btnRedisparo.on{background:#2e7d32}#busca{padding:10px;border:0;border-radius:6px;flex:1;min-width:180px}#quadro{display:flex;gap:12px;padding:14px;overflow-x:auto;align-items:flex-start}.coluna{background:#e9edef;border-radius:10px;width:270px;flex-shrink:0;max-height:calc(100vh - 120px);display:flex;flex-direction:column}.coluna h2{font-size:16px;margin:0;padding:12px}.qtd{background:#fff;border-radius:10px;padding:2px 9px;float:right}.cartoes{overflow-y:auto;padding:0 10px 10px;display:flex;flex-direction:column;gap:8px}.cartao{background:#fff;border-radius:8px;padding:10px}.nome{font-weight:bold}.tel,.modelo,.hora{font-size:12px;color:#555}.erro{color:#c62828;font-size:12px}.cartao select{width:100%;margin-top:8px;padding:7px}</style></head><body>
-<header><button onclick="location.href='/'">← Voltar</button><b>🟢 WHATSAPP API OFICIAL / META</b><span>Disparo em massa</span><input id="busca" placeholder="Buscar nome, número ou modelo" oninput="desenhar()"><button id="btnRedisparo" onclick="alternar()">REDISPARO OFF</button></header><div id="quadro"></div>
-<script>let dados=[],redisparo=false;
-const COLUNAS=[['📤 Disparos',['enviado','entregue','lido']],['🛟 Resgate Disparo',['resgate']],['✅ Já Recebeu',['ja_recebeu']],['⛔ Bloqueio',['bloqueio']],['❌ Falha',['falha']]];
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
-function ticks(s){return s==='lido'?'<span style="color:#53bdeb">✓✓</span>':s==='entregue'?'✓✓':'✓'}
-async function carregar(){const d=await(await fetch('/api/disparos')).json();dados=d.disparos||[];redisparo=!!d.redisparo;desenhar()}
-function desenhar(){const b=document.getElementById('btnRedisparo');b.textContent='REDISPARO '+(redisparo?'ON':'OFF');b.className=redisparo?'on':'';
-const q=document.getElementById('busca').value.toLowerCase();
-document.getElementById('quadro').innerHTML=COLUNAS.map(col=>{const itens=dados.filter(d=>col[1].includes(d.status)&&(!q||((d.nome||'')+' '+d.telefone+' '+d.modelo).toLowerCase().includes(q)));
-return '<div class="coluna"><h2>'+col[0]+'<span class="qtd">'+itens.length+'</span></h2><div class="cartoes">'+itens.map(d=>'<div class="cartao"><div class="nome">'+esc(d.nome||'Sem nome')+'</div><div class="tel">'+esc(d.telefone)+'</div><div class="modelo">'+esc(d.modelo)+'</div><div class="hora">'+new Date(Number(d.atualizado||d.ts)).toLocaleString('pt-BR')+' '+ticks(d.status)+'</div>'+(d.erro?'<div class="erro">'+esc(d.erro)+'</div>':'')+(d.status==='resgate'?'<select onchange="transferir('+d.id+',\\''+d.telefone+'\\',this.value)"><option value="">Transferir para...</option><option>Aberto</option><option>Fechado</option><option>Guaraci Mariano</option><option>Enzo</option></select>':'')+'</div>').join('')+'</div></div>'}).join('')}
-async function alternar(){if(!redisparo&&!confirm('Ligar o REDISPARO?'))return;
-const d=await(await fetch('/api/redisparo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ligado:!redisparo})})).json();redisparo=d.redisparo;desenhar()}
-async function transferir(id,telefone,destino){if(!destino)return;await fetch('/api/disparos/transferir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,telefone,destino})});carregar()}
-carregar();setInterval(carregar,5000);<\/script></body></html>`));
-const SCRIPT_DISPARO=`<script>(function(){
-function criar(){if(document.getElementById('btnTelaDisparo'))return;
-const b=document.createElement('button');b.id='btnTelaDisparo';b.textContent='📣 Disparo em massa';
-b.style.cssText='background:#f57c00;color:#fff;font-weight:bold;width:100%;padding:12px;border:0;cursor:pointer';
-b.onclick=function(){location.href='/disparos'};
-const coluna=document.getElementById('coluna');if(coluna)coluna.prepend(b);}
-setInterval(criar,1000);criar();
-window.disparar=async function(){
- if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
- const produto=prompt('Produto do {{2}} (deixa vazio se o modelo só tem {{1}} nome):','')||'';
- const destino=document.getElementById('destinoDisparo').value;let numeros=[];
- if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];}
- else{const lista=await(await fetch('/api/conversas')).json();
-  numeros=lista.filter(c=>cacheMapa[c.telefone]===Number(destino)).map(c=>c.telefone);}
- if(!numeros.length)return alert('Nenhum número válido');
- if(!confirm('Disparar "'+modeloDisparoEscolhido+'" pra '+numeros.length+' números, 5 a 10s entre cada?'))return;
- const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
- btn.disabled=true;document.getElementById('barraFundo').style.display='block';
- let ok=0,pulados=0;const falhas=[];
- for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados, '+pulados+' pulados)';
-  document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
-  const conv=(typeof listaAtual!=='undefined'?listaAtual:[]).find(c=>c.telefone===numeros[i]);
-  try{const d=await(await fetch('/api/disparo/enviar',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({telefone:numeros[i],modelo:modeloDisparoEscolhido,nome:conv?conv.nome:'',produto})})).json();
-   if(d.ok)ok++;else if(d.bloqueado||d.jaRecebeu)pulados++;else falhas.push(numeros[i]+': '+d.erro);}
-  catch(e){falhas.push(numeros[i]+': '+e.message)}
-  if(i<numeros.length-1)await esperar(5000+Math.floor(Math.random()*5000));}
- btn.disabled=false;
- alert('Pronto! Enviados: '+ok+'\\nPulados (lista negra/já recebeu): '+pulados+'\\nFalhas: '+falhas.length+(falhas.length?'\\n'+falhas.join('\\n'):''));};
-})();<\/script>`;
-app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
-  const sendOriginal=res.send.bind(res);
-  res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
-    corpo=corpo.replace('</body>',SCRIPT_DISPARO+'</body>');return sendOriginal(corpo);};}
-  next();});
-// ===== FIM DISPARO COMPLETO =====
-// Botão Disparo em Massa
-app.get('/disparo', (req, res) => {
-  // lógica do disparo
-});
-
-// Configuração das colunas
-const colunas = [
-  { titulo: 'Disparos', campo: 'disparos' },
-  { titulo: 'Resgate', campo: 'resgate' },
-  { titulo: 'Já Recebeu', campo: 'recebeu' },
-  { titulo: 'Bloqueio', campo: 'bloqueio' },
-  { titulo: 'Falha', campo: 'falha' }
-];
-
-// Lista negra
-const listaNegra = [];
-
-// REDISPARO
-let redisparoAtivo = false;
-
-// Botão REDISPARO ON/OFF
-app.post('/redisparo', (req, res) => {
-  redisparoAtivo = !redisparoAtivo;
-  res.json({ ativo: redisparoAtivo });
-});
-const PORT
-= process.env.PORT || 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
