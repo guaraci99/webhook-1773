@@ -225,6 +225,52 @@ app.use((req, res, next) => {
 });
 // ===== FIM CAMPO NOME MANUAL VISIVEL =====
 // ===== LISTA NEGRA COMPLETA =====
+// ===== LISTA NEGRA TRAVA TUDO =====
+async function enviarWhats(payload) {
+  const tel = String(payload.to || '').replace(/\D/g, '');
+  if (banco && tel) {
+    await garantirListaNegra();
+    const neg = await banco.query('SELECT motivo FROM lista_negra WHERE telefone=$1', [tel]);
+    if (neg.rows.length) {
+      console.log('LISTA NEGRA bloqueou envio', tel, neg.rows[0].motivo);
+      throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
+    }
+  }
+  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = dados.error || {};
+    throw new Error(registrarErro(payload.to || 'conta', e.code, e.message,
+      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | ')));
+  }
+  return dados;
+}
+const SCRIPT_NOME_MANUAL_MODELO = '<script>' +
+'var fetchAntesModelo=window.fetch;' +
+'window.fetch=function(url,opcoes){try{' +
+'if(String(url).includes("/api/modelo")&&opcoes&&opcoes.body){' +
+'var campo=document.getElementById("nomeManual1");' +
+'var manual=campo?campo.value.trim():"";' +
+'var corpo=JSON.parse(opcoes.body);' +
+'if(manual&&!corpo.nome){corpo.nome=manual;opcoes.body=JSON.stringify(corpo);}' +
+'}}catch(e){}return fetchAntesModelo(url,opcoes);};' +
+'</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_NOME_MANUAL_MODELO + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM LISTA NEGRA TRAVA TUDO =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
