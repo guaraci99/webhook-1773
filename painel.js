@@ -1,6 +1,205 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+// ===== TUDO: ERROS + NOME/TEMPLATE + NOME MANUAL =====
+const errosMeta = {};
+const historicoErros = [];
+const TRADUCAO_ERRO = {
+  368:'Conta bloqueada temporariamente por spam',130429:'Limite de velocidade, manda mais devagar',
+  131000:'Erro interno da Meta',131005:'Sem permissão, token ou conta',131008:'Faltou parâmetro',
+  131009:'Parâmetro inválido',131016:'Meta indisponível',131021:'Não pode mandar pra você mesmo',
+  131026:'Número sem WhatsApp ou inválido',131031:'CONTA RESTRITA, fatura vencida ou bloqueada',
+  131042:'Problema de cobrança/fatura',131045:'Registro do número com problema',
+  131047:'Fora da janela de 24h, só template',131049:'Limite de marketing nesse número',
+  131051:'Tipo não suportado',131052:'Mídia não baixou',131053:'Mídia não subiu',
+  131056:'Muitas mensagens pro mesmo número, spam',131057:'Conta em manutenção',
+  132000:'Variáveis do template erradas',132001:'Template não existe/pausado/idioma errado',
+  132005:'Texto do template longo demais',132007:'Template violou regra',132012:'Variável formato errado',
+  132015:'Template pausado qualidade baixa',132016:'Template desativado',133000:'Erro ao registrar número',
+  133004:'Meta fora do ar',133005:'PIN errado',133006:'Verificar número de novo',
+  133008:'Muitas tentativas PIN',133009:'PIN rápido demais',133010:'Número não registrado',
+  133015:'Espera pra registrar',133016:'Muitos registros',135000:'Erro genérico da Meta'
+};
+function registrarErro(telefone, codigo, titulo, detalhe) {
+  const erro = (codigo || '') + ' ' + (TRADUCAO_ERRO[codigo] || titulo || 'Erro desconhecido') + (detalhe ? ' | ' + detalhe : '');
+  errosMeta[telefone] = { status:'failed', ts:Date.now(), codigo:codigo, erro:erro };
+  historicoErros.unshift({ telefone:telefone, codigo:codigo, erro:erro, ts:Date.now() });
+  if (historicoErros.length > 500) historicoErros.pop();
+  console.log('ERRO META', telefone, erro);
+  return erro;
+}
+app.post('/webhook', (req, res, next) => {
+  try {
+    const v = req.body.entry?.[0]?.changes?.[0]?.value;
+    for (const s of v?.statuses || []) {
+      if (s.errors && s.errors.length) {
+        for (const e of s.errors) registrarErro(s.recipient_id, e.code, e.title, (e.error_data && e.error_data.details) || e.message);
+      } else if (s.status === 'delivered' || s.status === 'read') delete errosMeta[s.recipient_id];
+    }
+    if (v && v.errors) for (const e of v.errors) registrarErro('conta', e.code, e.title, e.message);
+  } catch (e) {}
+  next();
+});
+app.get('/api/erros-meta', (req, res) => {
+  if (!req.headers.authorization) return res.status(401).json({});
+  res.json({ atuais:errosMeta, historico:historicoErros });
+});
+app.post('/api/erros-meta/limpar', (req, res) => {
+  if (!req.headers.authorization) return res.status(401).json({});
+  for (const t of Object.keys(errosMeta)) delete errosMeta[t];
+  res.json({ ok:true });
+});
+async function enviarWhats(payload) {
+  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
+    method:'POST', headers:{'Authorization':'Bearer '+WHATSAPP_TOKEN,'Content-Type':'application/json'},
+    body:JSON.stringify(payload)
+  });
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = dados.error || {};
+    throw new Error(registrarErro(payload.to || 'conta', e.code, e.message,
+      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | ')));
+  }
+  return dados;
+}
+function arrumarPrimeiroNome(n) {
+  n = String(n || '').trim();
+  if (!n || /^\d+$/.test(n)) return 'tudo bem';
+  const p = n.split(/\s+/)[0].replace(/[^\p{L}'-]/gu, '');
+  return p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : 'tudo bem';
+}
+async function garantirNomesSalvos() {
+  if (banco) await banco.query('CREATE TABLE IF NOT EXISTS nomes_salvos (telefone TEXT PRIMARY KEY, nome TEXT)');
+}
+async function nomeSalvoDe(tel) {
+  if (!banco) return '';
+  try {
+    await garantirNomesSalvos();
+    const r = await banco.query('SELECT nome FROM nomes_salvos WHERE telefone=$1', [tel]);
+    return r.rows.length ? r.rows[0].nome : '';
+  } catch (e) { return ''; }
+}
+async function resolverNome(tel, nomeManual, nomeLista) {
+  if (String(nomeManual || '').trim()) return arrumarPrimeiroNome(nomeManual);
+  const salvo = await nomeSalvoDe(tel);
+  if (salvo) return arrumarPrimeiroNome(salvo);
+  if (String(nomeLista || '').trim()) return arrumarPrimeiroNome(nomeLista);
+  return arrumarPrimeiroNome(pegarConversa(tel).nome);
+}
+function operadorDoPedido(req) {
+  const cab = req.headers.authorization || '';
+  const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
+  const i = dec.indexOf(':');
+  if (i < 0) return null;
+  const u = dec.slice(0, i), s = dec.slice(i + 1);
+  if (u === process.env.PANEL_USER && s === process.env.PANEL_PASSWORD) return 'Guaraci Mariano';
+  if (process.env.PANEL_USER2 && u === process.env.PANEL_USER2 && s === process.env.PANEL_PASSWORD2) return 'Enzo';
+  return null;
+}
+app.get('/api/nomes-salvos', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  if (!banco) return res.json({});
+  try {
+    await garantirNomesSalvos();
+    const r = await banco.query('SELECT telefone, nome FROM nomes_salvos');
+    const mapa = {};
+    for (const l of r.rows) mapa[l.telefone] = l.nome;
+    res.json(mapa);
+  } catch (e) { res.status(400).json({ erro:e.message }); }
+});
+app.post('/api/nome-salvo', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  const tel = String(req.body.telefone || '').replace(/\D/g, '');
+  const nome = String(req.body.nome || '').trim();
+  if (!tel || !nome) return res.status(400).json({ erro:'Faltou telefone ou nome' });
+  try {
+    if (banco) {
+      await garantirNomesSalvos();
+      await banco.query('INSERT INTO nomes_salvos (telefone,nome) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET nome=$2', [tel, nome]);
+    }
+    pegarConversa(tel, nome);
+    res.json({ ok:true, nome:arrumarPrimeiroNome(nome) });
+  } catch (e) { res.status(400).json({ erro:e.message }); }
+});
+app.post('/api/modelo/previa', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  const tel = String(req.body.telefone || '').replace(/\D/g, '');
+  const nome = await resolverNome(tel, req.body.nome, req.body.nomeLista);
+  const produto = String(req.body.produto || 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada').trim();
+  res.json({ nome:nome, produto:produto, variaveis:[nome, produto], previa:'Olá ' + nome + ', ' + produto });
+});
+app.post('/api/modelo', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro:'Sem login' });
+  const tel = String(req.body.telefone || '').replace(/\D/g, '');
+  try {
+    if (banco && operador !== 'Guaraci Mariano') {
+      const at = (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [tel])).rows[0];
+      if (!at || at.operador !== operador) return res.status(403).json({ erro:'Sem permissao para enviar nesta conversa' });
+    }
+    const nome = await resolverNome(tel, req.body.nome, req.body.nomeLista);
+    const produto = String(req.body.produto || 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada').trim();
+    const vars = produto ? [nome, produto] : [nome];
+    await enviarWhats({ messaging_product:'whatsapp', to:tel, type:'template',
+      template:{ name:req.body.modelo, language:{code:'pt_BR'},
+        components:[{ type:'body', parameters:vars.map(v => ({ type:'text', text:v })) }] } });
+    pegarConversa(tel).mensagens.push({ de:'eu', texto:'[modelo: ' + req.body.modelo + '] Ola ' + nome, ts:Date.now(), operador:operador });
+    res.json({ ok:true, nome:nome });
+  } catch (e) { res.status(400).json({ erro:e.message }); }
+});
+const SCRIPT_TUDO = '<script>' +
+'var somErroTocado={};' +
+'setInterval(async function(){try{' +
+'var d=await(await fetch("/api/erros-meta")).json();' +
+'var tels=Object.keys(d.atuais||{});var el=document.getElementById("bannerErro");' +
+'if(!tels.length){if(el)el.remove();}else{' +
+'if(!el){el=document.createElement("div");el.id="bannerErro";' +
+'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px";' +
+'document.body.appendChild(el);}' +
+'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
+'"<br><button onclick=\\"fetch(\'/api/erros-meta/limpar\',{method:\'POST\'}).then(function(){document.getElementById(\'bannerErro\').remove()})\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
+'tels.forEach(function(t){var chave=t+d.atuais[t].ts;if(!somErroTocado[chave]){somErroTocado[chave]=1;try{var ctx=new (window.AudioContext||window.webkitAudioContext)();var o=ctx.createOscillator();o.frequency.value=220;o.connect(ctx.destination);o.start();o.stop(ctx.currentTime+0.4);}catch(e){}}});' +
+'}}catch(e){}},3000);' +
+'async function mostrarNomesSalvos(){try{' +
+'var mapa=await(await fetch("/api/nomes-salvos")).json();' +
+'document.querySelectorAll("[data-telefone],.item").forEach(function(el){' +
+'var tel=(el.getAttribute&&el.getAttribute("data-telefone"))||"";' +
+'if(!tel){var m=el.textContent.match(/\\d{12,13}/);tel=m?m[0]:"";}' +
+'if(tel&&mapa[tel]&&!el.querySelector(".nomeSalvoTopo")){' +
+'var d=document.createElement("div");d.className="nomeSalvoTopo";' +
+'d.style.cssText="font-weight:bold;color:#075e54";d.textContent=mapa[tel];el.prepend(d);}});' +
+'}catch(e){}}' +
+'setInterval(mostrarNomesSalvos,3000);mostrarNomesSalvos();' +
+'function criarCampoNomeManual(){' +
+'if(document.getElementById("nomeManual1"))return;' +
+'var numeros=document.getElementById("numeros");if(!numeros)return;' +
+'var campo=document.createElement("input");campo.id="nomeManual1";' +
+'campo.placeholder="Nome manual {{1}} (se o número não tiver nome)";' +
+'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box";' +
+'numeros.parentNode.insertBefore(campo,numeros);}' +
+'setInterval(criarCampoNomeManual,1000);criarCampoNomeManual();' +
+'var fetchOriginalTudo=window.fetch;' +
+'window.fetch=function(url,opcoes){try{' +
+'if(String(url).includes("/api/disparo/enviar")&&opcoes&&opcoes.body){' +
+'var campo=document.getElementById("nomeManual1");' +
+'var manual=campo?campo.value.trim():"";' +
+'var corpo=JSON.parse(opcoes.body);' +
+'var semNome=!corpo.nome||/^\\d+$/.test(String(corpo.nome).trim());' +
+'if(manual&&semNome){corpo.nome=manual;opcoes.body=JSON.stringify(corpo);}' +
+'}}catch(e){}return fetchOriginalTudo(url,opcoes);};' +
+'</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && (req.path === '/' || req.path === '/disparos' || req.path === '/funil')) {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_TUDO + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM TUDO =====
 // ===== ERROS META COMPLETO =====
 const errosMeta = {};
 const historicoErros = [];
