@@ -224,6 +224,156 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM CAMPO NOME MANUAL VISIVEL =====
+// ===== LISTA NEGRA COMPLETA =====
+async function garantirListaNegra() {
+  if (!banco) return;
+  await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
+}
+async function porListaNegra(tel, motivo) {
+  if (!banco || !tel) return;
+  await garantirListaNegra();
+  await banco.query('INSERT INTO lista_negra (telefone,motivo,ts) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO UPDATE SET motivo=$2, ts=$3',
+    [tel, motivo || 'manual', Date.now()]);
+  console.log('LISTA NEGRA entrou', tel, motivo);
+}
+async function tirarListaNegra(tel, motivo) {
+  if (!banco || !tel) return;
+  await garantirListaNegra();
+  const r = await banco.query('DELETE FROM lista_negra WHERE telefone=$1', [tel]);
+  if (r.rowCount) console.log('LISTA NEGRA saiu', tel, motivo);
+}
+function semAcentoMinusculo(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+}
+const FRASES_LISTA_NEGRA = [
+  'bloquear', 'bloquear e denunciar', 'nao tenho interesse',
+  'nao quero mais receber mensagens', 'nao quero mais receber',
+  'sair', 'nao quero', 'parar', 'pare', 'remover', 'descadastrar'
+];
+app.post('/webhook', (req, res, next) => {
+  (async () => {
+    try {
+      const v = req.body.entry?.[0]?.changes?.[0]?.value;
+      for (const msg of v?.messages || []) {
+        const tel = String(msg.from || '').replace(/\D/g, '');
+        let texto = '';
+        if (msg.type === 'text') texto = msg.text.body;
+        if (msg.type === 'button') texto = msg.button.text || msg.button.payload;
+        if (msg.type === 'interactive')
+          texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || '';
+        const t = semAcentoMinusculo(texto);
+        if (!t) continue;
+        if (FRASES_LISTA_NEGRA.includes(t)) {
+          await porListaNegra(tel, texto);
+        } else if (t.includes('tenho interesse') || t.includes('quero saber') || t === 'sim') {
+          await tirarListaNegra(tel, 'tenho interesse');
+        } else {
+          await tirarListaNegra(tel, 'respondeu: ' + texto);
+        }
+      }
+    } catch (e) { console.log('erro lista negra webhook', e.message); }
+  })();
+  next();
+});
+app.get('/api/lista-negra', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  if (!banco) return res.json([]);
+  try {
+    await garantirListaNegra();
+    const r = await banco.query('SELECT telefone, motivo, ts FROM lista_negra ORDER BY ts DESC');
+    res.json(r.rows);
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/lista-negra', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  const tel = String(req.body.telefone || '').replace(/\D/g, '');
+  const numero = (tel.length === 10 || tel.length === 11) ? '55' + tel : tel;
+  if (numero.length < 12 || numero.length > 13)
+    return res.status(400).json({ erro: 'Número inválido' });
+  try {
+    await porListaNegra(numero, req.body.motivo || 'manual');
+    res.json({ ok: true, telefone: numero });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/lista-negra/remover', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({});
+  try {
+    await tirarListaNegra(String(req.body.telefone || '').replace(/\D/g, ''), 'manual');
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.get('/lista-negra', (req, res) => {
+  if (!operadorDoPedido(req)) {
+    res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
+    return res.status(401).send('Acesso restrito');
+  }
+  res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Lista negra</title>
+<style>body{font-family:Arial;margin:0;padding:20px;background:#f0f2f5}
+h1{margin:0 0 16px}.caixa{background:#fff;padding:16px;border-radius:10px;margin-bottom:16px}
+input{padding:12px;font-size:16px;width:260px;max-width:90%}
+button{padding:12px 18px;border:0;border-radius:8px;background:#c62828;color:#fff;font-weight:bold;cursor:pointer}
+.remover{background:#555;padding:8px 12px}.voltar{background:#00a884}
+.linha{display:flex;justify-content:space-between;align-items:center;padding:12px;border-bottom:1px solid #eee;gap:10px}
+.motivo{color:#666;font-size:14px}</style></head><body>
+<h1>🚫 Lista negra</h1>
+<div class="caixa"><button class="voltar" onclick="location.href='/'">← Voltar pro painel</button></div>
+<div class="caixa"><h3>Adicionar manualmente</h3>
+<input id="telefone" placeholder="11999999999">
+<input id="motivo" placeholder="Motivo (opcional)">
+<button onclick="adicionar()">Adicionar na lista negra</button>
+<p id="aviso"></p></div>
+<div class="caixa"><h3>Quem tá na lista (<span id="total">0</span>)</h3><div id="lista"></div></div>
+<script>
+function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+async function carregar(){
+ var dados=await(await fetch('/api/lista-negra')).json();
+ document.getElementById('total').textContent=dados.length;
+ document.getElementById('lista').innerHTML=dados.length?dados.map(function(p){
+  return '<div class="linha"><div><b>'+esc(p.telefone)+'</b><div class="motivo">'+esc(p.motivo||'')+
+  ' - '+new Date(Number(p.ts)).toLocaleString('pt-BR')+'</div></div>'+
+  '<button class="remover" onclick="remover(\\''+p.telefone+'\\')">Tirar da lista</button></div>'}).join('')
+  :'<p>Ninguém na lista negra.</p>';
+}
+async function adicionar(){
+ var telefone=document.getElementById('telefone').value;
+ var motivo=document.getElementById('motivo').value;
+ var d=await(await fetch('/api/lista-negra',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({telefone:telefone,motivo:motivo})})).json();
+ document.getElementById('aviso').textContent=d.ok?'✅ '+d.telefone+' entrou na lista negra':'❌ '+d.erro;
+ if(d.ok){document.getElementById('telefone').value='';document.getElementById('motivo').value='';carregar()}
+}
+async function remover(tel){
+ if(!confirm('Tirar '+tel+' da lista negra?'))return;
+ await fetch('/api/lista-negra/remover',{method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({telefone:tel})});
+ carregar();
+}
+carregar();setInterval(carregar,5000);
+<\/script></body></html>`);
+});
+const SCRIPT_MENU_LISTA_NEGRA = '<script>' +
+'function porListaNegraNoMenu(){' +
+'if(document.getElementById("btnListaNegra"))return;' +
+'var b=document.createElement("button");b.id="btnListaNegra";b.textContent="🚫 Lista negra";' +
+'b.style.cssText="background:#c62828;color:#fff;font-weight:bold;width:100%;padding:12px;border:0;cursor:pointer";' +
+'b.onclick=function(){location.href="/lista-negra"};' +
+'var coluna=document.getElementById("coluna");' +
+'if(coluna)coluna.prepend(b);else document.body.prepend(b);}' +
+'setInterval(porListaNegraNoMenu,1000);porListaNegraNoMenu();' +
+'</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_MENU_LISTA_NEGRA + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM LISTA NEGRA COMPLETA =====
 // ===== SINO AGUARDANDO RESPOSTA =====
 const SCRIPT_SINO = `<script>
 (function() {
