@@ -373,6 +373,20 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM 8 NO MENU DO TOPO =====
+// ===== SEM PISCAR =====
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</head>'))
+        corpo = corpo.replace('</head>',
+          '<style>#menu4,#btnAbrirMenu,#btnListaNegra,#btnTelaDisparo{display:none!important}</style></head>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM SEM PISCAR =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
