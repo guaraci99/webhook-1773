@@ -200,7 +200,30 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM TUDO =====
-
+// ===== CAMPO NOME MANUAL VISIVEL =====
+const SCRIPT_CAMPO_NOME = '<script>' +
+'function porCampoNomeNoModelo(){' +
+'var caixa=document.getElementById("caixaModeloDisparo");if(!caixa)return;' +
+'var campo=document.getElementById("nomeManual1");' +
+'if(!campo){campo=document.createElement("input");campo.id="nomeManual1";}' +
+'campo.placeholder="Nome manual {{1}} (se não tiver nome)";' +
+'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:2px solid #00a884;border-radius:8px";' +
+'if(campo.parentNode!==caixa.parentNode||campo.nextSibling!==caixa)' +
+'caixa.parentNode.insertBefore(campo,caixa);}' +
+'setInterval(porCampoNomeNoModelo,1000);porCampoNomeNoModelo();' +
+'</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_CAMPO_NOME + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM CAMPO NOME MANUAL VISIVEL =====
 // ===== SINO AGUARDANDO RESPOSTA =====
 const SCRIPT_SINO = `<script>
 (function() {
