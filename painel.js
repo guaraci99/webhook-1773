@@ -403,7 +403,34 @@ app.post('/webhook', (req, res, next) => {
   } catch (e) {}
   next();
 });
-app.get('/api/leitura', (req, res) => {
+const SCRIPT_DISPARO_NOVO=`<script>
+window.disparar=async function(){
+if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
+const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
+let numeros=[];
+if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split(String.fromCharCode(10)).map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];}
+else{const lista=await(await fetch('/api/conversas')).json();numeros=lista.filter(c=>cacheMapa[c.telefone]===Number(destino)).map(c=>c.telefone);}
+if(!numeros.length)return alert('Nenhum número válido');
+const produto=prompt('Produto do {{2}} (vazio se o modelo só tem {{1}} nome):','')||'';
+if(!confirm('Disparar '+modelo+' pra '+numeros.length+' números?'))return;
+const btn=document.getElementById('btnDisparar'),prog=document.getElementById('progresso');
+btn.disabled=true;document.getElementById('barraFundo').style.display='block';
+let ok=0,pulados=0;const falhas=[];
+for(let i=0;i<numeros.length;i++){
+prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados, '+pulados+' pulados)';
+document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
+try{const d=await(await fetch('/api/disparo/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo,produto:produto})})).json();
+if(d.ok)ok++;else if(d.bloqueado||d.jaRecebeu)pulados++;else falhas.push(numeros[i]+': '+d.erro);}
+catch(e){falhas.push(numeros[i]+': '+e.message)}
+if(i<numeros.length-1)await esperar(5000+Math.floor(Math.random()*5000));}
+prog.textContent='Terminou: '+ok+' enviados, '+pulados+' pulados, '+falhas.length+' falhas.';
+btn.disabled=false;carregarLista();montarDestino();};
+<\/script>`;
+app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
+const sendOriginal=res.send.bind(res);
+res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
+corpo=corpo.replace('</body>',SCRIPT_DISPARO_NOVO+'</body>');return sendOriginal(corpo);};}
+next();});app.get('/api/leitura', (req, res) => {
   const cab = req.headers.authorization || '';
   const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
   const i = dec.indexOf(':');
