@@ -388,27 +388,7 @@ app.use((req, res, next) => {
 });
 // ===== FIM SEM PISCAR =====
 // ===== PARA DE PISCAR =====
-const SCRIPT_PARA_PISCAR = '<script>(function(){' +
-'var appendOriginal=Element.prototype.appendChild;' +
-'Element.prototype.appendChild=function(filho){' +
-'try{' +
-'var ids=["btnFunil","btnDisparo","btnSirene","btnEtiquetas"];' +
-'if(filho&&ids.includes(filho.id)&&this.id==="menu4")return filho;' +
-'if(filho&&this.id==="menuTopo"&&this.contains(filho))return filho;' +
-'}catch(e){}' +
-'return appendOriginal.call(this,filho);};' +
-'})();</' + 'script>';
-app.use((req, res, next) => {
-  if (req.method === 'GET' && req.path === '/') {
-    const sendOriginal = res.send.bind(res);
-    res.send = (corpo) => {
-      if (typeof corpo === 'string' && corpo.includes('</head>'))
-        corpo = corpo.replace('</head>', SCRIPT_PARA_PISCAR + '</head>');
-      return sendOriginal(corpo);
-    };
-  }
-  next();
-});
+
 // ===== FIM PARA DE PISCAR =====
 // ===== PARA DE PISCAR =====
 const SCRIPT_PARA_PISCAR = '<script>(function(){' +
