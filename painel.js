@@ -1479,5 +1479,7 @@ app.use((req,res,next)=>{if(req.method==='GET'&&req.path==='/'){
   res.send=(corpo)=>{if(typeof corpo==='string'&&corpo.includes('</body>'))
     corpo=corpo.replace('</body>',SCRIPT_DISPARO+'</body>');return sendOriginal(corpo);};}
   next();});
-// ===== FIM DISPARO COMPLETO =====const PORT = process.env.PORT || 3000;
+// ===== FIM DISPARO COMPLETO =====
+const PORT
+= process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
