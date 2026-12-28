@@ -414,6 +414,37 @@ app.use((req, res, next) => {
 });
 // ===== FIM PARA DE PISCAR =====
 // ===== TIRA DISPARO LARANJA =====
+// ===== RENOMEIA FILTROS =====
+const SCRIPT_RENOMEIA_FILTROS = '<script>(function(){' +
+'function arrumar(){' +
+'var caixa=document.getElementById("btnOpTodos");' +
+'var disparo=document.getElementById("btnAbertas");' +
+'var resgate=document.getElementById("btnFechadas");' +
+'if(caixa){caixa.textContent="📥 Caixa de Entrada";caixa.style.background="#075e54";caixa.style.color="#fff";' +
+'caixa.onclick=function(){location.href="/"};}' +
+'if(disparo){var q=(disparo.textContent.match(/\\(\\d+\\)/)||[""])[0];' +
+'disparo.textContent="📣 Disparo "+q;disparo.style.background="#075e54";disparo.style.color="#fff";' +
+'disparo.onclick=function(){if(window.abrirDisparo)abrirDisparo()};}' +
+'if(resgate){var q2=(resgate.textContent.match(/\\(\\d+\\)/)||[""])[0];' +
+'resgate.textContent="🛟 Resgate "+q2;resgate.style.background="#075e54";resgate.style.color="#fff";' +
+'resgate.onclick=function(){location.href="/disparos"};}' +
+'["btnOpGuaraci","btnOpEnzo"].forEach(function(id){var b=document.getElementById(id);' +
+'if(b){b.style.background="#075e54";b.style.color="#fff";}});' +
+'}' +
+'setInterval(arrumar,300);arrumar();' +
+'})();</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_RENOMEIA_FILTROS + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM RENOMEIA FILTROS =====
 const SCRIPT_TIRA_LARANJA = '<script>(function(){' +
 'function tirar(){' +
 'document.querySelectorAll("button").forEach(function(b){' +
