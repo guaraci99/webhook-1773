@@ -413,6 +413,26 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM PARA DE PISCAR =====
+// ===== TIRA DISPARO LARANJA =====
+const SCRIPT_TIRA_LARANJA = '<script>(function(){' +
+'function tirar(){' +
+'document.querySelectorAll("button").forEach(function(b){' +
+'if(b.textContent.includes("📣")&&b.textContent.includes("Disparo"))b.remove();});' +
+'}' +
+'setInterval(tirar,300);tirar();' +
+'})();</' + 'script>';
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/') {
+    const sendOriginal = res.send.bind(res);
+    res.send = (corpo) => {
+      if (typeof corpo === 'string' && corpo.includes('</body>'))
+        corpo = corpo.replace('</body>', SCRIPT_TIRA_LARANJA + '</body>');
+      return sendOriginal(corpo);
+    };
+  }
+  next();
+});
+// ===== FIM TIRA DISPARO LARANJA =====
 async function garantirListaNegra() {
   if (!banco) return;
   await banco.query('CREATE TABLE IF NOT EXISTS lista_negra (telefone TEXT PRIMARY KEY, motivo TEXT, ts BIGINT)');
