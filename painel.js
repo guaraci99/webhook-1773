@@ -518,13 +518,20 @@ app.get('/lista-negra', (req, res) => {
   }
   res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Lista negra</title>
-<style>body{font-family:Arial;margin:0;padding:20px;background:#f0f2f5}
-h1{margin:0 0 16px}.caixa{background:#fff;padding:16px;border-radius:10px;margin-bottom:16px}
-input{padding:12px;font-size:16px;width:260px;max-width:90%}
-button{padding:12px 18px;border:0;border-radius:8px;background:#c62828;color:#fff;font-weight:bold;cursor:pointer}
-.remover{background:#555;padding:8px 12px}.voltar{background:#00a884}
-.linha{display:flex;justify-content:space-between;align-items:center;padding:12px;border-bottom:1px solid #eee;gap:10px}
-.motivo{color:#666;font-size:14px}</style></head><body>
+<style>
+*{box-sizing:border-box}
+body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;padding:24px;background:#eae6df;color:#111b21}
+h1{margin:0 auto 18px;max-width:760px;font-size:24px}
+.caixa{background:#fff;padding:20px;border-radius:14px;margin:0 auto 16px;max-width:760px;box-shadow:0 1px 3px rgba(11,20,26,.12)}
+.caixa h3{margin:0 0 12px}
+input{padding:12px 14px;font-size:16px;width:280px;max-width:90%;border:1px solid #d1d7db;border-radius:10px;font-family:inherit}
+input:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
+button{padding:12px 18px;border:0;border-radius:999px;background:#c62828;color:#fff;font-weight:700;cursor:pointer;font-family:inherit}
+button:hover{filter:brightness(.95)}
+.remover{background:#54656f;padding:8px 14px}.voltar{background:#008069}
+.linha{display:flex;justify-content:space-between;align-items:center;padding:12px 4px;border-bottom:1px solid #e9edef;gap:10px}
+.motivo{color:#667781;font-size:14px;margin-top:2px}
+</style></head><body>
 <h1>🚫 Lista negra</h1>
 <div class="caixa"><button class="voltar" onclick="location.href='/'">← Voltar pro painel</button></div>
 <div class="caixa"><h3>Adicionar manualmente</h3>
@@ -1466,7 +1473,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:75%;width:fit-content;padding:8px 12px;border-radius:8px;margin:6px 0;box-shadow:0 1px 1px rgba(0,0,0,.15);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word}.cliente{background:#fff;align-self:flex-start}.eu{background:#d9fdd3;align-self:flex-end}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:260px;border-radius:6px;display:block}`;
+const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}`;
 const JS_BALAO = `function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
@@ -1476,28 +1483,37 @@ const JS_BALAO = `function conteudoBalao(m){
   return cab+esc(m.texto);
 }`;
 app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
-body{font-family:Arial,sans-serif;margin:0;background:#f0f2f5}
-#topoFunil{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:#fff;border-bottom:1px solid #e9edef}
-#topoFunil h1{font-size:20px;margin:0}#topoFunil button{padding:10px 16px;border:0;border-radius:6px;background:#128c7e;color:#fff;cursor:pointer;font-weight:bold}
-#quadro{display:flex;gap:12px;padding:14px;overflow-x:auto;align-items:flex-start;height:calc(100vh - 110px);box-sizing:border-box}
-.coluna{background:#e9edef;border-radius:10px;width:260px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%}.coluna.sobre{outline:3px dashed #128c7e}
-.cabecalho{padding:12px;font-weight:bold;display:flex;align-items:center;gap:8px}.bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
-.qtd{margin-left:auto;background:#fff;border-radius:10px;padding:2px 9px;font-size:13px}
-.cartoes{padding:0 10px 10px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;min-height:60px}
-.cartao{background:#fff;border-radius:8px;padding:10px;cursor:grab;box-shadow:0 1px 2px rgba(0,0,0,.15)}.cartao.arrastando{opacity:.4}
-.nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
-.vazio{color:#888;font-size:13px;text-align:center;padding:14px 0}
-#modalChat{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:30;align-items:center;justify-content:center}
-#caixaChat{background:#fff;border-radius:12px;width:min(560px,94vw);height:min(640px,92vh);display:flex;flex-direction:column;overflow:hidden}
-#topoChat{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #e9edef;font-weight:bold}
-#btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold}
-#msgsFunil{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+*{box-sizing:border-box}
+body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;background:#eae6df;color:#111b21}
+#topoFunil{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 18px;background:#008069;color:#fff;box-shadow:0 2px 8px rgba(11,20,26,.18)}
+#topoFunil h1{font-size:20px;margin:0;font-weight:600}
+#topoFunil button{padding:10px 16px;border:0;border-radius:999px;background:#fff;color:#008069;cursor:pointer;font-weight:700;font-family:inherit}
+#topoFunil button:hover{background:#d9fdd3}
+#quadro{display:flex;gap:14px;padding:16px;overflow-x:auto;align-items:flex-start;height:calc(100vh - 66px)}
+.coluna{background:#f0f2f5;border:1px solid #d1d7db;border-radius:12px;width:272px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+.coluna.sobre{outline:3px dashed #00a884;outline-offset:-3px}
+.cabecalho{padding:13px 14px;font-weight:600;display:flex;align-items:center;gap:8px;border-bottom:1px solid #e9edef}
+.bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
+.qtd{margin-left:auto;background:#d9fdd3;color:#008069;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}
+.cartoes{padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;min-height:60px}
+.cartao{background:#fff;border-radius:10px;padding:11px 12px;cursor:grab;box-shadow:0 1px 2px rgba(11,20,26,.14);border:1px solid #e9edef}
+.cartao:hover{box-shadow:0 3px 8px rgba(11,20,26,.16)}
+.cartao.arrastando{opacity:.4}
+.nome{font-weight:600}.numero{color:#667781;font-size:12px;margin-top:1px}
+.ultima{color:#667781;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:4px}
+.vazio{color:#8696a0;font-size:13px;text-align:center;padding:14px 0}
+#modalChat{display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:30;align-items:center;justify-content:center;padding:16px}
+#caixaChat{background:#fff;border-radius:14px;width:min(560px,96vw);height:min(640px,94vh);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(11,20,26,.3)}
+#topoChat{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600}
+#btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold;flex-shrink:0}
+#msgsFunil{flex:1;overflow-y:auto;overflow-x:hidden;padding:18px 6%;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgsFunil>.balao:first-child{margin-top:auto}
-#msgsFunil::-webkit-scrollbar{width:4px}#msgsFunil::-webkit-scrollbar-track{background:#e9edef}#msgsFunil::-webkit-scrollbar-thumb{background:#8696a0;border-radius:2px;border:0}
+#msgsFunil::-webkit-scrollbar{width:6px}#msgsFunil::-webkit-scrollbar-track{background:transparent}#msgsFunil::-webkit-scrollbar-thumb{background:rgba(11,20,26,.22);border-radius:3px;border:0}
 ${CSS_BALAO}
-#rodapeChat{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef}
-#textoFunil{flex:1;padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
-#btnEnviarFunil{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer;font-weight:bold}
+#rodapeChat{display:flex;gap:8px;padding:10px 12px;background:#f0f2f5;border-top:1px solid #e9edef}
+#textoFunil{flex:1;padding:12px 18px;border:0;border-radius:24px;font-family:inherit;font-size:15px;box-shadow:0 1px 2px rgba(11,20,26,.08);min-width:0}
+#textoFunil:focus{outline:none;box-shadow:0 0 0 2px #00a884}
+#btnEnviarFunil{padding:10px 18px;border:0;border-radius:999px;background:#00a884;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
 </style></head><body>
 <div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil()">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
 <div id="quadro"></div>
@@ -1547,63 +1563,94 @@ const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'
 if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
 carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
-app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Painel 1773</title><style>
-body{font-family:Arial,sans-serif;margin:0;display:flex;height:100vh}
-#coluna{width:320px;flex-shrink:0;border-right:1px solid #e9edef;display:flex;flex-direction:column}
-#filtroEtiqueta{padding:10px;border-bottom:1px solid #e9edef}#filtroEtiqueta button{width:100%;box-sizing:border-box}
-#filtroBtn,#filtroSub10Btn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left}
-#listaFiltro,#listaFiltroSub10{margin-top:6px}#busca{width:100%;box-sizing:border-box;margin-top:8px}
-#lista{flex:1;overflow-y:scroll;overflow-x:hidden}#chat{flex:1;min-width:0;display:flex;flex-direction:column}
-.avatar,.iconeArquivadas{display:none}.item{gap:0}
-.item{padding:10px 2px 0 10px;cursor:pointer;display:flex;align-items:flex-start}.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:10px}.item:hover{background:#f5f6f6}
-.avatar{width:44px;height:44px;border-radius:50%;background:#546e7a;color:#fff;font-size:20px;font-weight:bold;align-items:center;justify-content:center;flex-shrink:0}
-.iconeArquivadas{width:44px;height:44px;align-items:center;justify-content:flex-start;font-size:22px;flex-shrink:0}
-.nome{font-weight:bold}.numero{color:#333;font-size:12px}.ultima{color:#666;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.naoLida{width:16px;height:16px;border-radius:2px;background:#ff9800;flex-shrink:0;margin-top:6px;margin-left:6px}
-.sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
-.prazo{font-size:12px;font-weight:bold;margin-top:2px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
-.etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:bold;padding:2px 8px;border-radius:10px;margin-top:4px}
-#msgs{flex:1;overflow-y:scroll;overflow-x:hidden;padding:16px 16px 16px 6px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
+app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Corretor Guaraci Mariano — Painel WhatsApp</title><style>
+*{box-sizing:border-box}
+body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;display:flex;height:100vh;background:#eae6df;color:#111b21;-webkit-font-smoothing:antialiased}
+button{font-family:inherit;transition:background .15s,box-shadow .15s,transform .05s}
+button:hover{filter:brightness(.96)}button:active{transform:scale(.98)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #00a884;outline-offset:1px}
+#coluna{width:390px;max-width:42vw;flex-shrink:0;background:#fff;border-right:1px solid #d1d7db;display:flex;flex-direction:column;box-shadow:2px 0 8px rgba(11,20,26,.06);z-index:2}
+#coluna>div:has(>#fotoOperador){background:#f0f2f5;padding:12px 16px!important;gap:12px!important}
+#fotoOperador{background:#008069!important;box-shadow:0 1px 3px rgba(11,20,26,.25)}
+#filtroEtiqueta{padding:12px 14px 10px;border-bottom:1px solid #e9edef;background:#fff}
+#filtroEtiqueta button{width:100%;box-sizing:border-box}
+#filtroBtn,#filtroSub10Btn{background:#f0f2f5;color:#111b21;border:1px solid transparent;font-weight:600;text-align:left;border-radius:10px;padding:11px 14px;font-size:14px}
+#filtroBtn:hover,#filtroSub10Btn:hover{background:#e9edef}
+#listaFiltro,#listaFiltroSub10{margin-top:6px}
+#busca{width:100%;box-sizing:border-box;margin-top:10px;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:11px 14px;font-size:14px}
+#busca:focus{background:#fff;border-color:#00a884;outline:none}
+#btnAguardando{width:100%;box-sizing:border-box;border:1px solid #f3c2c2!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
+#qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
+#coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:8px 14px!important;gap:8px!important;background:#fff}
+#btnOpTodos,#btnOpGuaraci,#btnOpEnzo,#btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
+#lista{flex:1;overflow-y:auto;overflow-x:hidden;background:#fff}
+#chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#efeae2}
+.item{padding:10px 14px 0 14px;cursor:pointer;display:flex;align-items:flex-start;gap:13px}
+.item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:11px}
+.item:hover{background:#f5f6f6}
+.avatar{width:47px;height:47px;border-radius:50%;background:#dfe5e7;color:#54656f;font-size:19px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.iconeArquivadas{width:47px;height:47px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
+.nome{font-weight:600;font-size:16px;color:#111b21;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.numero{color:#667781;font-size:13px;margin-top:1px}
+.ultima{color:#667781;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.naoLida{width:19px;height:19px;border-radius:50%;background:#25d366;flex-shrink:0;margin-top:6px;margin-left:6px;box-shadow:0 0 0 3px #d9fdd3}
+.sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
+@keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
+.prazo{font-size:12px;font-weight:600;margin-top:3px}.parada{color:#e65100}.falta{color:#2e7d32}.vencido{color:#c62828}
+.etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;margin-top:5px;letter-spacing:.2px}
+#msgs{flex:1;overflow-y:auto;overflow-x:hidden;padding:20px 7% 14px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgs>.balao:first-child{margin-top:auto}
-#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:4px}
-#msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:#e9edef}
-#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:#8696a0;border-radius:2px;border:0}
-#msgs::-webkit-scrollbar-thumb:hover,#lista::-webkit-scrollbar-thumb:hover{background:#546e7a}
+#msgs::-webkit-scrollbar,#lista::-webkit-scrollbar{width:6px}
+#msgs::-webkit-scrollbar-track,#lista::-webkit-scrollbar-track{background:transparent}
+#msgs::-webkit-scrollbar-thumb,#lista::-webkit-scrollbar-thumb{background:rgba(11,20,26,.22);border-radius:3px;border:0}
+#msgs::-webkit-scrollbar-thumb:hover,#lista::-webkit-scrollbar-thumb:hover{background:rgba(11,20,26,.38)}
 ${CSS_BALAO}
-#rodape{display:flex;gap:8px;padding:10px;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
-input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:6px;font-family:Arial}
-#texto{flex:1;min-width:160px}
-button{padding:10px 16px;border:0;border-radius:6px;background:#25d366;color:#fff;cursor:pointer}
-#rodape button,#rodape input{padding:6px 10px;font-size:13px}
-#btnGravar{background:#128c7e}#btnGravar.gravando{background:#e53935}#btnAnexar{background:#546e7a}
-#btnSirene{background:#e53935}#btnArquivar{background:#546e7a}#btnMenu{background:#546e7a;font-size:16px;font-weight:bold}
-#btnFunil{background:#00897b}#btnDisparo{background:#128c7e}#btnEtiquetas{background:#7c4dff}
-#menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:10px;z-index:20;flex-direction:column;gap:8px;width:260px;max-height:80vh;overflow:auto}
-#menuTopo.aberto{display:flex}#menuTopo button{width:100%;box-sizing:border-box;text-align:center}
+#rodape{display:flex;gap:8px;padding:10px 14px;background:#f0f2f5;border-top:1px solid #e9edef;flex-wrap:wrap;align-items:center}
+input,textarea,select{padding:10px;border:1px solid #d1d7db;border-radius:8px;font-family:inherit;font-size:14px;color:#111b21;background:#fff}
+#texto{flex:1;min-width:180px;border:0;border-radius:24px;padding:12px 18px!important;font-size:15px!important;box-shadow:0 1px 2px rgba(11,20,26,.08)}
+#texto:focus{outline:none;box-shadow:0 0 0 2px #00a884}
+button{padding:10px 16px;border:0;border-radius:8px;background:#00a884;color:#fff;cursor:pointer;font-weight:600}
+#rodape button,#rodape input{padding:10px 14px;font-size:13.5px}
+#rodape button{border-radius:999px}
+#btnGravar{background:#008069}#btnGravar.gravando{background:#e53935;animation:piscar .6s infinite alternate}
+#btnAnexar{background:#54656f}
+#btnSirene{background:#e53935}#btnArquivar{background:#54656f}#btnMenu{background:#54656f;font-size:14px;font-weight:700;border-radius:999px;padding:9px 16px}
+#btnFunil{background:#00897b}#btnDisparo{background:#008069}#btnEtiquetas{background:#7c4dff}
+#btnReabrirConversa{background:#008069}
+#menuTopo{display:none;position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:12px;box-shadow:0 8px 28px rgba(11,20,26,.22);padding:10px;z-index:20;flex-direction:column;gap:8px;width:264px;max-height:80vh;overflow:auto}
+#menuTopo.aberto{display:flex}#menuTopo button{width:100%;box-sizing:border-box;text-align:center;border-radius:8px}
 .bolinhaEtiqueta{display:inline-block;width:14px;height:14px;border-radius:50%;margin-right:8px;vertical-align:-2px;flex-shrink:0}
-#etiquetaConversa,#sub10Conversa,#modeloBtn,#modeloDisparoBtn{background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold}
-#modeloDisparoBtn{width:100%;box-sizing:border-box;text-align:left}
+#etiquetaConversa,#sub10Conversa,#modeloBtn,#modeloDisparoBtn{background:#fff;color:#111b21;border:1px solid #d1d7db;font-weight:600;border-radius:999px}
+#modeloDisparoBtn{width:100%;box-sizing:border-box;text-align:left;border-radius:8px}
 .listaEtiquetas{display:none;flex-direction:column;gap:4px}.listaEtiquetas.aberta{display:flex}
-.listaTopo{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:240px;max-height:80vh;overflow:auto}
+.listaTopo{position:absolute;right:0;top:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:12px;box-shadow:0 8px 28px rgba(11,20,26,.22);padding:8px;z-index:25;width:248px;max-height:80vh;overflow:auto}
 .listaTopo button{width:100%;box-sizing:border-box}
-.listaModelosBox{position:absolute;right:0;bottom:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.2);padding:8px;z-index:25;width:260px;max-height:60vh;overflow:auto}
+.listaModelosBox{position:absolute;right:0;bottom:calc(100% + 8px);background:#fff;border:1px solid #e9edef;border-radius:12px;box-shadow:0 8px 28px rgba(11,20,26,.22);padding:8px;z-index:25;width:268px;max-height:60vh;overflow:auto}
 .listaModelosBox button,#listaModelosDisparo button{width:100%;box-sizing:border-box}#listaModelosDisparo{margin-top:6px}
-.previaModelo{display:none;position:absolute;right:272px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
-#previaModeloDisparo{display:none;background:#d9fdd3;color:#111;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
-.previaTitulo{font-weight:bold;font-size:12px;color:#128c7e;margin-bottom:8px}
-.opcaoEtiqueta{background:#fff;color:#333;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center}.opcaoEtiqueta:hover{background:#f5f6f6}
-#topo{padding:12px;border-bottom:1px solid #e9edef;font-weight:bold;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10;align-items:center;justify-content:center}
-.caixa{background:#fff;border-radius:10px;padding:22px;width:min(540px,92vw);max-height:92vh;overflow:auto}
-.caixa h2{margin:0 0 6px}.caixa p{color:#666;font-size:14px;margin:0 0 14px}.caixa label{display:block;font-weight:bold;font-size:14px;margin:14px 0 6px}
+.previaModelo{display:none;position:absolute;right:280px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;box-shadow:0 6px 20px rgba(11,20,26,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
+#previaModeloDisparo{display:none;background:#d9fdd3;color:#111b21;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
+.previaTitulo{font-weight:700;font-size:12px;color:#008069;margin-bottom:8px}
+.opcaoEtiqueta{background:#fff;color:#111b21;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center;border-radius:8px;font-weight:500}
+.opcaoEtiqueta:hover{background:#f5f6f6}
+#topo{padding:10px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;min-height:64px}
+#titulo{font-size:16px;color:#111b21}
+#fotoTopo{background:#dfe5e7;color:#54656f}
+#relogioDigital{font-size:17px!important;font-weight:700;background:#111b21!important;color:#fff;padding:7px 13px!important;border-radius:999px!important;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+#timer24h,#statusLeitura{font-size:13px;font-weight:700;background:#fff;border:1px solid #d1d7db;color:#3b4a54;padding:7px 12px;border-radius:999px;white-space:nowrap}
+#bannerErro{box-shadow:0 6px 20px rgba(11,20,26,.25);border-radius:10px}
+.modal{display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:10;align-items:center;justify-content:center;padding:16px}
+.caixa{background:#fff;border-radius:14px;padding:24px;width:min(540px,94vw);max-height:92vh;overflow:auto;box-shadow:0 12px 40px rgba(11,20,26,.3)}
+.caixa h2{margin:0 0 6px;font-size:20px}.caixa p{color:#667781;font-size:14px;margin:0 0 14px;line-height:1.5}
+.caixa label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
 #numeros{width:100%;height:140px;box-sizing:border-box}#destinoDisparo{width:100%;box-sizing:border-box}
 .linhaLista{display:flex;gap:8px}.linhaLista input,.linhaLista select{flex:1;min-width:0}
 .linhaEtiqueta{display:flex;gap:10px;align-items:center;margin:8px 0}.bolinha{width:22px;height:22px;border-radius:50%;flex-shrink:0}.linhaEtiqueta input{flex:1}
 #progresso{margin-top:14px;font-size:14px;white-space:pre-wrap}
-#barraFundo{display:none;height:12px;background:#eee;border-radius:6px;margin-top:10px;overflow:hidden}#barra{height:100%;width:0;background:#25d366;transition:width .3s}
-.botoes{display:flex;gap:10px;margin-top:18px}.botoes button{flex:1}.btnFechar{background:#999}#btnApagarLista{background:#e53935}
+#barraFundo{display:none;height:12px;background:#e9edef;border-radius:6px;margin-top:10px;overflow:hidden}#barra{height:100%;width:0;background:#25d366;transition:width .3s}
+.botoes{display:flex;gap:10px;margin-top:18px}.botoes button{flex:1;border-radius:999px;padding:12px}.btnFechar{background:#8696a0}#btnApagarLista{background:#e53935}
 button:disabled{opacity:.5;cursor:default}
-@media(max-width:700px){#coluna{width:170px}.previaModelo{right:0;bottom:calc(100% + 8px)}}
+@media(max-width:900px){#coluna{width:300px;max-width:46vw}#msgs{padding:16px 4% 12px}.balao{max-width:82%}}
+@media(max-width:640px){#coluna{width:210px;max-width:52vw}.previaModelo{right:0;bottom:calc(100% + 8px)}#relogioDigital{display:none}#titulo{font-size:14px}}
 </style></head><body>
 <div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
