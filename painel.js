@@ -1228,12 +1228,23 @@ app.post('/api/modelo', async (req, res) => {
     }
     const template = { name: nomeModelo, language: { code: idioma } };
     if (components && components.length) template.components = components;
-    await enviarWhats({ messaging_product: 'whatsapp', to: tel, type: 'template', template: template });
+    const textoModelo = '[modelo: ' + nomeModelo + ']' + (textoFinal ? ' ' + textoFinal : ' Ola ' + nome);
+    let resultadoModelo;
+    try {
+      resultadoModelo = await enviarWhats({ messaging_product: 'whatsapp', to: tel, type: 'template', template: template });
+    } catch (e) {
+      pegarConversa(tel).mensagens.push({
+        de: 'eu', texto: textoModelo, ts: Date.now(), operador: operador,
+        status: 'failed', erroStatus: erroEnvioModelo(e), statusTs: Date.now()
+      });
+      throw e;
+    }
+    const wamidModelo = (resultadoModelo && resultadoModelo.messages && resultadoModelo.messages[0] && resultadoModelo.messages[0].id) || null;
     pegarConversa(tel).mensagens.push({
-      de: 'eu', texto: '[modelo: ' + nomeModelo + ']' + (textoFinal ? ' ' + textoFinal : ' Ola ' + nome),
-      ts: Date.now(), operador: operador
+      de: 'eu', texto: textoModelo, ts: Date.now(), operador: operador,
+      wamid: wamidModelo, status: 'sent', statusTs: Date.now()
     });
-    res.json({ ok: true, nome: nome, idioma: idioma, previa: textoFinal });
+    res.json({ ok: true, nome: nome, idioma: idioma, previa: textoFinal, status: 'sent', wamid: wamidModelo });
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
 const SCRIPT_TUDO = '<script>' +
@@ -2078,8 +2089,15 @@ const leituras = {};
 app.post('/webhook', (req, res, next) => {
   try {
     const value = req.body.entry?.[0]?.changes?.[0]?.value;
-    for (const s of value?.statuses || [])
-      leituras[s.recipient_id] = { status: s.status, ts: Number(s.timestamp) * 1000 };
+    for (const s of value?.statuses || []) {
+      // Ultimo status por telefone (aviso "leu"), sem regredir read->delivered.
+      const ordem = { sent: 1, delivered: 2, read: 3, failed: 4 };
+      const anterior = leituras[s.recipient_id];
+      if (!anterior || (ordem[s.status] || 0) >= (ordem[anterior.status] || 0) || anterior.status === 'failed')
+        leituras[s.recipient_id] = { status: s.status, ts: Number(s.timestamp) * 1000 };
+      // Status da mensagem certa, pelo wamid: ticks no balao.
+      atualizarStatusMensagem(s).catch(e => console.log('erro atualizando status', e.message));
+    }
   } catch (e) {}
   next();
 });
@@ -2114,18 +2132,8 @@ const SCRIPT_LEITURA = `<script>
       var atualDados = (typeof atual !== 'undefined' && atual) ? dados[atual] : null;
          el.style.display = 'none';
     if (!atualDados) return;
-    var hora = new Date(atualDados.ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    var simbolo = (atualDados.status === 'read' || atualDados.status === 'delivered') ? '✓✓' : '✓';
-    var cor = atualDados.status === 'read' ? '#53bdeb' : '#8696a0';
-    var horas = document.querySelectorAll('#mensagens .minha .hora');
-    horas.forEach(function(h, i){
-      if (i === horas.length - 1) h.textContent = hora;
-      var t = h.querySelector('.ticks');
-      if (!t) { t = document.createElement('span'); t.className = 'ticks'; h.appendChild(t); }
-      t.textContent = ' ' + simbolo;
-      t.style.color = cor;
-      t.style.fontWeight = 'bold';
-    });
+    // Os ticks (enviado/entregue/lido/falha) e o horario agora vem de cada
+    // mensagem, renderizados no proprio balao. Aqui fica so o aviso "leu".
     } catch (e) {}
   }
   setInterval(function(){if(!document.hidden)verificar()}, 3000);
@@ -2310,19 +2318,103 @@ const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
 const conversas = new Map();
+const mensagensPorWamid = new Map(); // wamid -> { telefone, mensagem }
 let carregandoBanco = false;
 const { Pool } = require('pg');
 const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
+// ===== STATUS DE ENTREGA (ticks estilo WhatsApp) =====
+// Cada mensagem enviada guarda o wamid que a Meta devolve e o status:
+// sent (✓) -> delivered (✓✓ cinza) -> read (✓✓ azul); failed = nao entregou,
+// com o motivo traduzido. O webhook da Meta avisa cada mudanca em
+// value.statuses[]; aqui a mensagem certa e atualizada pelo wamid, sem
+// regredir (read nao volta pra delivered; failed e terminal).
+const ORDEM_STATUS = { sent: 1, delivered: 2, read: 3 };
+function podeAvancarStatus(atual, novo) {
+  if (!atual) return true;
+  if (atual === 'failed') return novo === 'failed'; // so atualiza o motivo
+  if (novo === 'failed') return atual === 'sent'; // ja entregue/lido nao vira falha
+  return (ORDEM_STATUS[novo] || 0) > (ORDEM_STATUS[atual] || 0);
+}
+let promessaColunasStatus = null;
+function garantirColunasStatus() {
+  if (!banco) return Promise.resolve();
+  if (!promessaColunasStatus) {
+    promessaColunasStatus = (async () => {
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS wamid TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS erro_status TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status_ts BIGINT');
+      await banco.query('CREATE INDEX IF NOT EXISTS mensagens_wamid_idx ON mensagens (wamid)');
+    })().catch(e => { promessaColunasStatus = null; throw e; });
+  }
+  return promessaColunasStatus;
+}
+async function gravarStatusNoBanco(m) {
+  if (!banco || !m.wamid || !m.status) return;
+  await garantirColunasStatus();
+  if (m.status === 'failed') {
+    await banco.query(
+      "UPDATE mensagens SET status='failed', erro_status=$1, status_ts=$2 WHERE wamid=$3 AND (status IS NULL OR status='' OR status='sent' OR status='failed')",
+      [m.erroStatus || null, m.statusTs || Date.now(), m.wamid]);
+  } else {
+    await banco.query(
+      "UPDATE mensagens SET status=$1, erro_status=$2, status_ts=$3 WHERE wamid=$4 AND (status IS NULL OR status='' OR (CASE status WHEN 'sent' THEN 1 WHEN 'delivered' THEN 2 WHEN 'read' THEN 3 ELSE 99 END) < $5)",
+      [m.status, m.erroStatus || null, m.statusTs || Date.now(), m.wamid, ORDEM_STATUS[m.status] || 0]);
+  }
+}
+async function atualizarStatusMensagem(s) {
+  const wamid = s && s.id;
+  const novo = String((s && s.status) || '').toLowerCase();
+  if (!wamid || !['sent', 'delivered', 'read', 'failed'].includes(novo)) return;
+  const tsStatus = Number(s.timestamp) * 1000 || Date.now();
+  const erroInfo = (s.errors || [])[0] || {};
+  const erro = novo === 'failed'
+    ? traduzirErroMeta(erroInfo.code, (erroInfo.error_data && erroInfo.error_data.details) || erroInfo.title || erroInfo.message)
+    : null;
+  const achada = mensagensPorWamid.get(wamid);
+  if (achada) {
+    const m = achada.mensagem;
+    if (!podeAvancarStatus(m.status, novo)) return;
+    m.status = novo;
+    m.statusTs = tsStatus;
+    m.erroStatus = novo === 'failed' ? erro : null;
+  }
+  // Grava mesmo se a mensagem nao estiver na memoria (ex.: restart): o
+  // UPDATE acha a linha pelo wamid. Wamid desconhecido nao quebra nada.
+  if (banco) await gravarStatusNoBanco({ wamid: wamid, status: novo, erroStatus: erro, statusTs: tsStatus });
+  try { cacheConversas.ts = 0; } catch (e) {}
+}
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
-  try { await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null]); }
-  catch (e) { console.log('erro salvando no banco', e.message); }
+  let inseriu = false;
+  try {
+    await garantirColunasStatus();
+    const statusCapturado = m.status || null, erroCapturado = m.erroStatus || null;
+    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+      [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null,
+       m.wamid || null, statusCapturado, erroCapturado, m.statusTs || null]);
+    inseriu = true;
+    // O status pode ter avancado (webhook) enquanto o INSERT rodava.
+    if (m.wamid && ((m.status || null) !== statusCapturado || (m.erroStatus || null) !== erroCapturado))
+      await gravarStatusNoBanco(m).catch(e => console.log('erro gravando status', e.message));
+  } catch (e) {
+    if (inseriu) return;
+    try { await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null]); }
+    catch (e2) { console.log('erro salvando no banco', e2.message); }
+  }
 }
 function pegarConversa(telefone, nome) {
   if (!conversas.has(telefone)) {
     const nova = { telefone, nome: nome || telefone, mensagens: [] };
     const pushOriginal = nova.mensagens.push.bind(nova.mensagens);
-    nova.mensagens.push = function (...msgs) { const r = pushOriginal(...msgs); msgs.forEach(m => salvarNoBanco(nova.telefone, nova.nome, m)); return r; };
+    nova.mensagens.push = function (...msgs) {
+      const r = pushOriginal(...msgs);
+      msgs.forEach(m => {
+        if (m.wamid) mensagensPorWamid.set(m.wamid, { telefone: nova.telefone, mensagem: m });
+        salvarNoBanco(nova.telefone, nova.nome, m);
+      });
+      return r;
+    };
     conversas.set(telefone, nova);
   }
   const c = conversas.get(telefone);
@@ -2334,11 +2426,16 @@ async function carregarBanco() {
   try {
     await banco.query('CREATE TABLE IF NOT EXISTS mensagens (id SERIAL PRIMARY KEY, telefone TEXT, nome TEXT, de TEXT, texto TEXT, tipo TEXT, midia_id TEXT, ts BIGINT)');
     await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS operador TEXT');
+    await garantirColunasStatus();
     await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
     await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
     const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
-    for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({ de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador });
+    for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({
+      de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
+      wamid: l.wamid || null, status: l.status || null, erroStatus: l.erro_status || null,
+      statusTs: l.status_ts ? Number(l.status_ts) : null
+    });
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
@@ -2610,7 +2707,7 @@ app.post('/webhook', (req, res) => {
       if (msg.type === 'location') texto = '📍 Localização';
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
-      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Date.now() });
+      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Number(msg.timestamp) * 1000 || Date.now() });
       notificarPushCliente({ id: msg.id, telefone: msg.from, nome: contato?.profile?.name || conversa.nome, texto, tipo: msg.type });
     }
   } catch (e) { console.log('erro no webhook', e.message); }
@@ -2680,9 +2777,15 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
 app.post('/api/enviar', async (req, res) => {
   const c = pegarConversa(req.body.telefone);
 const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
-    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
-  catch (e) { res.status(400).json({ erro: e.message }); }
+if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try {
+    const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
+    const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
+    res.json({ ok: true, status: 'sent', wamid: wamid });
+  } catch (e) {
+    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now() });
+    res.status(400).json({ erro: e.message });
+  }
 });
 app.get('/api/fechadas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {} });
@@ -2721,9 +2824,16 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('áudio vazio');
     const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
-    await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now(), operador: req.operador });
-    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
+    let resultado;
+    try {
+      resultado = await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'audio', audio: { id: midiaId, voice: true } });
+    } catch (e) {
+      pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now(), operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now() });
+      throw e;
+    }
+    const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
+    res.json({ ok: true, status: 'sent', wamid: wamid }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
@@ -2737,21 +2847,48 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     payload[tipo] = { id: midiaId };
     if (legenda && tipo !== 'document') payload[tipo].caption = legenda;
     if (tipo === 'document') payload[tipo].filename = nome;
-    await enviarWhats(payload);
     const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
-    pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now(), operador: req.operador });
-    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
+    let resultado;
+    try {
+      resultado = await enviarWhats(payload);
+    } catch (e) {
+      pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now(), operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now() });
+      throw e;
+    }
+    const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+    pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
+    res.json({ ok: true, status: 'sent', wamid: wamid }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}`;
-const JS_BALAO = `function conteudoBalao(m){
+const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11px;color:#667781;margin-top:3px;line-height:1.1}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}`;
+const JS_BALAO = `function horaBalao(m){
+  const t=Number(m.ts);if(!t)return '';
+  try{return new Date(t).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'})}catch(e){return ''}
+}
+function ticksBalao(m){
+  if(m.de!=='eu'||!m.status)return '';
+  if(m.status==='failed')return '<span class="ticks ticksFalha" title="'+esc(m.erroStatus||'Não entregou')+'">⚠️</span>';
+  if(m.status==='read')return '<span class="ticks ticksLido" title="Lido">✓✓</span>';
+  if(m.status==='delivered')return '<span class="ticks" title="Entregue">✓✓</span>';
+  if(m.status==='sent')return '<span class="ticks" title="Enviado">✓</span>';
+  return '';
+}
+function rodapeBalao(m){
+  const hora=horaBalao(m),ticks=ticksBalao(m);
+  let html='';
+  if(hora||ticks)html+='<div class="metaBalao"><span class="hora">'+hora+'</span>'+ticks+'</div>';
+  if(m.de==='eu'&&m.status==='failed')html+='<div class="erroEnvio">⚠️ Não entregou'+(m.erroStatus?': '+esc(m.erroStatus):'')+'</div>';
+  return html;
+}
+function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#128c7e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
-  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>';
-  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto);
-  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto);
-  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>';
-  return cab+esc(m.texto);
+  const rodape=rodapeBalao(m);
+  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+rodape;
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto)+rodape;
+  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto)+rodape;
+  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
+  return cab+esc(m.texto)+rodape;
 }`;
 app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
 *{box-sizing:border-box}
@@ -2823,7 +2960,7 @@ arrastandoTel='';carregarFunil()})});}
 ${JS_BALAO}
 async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual)).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
-const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
+const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')}).join(',');
 if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
 const b=document.getElementById('msgsFunil');b.scrollTop=b.scrollHeight;}}
 function abrirCliente(t){chatAtual=t;assinaturaChat='';document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
@@ -3343,7 +3480,7 @@ const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+filtroOperador+'|
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de:'')+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||''):'')+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -3371,7 +3508,7 @@ const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').tr
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
-const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
+const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')}).join(',');
 if(a!==assinaturaAtual){const b=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=b.scrollHeight-b.scrollTop-b.clientHeight<120,rolagem=b.scrollTop;
 assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
 b.scrollTop=(trocaConversa||estavaNoFim)?b.scrollHeight:rolagem}
