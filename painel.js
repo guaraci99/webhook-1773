@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-composer-whatsapp-1';
+const VERSAO_PAINEL = '2026-12-30-header-whatsapp-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -5137,6 +5137,33 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 #gradeEmojis button:hover{background:#f0f2f5}
 .emojisVazio{grid-column:1/-1;text-align:center;color:#8696a0;font-size:13px;padding:16px 8px}
 @media(max-width:768px){#rodape{gap:5px;padding:5px calc(6px + env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left))}#texto{flex:1;min-width:0;padding:9px 4px!important}#rodape button{padding:10px 12px;font-size:13px}#btnAnexar{padding:0!important}#btnEmoji{padding:0!important}#btnGravar{padding:0 10px!important}#modeloBtn{padding:5px 11px!important;font-size:12px!important}#btnEnviarModelo{padding:5px 13px!important;font-size:12px!important}#gradeEmojis{max-height:200px}}
+/* ===== Cabecalho da conversa estilo WhatsApp: foto + etiqueta de lado ===== */
+#topo{flex-wrap:nowrap;padding:8px 12px;min-height:58px}
+#topoIdentidade{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+#btnVoltarMobile{width:34px;height:34px;flex:0 0 34px}
+#fotoTopo{width:40px!important;height:40px!important;font-size:15px;font-weight:700;background:#0e5c46;color:#fff;flex:0 0 40px;box-shadow:inset 0 0 0 1px rgba(11,20,26,.06)}
+#tituloCaixa{min-width:0;line-height:1.2}
+#titulo{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15.5px;font-weight:600}
+#subtituloTopo{display:block;font-size:12px;font-weight:400;color:#667781;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#topoAcoes{position:relative;display:flex;gap:6px;align-items:center;flex-shrink:0}
+#etiquetaConversa,#sub10Conversa{display:inline-flex;align-items:center;gap:5px;max-width:118px;padding:4px 8px!important;font-size:11px;font-weight:600;color:#54656f;background:#fff;border:1px solid #e1e7ea;border-radius:999px;box-shadow:none;line-height:1.3}
+#sub10Conversa{max-width:92px}
+#etiquetaConversa .bolinhaEtiqueta,#sub10Conversa .bolinhaEtiqueta{width:8px;height:8px;margin:0}
+.nomeEtiquetaChip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.setinhaEtiqueta{font-size:9px;color:#8696a0;flex-shrink:0}
+#timer24h{font-size:11px!important;padding:4px 8px!important;font-weight:600!important}
+#btnFichaMobile,#btnMenu{padding:7px 10px!important;font-size:12.5px!important;border-radius:999px}
+#btnMenu{min-width:36px}
+.etiqueta{font-size:10.5px;font-weight:600;padding:1px 7px}
+@media(max-width:768px){
+#topo{padding:calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 6px calc(4px + env(safe-area-inset-left));min-height:calc(56px + env(safe-area-inset-top))}
+#fotoTopo:not(:empty){display:flex!important}
+#titulo{font-size:15px}
+#etiquetaConversa{max-width:84px}
+#sub10Conversa{max-width:62px}
+#btnFichaMobile{padding:6px 8px!important}
+#timer24h{display:none!important}
+}
 /* ===== ETAPA 1: visual de plataforma (Vivaz House) =====
    SPA na pagina atual: menu lateral (desktop) / inferior (celular),
    telas por data-tela no body, atendimento em 3 colunas no desktop.
@@ -5375,14 +5402,14 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 <button id="btnSair" onclick="location.href='/logout'">Sair</button>
 </div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span style="display:flex;align-items:center;gap:10px"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
-<span style="position:relative;display:flex;gap:8px;align-items:center">
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span></span>
+<span id="topoAcoes">
 <span id="caixaEtiqueta" style="position:relative"><button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button><span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="caixaSub10" style="position:relative"><button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button><span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
 <button id="btnRoboConversa" style="display:none" onclick="alternarRoboConversa()">🤖 Robô</button>
 <button id="btnFichaMobile" onclick="alternarFichaMobile()">👤 Ficha</button>
-<button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
+<button id="btnMenu" onclick="alternarMenu(event)" aria-label="Menu da conversa" title="Menu">☰</button>
 <span id="menuTopo">
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
 <button id="btnFecharConversa" onclick="fecharMenu();abrirFecharConversa()" style="display:none;background:#e53935">🔒 Fechar conversa</button>
@@ -5856,12 +5883,12 @@ document.getElementById('listaFiltroSub10').innerHTML='<button class="opcaoEtiqu
 btn.style.display=filtroValor==='9'?'':'none';if(filtroValor!=='9')document.getElementById('listaFiltroSub10').classList.remove('aberta')}
 function escolherFiltroSub10(v){filtroSubValor=String(v);document.getElementById('listaFiltroSub10').classList.remove('aberta');montarFiltroSub10();carregarLista()}
 function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa'),idx=atual?cacheMapa[atual]:undefined;
-btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+esc(nomesEtiquetas()[idx])+' ▾':bolinha('#ccc')+'Todas Etiquetas ▾';
+btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
 btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
 document.getElementById('listaEtiquetasConversa').innerHTML=opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>');
 montarSelectSub10()}
 function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?cacheSub[atual]:undefined;
-btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+esc(nomesSub10()[idx])+' ▾':bolinha('#ccc')+'Sem marcação ▾';
+btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesSub10()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Marcação</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Marcação: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher marcação';btn.setAttribute('aria-label',btn.title);
 const eh10=atual&&cacheMapa[atual]===9;btn.style.display=eh10?'':'none';if(!eh10)document.getElementById('listaSub10Conversa').classList.remove('aberta');
 document.getElementById('listaSub10Conversa').innerHTML='<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('')}
 function escolherEtiqueta(v){if(!atual)return;if(v==='')delete cacheMapa[atual];else cacheMapa[atual]=Number(v);backupEtiquetasLocal();
@@ -5940,8 +5967,8 @@ ${JS_BALAO}
 let assinaturaAtual='';
 async function abrir(tel,marcar){atual=tel;if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;
 const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
-document.getElementById('titulo').textContent=c.nome+' ('+c.telefone+')';
-const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').trim().charAt(0).toUpperCase();foto.style.display='flex';
+document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
+const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
@@ -6329,7 +6356,7 @@ async function salvarFichaCliente() {
       fichaDados = d.ficha;
       const item = listaAtual.find(function(x) { return x.telefone === tel; });
       if (item && d.ficha.nome) { item.nome = d.ficha.nome; desenharLista(listaAtual); }
-      if (d.ficha.nome) document.getElementById('titulo').textContent = d.ficha.nome + ' (' + tel + ')';
+      if (d.ficha.nome) document.getElementById('titulo').textContent = d.ficha.nome;
       contatosPlataforma = null;
       assinaturaFicha = '';
       atualizarFichaCliente(true);
@@ -6503,7 +6530,7 @@ async function abrirContatoPlataforma(tel, nome) {
   await abrir(tel);
   if (nome && nome !== tel) {
     const titulo = document.getElementById('titulo');
-    if (titulo && titulo.textContent.indexOf(tel) === 0) titulo.textContent = nome + ' (' + tel + ')';
+    if (titulo && titulo.textContent.indexOf(tel) === 0) titulo.textContent = nome;
   }
   atualizarFichaCliente(true);
 }
