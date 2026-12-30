@@ -3,13 +3,13 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-carrega-fix-2';
+const VERSAO_PAINEL = '2026-12-30-etapa5-relatorios-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
 app.use((req, res, next) => {
   const paginaHtml = ['/', '/funil', '/lista-negra', '/disparos', '/login'].includes(req.path);
-  const dadosConversa = req.path === '/api/versao' || req.path.startsWith('/api/conversas');
+  const dadosConversa = req.path === '/api/versao' || req.path.startsWith('/api/conversas') || req.path.startsWith('/api/ficha') || req.path.startsWith('/api/contatos') || req.path.startsWith('/api/robo') || req.path.startsWith('/api/campanhas') || req.path.startsWith('/api/relatorios');
   if (req.method === 'GET' && (paginaHtml || dadosConversa)) {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.set('Pragma', 'no-cache');
@@ -36,14 +36,13 @@ function igualSeguro(a, b) {
   return cryptoLogin.timingSafeEqual(ha, hb);
 }
 function operadorPorCredenciais(usuario, senha) {
-  let operador = null;
+  // Operador unico (pedido do Guaraci em 2026-12-30): so o Guaraci entra.
+  // O segundo login (PANEL_USER2/PANEL_PASSWORD2) NAO autentica mais,
+  // mesmo com as variaveis presentes no servidor (elas nao sao alteradas).
   if (process.env.PANEL_USER && process.env.PANEL_PASSWORD &&
       igualSeguro(usuario, process.env.PANEL_USER) && igualSeguro(senha, process.env.PANEL_PASSWORD))
-    operador = 'Guaraci Mariano';
-  if (process.env.PANEL_USER2 && process.env.PANEL_PASSWORD2 &&
-      igualSeguro(usuario, process.env.PANEL_USER2) && igualSeguro(senha, process.env.PANEL_PASSWORD2))
-    operador = 'Enzo';
-  return operador;
+    return 'Guaraci Mariano';
+  return null;
 }
 function segredoSessao() {
   // Derivado das credenciais do servidor: trocar a senha invalida as sessoes.
@@ -76,7 +75,7 @@ function operadorDaSessao(req) {
     const a = Buffer.from(assinatura), b = Buffer.from(esperada);
     if (a.length !== b.length || !cryptoLogin.timingSafeEqual(a, b)) return null;
     const dados = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (!dados || (dados.op !== 'Guaraci Mariano' && dados.op !== 'Enzo')) return null;
+    if (!dados || dados.op !== 'Guaraci Mariano') return null; // sessao antiga de outro operador nao vale mais
     if (!dados.exp || dados.exp < Date.now()) return null;
     return dados.op;
   } catch (e) { return null; }
@@ -686,7 +685,7 @@ bmTvj6TvjQAFx1IRY/+OfndNZP/iuwsWBWKUdxcN9g9L/z/9KdrwxzaZdgAAAABJRU5ErkJggg==`;
 app.get('/manifest.webmanifest', (req, res) => {
   res.set('Cache-Control', 'public, max-age=3600');
   res.type('application/manifest+json').json({
-    name: 'Corretor Guaraci Mariano — Painel WhatsApp',
+    name: 'Vivaz House — Painel WhatsApp',
     short_name: 'Painel Guaraci',
     description: 'Painel de atendimento do WhatsApp',
     lang: 'pt-BR',
@@ -694,8 +693,8 @@ app.get('/manifest.webmanifest', (req, res) => {
     scope: '/',
     display: 'standalone',
     orientation: 'portrait',
-    background_color: '#eae6df',
-    theme_color: '#008069',
+    background_color: '#f4f1ea',
+    theme_color: '#0b3d2e',
     icons: [
       { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -1223,10 +1222,6 @@ app.post('/api/modelo', async (req, res) => {
   if (!tel) return res.status(400).json({ erro: 'Faltou o telefone do cliente.' });
   if (!nomeModelo) return res.status(400).json({ erro: 'Escolhe o modelo primeiro.' });
   try {
-    if (banco && operador !== 'Guaraci Mariano') {
-      const at = (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [tel])).rows[0];
-      if (!at || at.operador !== operador) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });
-    }
     const nome = await resolverNome(tel, req.body.nome, req.body.nomeLista);
     const produto = String(req.body.produto || PRODUTO_PADRAO_MODELO).trim();
     let idioma = String(req.body.idioma || 'pt_BR');
@@ -1271,6 +1266,7 @@ app.post('/api/modelo', async (req, res) => {
       de: 'eu', texto: textoModelo, ts: Date.now(), operador: operador,
       wamid: wamidModelo, status: 'sent', statusTs: Date.now()
     });
+    if (!req.body.disparo) pausarRoboPorOperador(tel, operador);
     res.json({ ok: true, nome: nome, idioma: idioma, previa: textoFinal, status: 'sent', wamid: wamidModelo });
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
@@ -2179,145 +2175,22 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM AVISO DE LEITURA =====
-// ===== ATRIBUIR AO ENZO =====
-let tabelaAtribuirPronta = false;
-async function garantirTabelaAtribuir() {
-  if (tabelaAtribuirPronta) return;
-  await banco.query('CREATE TABLE IF NOT EXISTS atribuicoes (telefone TEXT PRIMARY KEY, operador TEXT)');
-  tabelaAtribuirPronta = true;
-}
-app.get('/api/atribuicoes', async (req, res) => {
+// ===== OPERADOR UNICO: SEM ATRIBUICAO =====
+// Pedido do Guaraci em 2026-12-30: tirar o segundo operador do painel.
+// Sem botao/filtro/atribuicao na interface; conversas que estavam
+// atribuidas a ele sao tratadas como do Guaraci (sem atribuicao visivel).
+// Nada e apagado: historico e a tabela antiga ficam como estao no banco.
+// As rotas abaixo ficam como no-op pra clientes antigos em cache nao
+// quebrarem: nao gravam nem apagam nada.
+app.get('/api/atribuicoes', (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado', mapa: {} });
-  try {
-    await garantirTabelaAtribuir();
-    const r = await banco.query('SELECT telefone, operador FROM atribuicoes');
-    const mapa = {};
-    r.rows.forEach(l => { mapa[l.telefone] = l.operador; });
-    res.json({ mapa });
-  } catch (e) { res.json({ erro: e.message, mapa: {} }); }
+  res.json({ mapa: {} });
 });
-app.post('/api/atribuir', async (req, res) => {
-  try {
-    const ehGuaraci = operadorDoPedido(req) === 'Guaraci Mariano';
-    if (!ehGuaraci)
-      return res.json({ erro: 'Só o Guaraci pode atribuir conversa' });
-    const telefone = String(req.body.telefone || '').replace(/\D/g, '');
-    const operador = req.body.operador || null;
-    if (!telefone) return res.json({ erro: 'Sem telefone' });
-    await garantirTabelaAtribuir();
-    if (operador)
-      await banco.query(
-        'INSERT INTO atribuicoes (telefone, operador) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET operador=$2',
-        [telefone, operador]);
-    else
-      await banco.query('DELETE FROM atribuicoes WHERE telefone=$1', [telefone]);
-    res.json({ ok: true });
-  } catch (e) { res.json({ erro: e.message }); }
+app.post('/api/atribuir', (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  res.json({ ok: true, ignorado: true });
 });
-const SCRIPT_ATRIBUIR = `<script>
-(function() {
-  var mapaAtribuidas = {};
-  var souGuaraci = (typeof OPERADOR !== 'undefined' && OPERADOR === 'Guaraci Mariano');
-  var fetchOriginal = window.fetch.bind(window);
-  window.fetch = async function(url, opcoes) {
-    var r = await fetchOriginal(url, opcoes);
-    if (String(url) === '/api/conversas') {
-      var lista = await r.clone().json().catch(function() { return null; });
-      if (Array.isArray(lista)) {
-        lista.forEach(function(c) {
-          if (mapaAtribuidas[c.telefone]) {
-            c.operador = mapaAtribuidas[c.telefone];
-            c.atribuido = true;
-          }
-        });
-        return new Response(JSON.stringify(lista), { headers: { 'Content-Type': 'application/json' } });
-      }
-    }
-    return r;
-  };
-  async function carregarAtribuidas() {
-    try {
-      var d = await (await fetchOriginal('/api/atribuicoes')).json();
-      mapaAtribuidas = d.mapa || {};
-    } catch (e) {}
-  }
-  function criarBotao() {
-    if (document.getElementById('btnAtribuir')) return;
-    var menu = document.getElementById('menuTopo');
-    if (!menu) return;
-    var b = document.createElement('button');
-    b.id = 'btnAtribuir';
-    b.style.background = '#7c4dff';
-    b.textContent = '📌 Atribuir ao Enzo';
-    b.onclick = async function() {
-      if (typeof atual === 'undefined' || !atual) return alert('Abre uma conversa primeiro');
-      var tirar = mapaAtribuidas[atual] === 'Enzo';
-      var d = await (await fetchOriginal('/api/atribuir', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Enzo' })
-      })).json();
-      if (d.erro) return alert(d.erro);
-      if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Enzo';
-      if (typeof fecharMenu === 'function') fecharMenu();
-      if (typeof carregarLista === 'function') carregarLista();
-      alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Enzo');
-    };
-    menu.appendChild(b);
-    var b2 = document.createElement('button');
-    b2.id = 'btnAtribuirG';
-    b2.style.background = '#128c7e';
-    b2.textContent = '📌 Atribuir ao Guaraci';
-    b2.onclick = async function() {
-      if (typeof atual === 'undefined' || !atual) return alert('Abre uma conversa primeiro');
-      var tirar = mapaAtribuidas[atual] === 'Guaraci Mariano';
-      var d = await (await fetchOriginal('/api/atribuir', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ telefone: atual, operador: tirar ? null : 'Guaraci Mariano' })
-      })).json();
-      if (d.erro) return alert(d.erro);
-      if (tirar) delete mapaAtribuidas[atual]; else mapaAtribuidas[atual] = 'Guaraci Mariano';
-      if (typeof fecharMenu === 'function') fecharMenu();
-      if (typeof carregarLista === 'function') carregarLista();
-      alert(tirar ? 'Atribuição removida' : '📌 Conversa atribuída ao Guaraci');
-    };
-    menu.appendChild(b2);
-  }
-  function atualizarBotao() {
-    criarBotao();
-    var b = document.getElementById('btnAtribuir');
-    if (!b) return;
-    var mostrar = (souGuaraci && typeof atual !== 'undefined' && atual) ? '' : 'none';
-    b.style.display = mostrar;
-    b.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Enzo')
-      ? '📌 Tirar do Enzo' : '📌 Atribuir ao Enzo';
-    var b2 = document.getElementById('btnAtribuirG');
-    if (b2) {
-      b2.style.display = mostrar;
-      b2.textContent = (typeof atual !== 'undefined' && mapaAtribuidas[atual] === 'Guaraci Mariano')
-        ? '📌 Tirar do Guaraci' : '📌 Atribuir ao Guaraci';
-    }
-  }
-  carregarAtribuidas().then(function() {
-    if (typeof carregarLista === 'function') carregarLista();
-  });
-  setInterval(atualizarBotao, 2500);
-  setInterval(function(){if(!document.hidden)carregarAtribuidas()}, 10000);
-})();
-<\/script>`;
-app.use((req, res, next) => {
-  if (req.method === 'GET' && req.path === '/') {
-    const sendOriginal = res.send.bind(res);
-    res.send = (corpo) => {
-      if (typeof corpo === 'string' && corpo.includes('</body>'))
-        corpo = corpo.replace('</body>', SCRIPT_ATRIBUIR + '</body>');
-      return sendOriginal(corpo);
-    };
-  }
-  next();
-});
-// ===== FIM ATRIBUIR =====
+// ===== FIM OPERADOR UNICO =====
 const crypto = require('crypto');
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
@@ -2475,7 +2348,8 @@ carregarBanco();
 // uma vez e guarda na tabela push_config do Postgres (sobrevive a deploy).
 // Sem banco, gera em memoria: inscricoes caem no restart e o painel
 // reinscreve sozinho ao abrir (se a permissao ja estiver concedida).
-// Notifica TODOS os operadores inscritos (Guaraci e Enzo).
+// Notifica somente o Guaraci (operador unico). Inscricoes antigas de
+// outro operador que estejam no banco nao recebem mais nada.
 const pushSubsMemoria = new Map();
 const pushDedup = new Map();
 let pushVapid = null;
@@ -2619,7 +2493,7 @@ async function notificarPushCliente(m) {
       tag: 'conversa-' + m.telefone,
       telefone: m.telefone,
       url: '/?tel=' + encodeURIComponent(m.telefone)
-    }, null);
+    }, 'Guaraci Mariano');
   } catch (e) { console.log('push: erro notificando', e.message); }
 }
 app.get('/api/push/chave-publica', async (req, res) => {
@@ -2664,6 +2538,326 @@ app.post('/api/push/teste', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 // ===== FIM PUSH =====
+// ===== ETAPA 2: FICHA DO CLIENTE + CONTATOS =====
+// Ficha editavel (nome, interesse, anotacoes) e tela de Contatos completa
+// (busca, filtro por etiqueta no cliente, importar/exportar CSV).
+// Persistencia: tabela contatos_ficha no Postgres (migracao segura com
+// CREATE/ALTER TABLE IF NOT EXISTS) + espelho em memoria. Sem banco (ou se
+// o banco falhar na leitura inicial), funciona so em memoria: nada quebra,
+// so nao sobrevive a restart. Importar CSV NUNCA envia mensagem: so grava
+// contato. Contato importado sem conversa aparece em Contatos e abre uma
+// visualizacao vazia no Atendimento, sem disparar nada.
+// Rotas novas (todas autenticadas, atras do exigirSenha + checagem aqui):
+//   GET  /api/ficha/:telefone      ficha + resumo do historico
+//   POST /api/ficha                salva nome/interesse/anotacoes
+//   GET  /api/contatos             conversas + contatos importados
+//   POST /api/contatos/importar    CSV cru (text/csv) ou JSON {csv}
+//   GET  /api/contatos/exportar.csv  download CSV (separador ;, BOM)
+const fichasContatos = new Map(); // telefone -> {telefone,nome,interesse,anotacoes,origem,criadoEm,atualizadoEm,atualizadoPor}
+let promessaFichas = null;
+function garantirFichas() {
+  if (!banco) return Promise.resolve();
+  if (!promessaFichas) {
+    promessaFichas = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS contatos_ficha (telefone TEXT PRIMARY KEY, nome TEXT, interesse TEXT, anotacoes TEXT, origem TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS nome TEXT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS interesse TEXT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS anotacoes TEXT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS origem TEXT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS criado_em BIGINT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS atualizado_em BIGINT');
+      await banco.query('ALTER TABLE contatos_ficha ADD COLUMN IF NOT EXISTS atualizado_por TEXT');
+      const r = await banco.query('SELECT telefone, nome, interesse, anotacoes, origem, criado_em, atualizado_em, atualizado_por FROM contatos_ficha');
+      for (const l of r.rows) {
+        if (!fichasContatos.has(l.telefone)) fichasContatos.set(l.telefone, {
+          telefone: l.telefone, nome: l.nome || '', interesse: l.interesse || '',
+          anotacoes: l.anotacoes || '', origem: l.origem || '',
+          criadoEm: l.criado_em ? Number(l.criado_em) : null,
+          atualizadoEm: l.atualizado_em ? Number(l.atualizado_em) : null,
+          atualizadoPor: l.atualizado_por || ''
+        });
+      }
+      console.log('fichas/contatos carregados:', r.rows.length);
+    })().catch(e => { promessaFichas = null; console.log('fichas: erro acessando banco (segue em memoria)', e.message); });
+  }
+  return promessaFichas;
+}
+// Telefone brasileiro: aceita com/sem DDI 55, com mascara, espacos e +55.
+// Valida DDD (11-99) e assinante: celular 9 digitos comecando com 9, ou
+// fixo 8 digitos comecando de 2 a 5. Devolve {telefone} normalizado
+// (55 + DDD + numero) ou {erro} com o motivo em portugues.
+function normalizarTelefoneBR(bruto) {
+  let d = String(bruto == null ? '' : bruto).replace(/\D/g, '');
+  if (!d) return { erro: 'telefone vazio' };
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length === 10 || d.length === 11) d = '55' + d;
+  if (d.length !== 12 && d.length !== 13)
+    return { erro: 'telefone com ' + d.length + ' digitos (esperado DDD + numero, com ou sem 55)' };
+  if (!d.startsWith('55')) return { erro: 'DDI diferente de 55 (so numeros do Brasil)' };
+  const ddd = d.slice(2, 4), assinante = d.slice(4);
+  if (ddd[0] === '0' || Number(ddd) < 11) return { erro: 'DDD invalido (' + ddd + ')' };
+  if (assinante.length === 9 && assinante[0] !== '9')
+    return { erro: 'celular de 9 digitos precisa comecar com 9' };
+  if (assinante.length === 8 && !/^[2-5]/.test(assinante))
+    return { erro: 'telefone fixo de 8 digitos precisa comecar de 2 a 5' };
+  return { telefone: d };
+}
+function nomeUtilContato(nome, telefone) {
+  const n = String(nome || '').trim();
+  return n && n !== telefone && !/^\d+$/.test(n) ? n : '';
+}
+async function salvarFichaContato(telefone, dados, operador, origemPadrao) {
+  const agora = Date.now();
+  const anterior = fichasContatos.get(telefone) || {};
+  const conversa = conversas.get(telefone);
+  const registro = {
+    telefone: telefone,
+    nome: nomeUtilContato(dados.nome, telefone) || anterior.nome ||
+      (conversa ? nomeUtilContato(conversa.nome, telefone) : '') || '',
+    interesse: dados.interesse !== undefined ? String(dados.interesse || '') : (anterior.interesse || ''),
+    anotacoes: dados.anotacoes !== undefined ? String(dados.anotacoes || '') : (anterior.anotacoes || ''),
+    origem: anterior.origem || origemPadrao || (conversa ? 'conversa' : 'manual'),
+    criadoEm: anterior.criadoEm || agora,
+    atualizadoEm: agora,
+    atualizadoPor: operador || anterior.atualizadoPor || ''
+  };
+  if (banco) {
+    await garantirFichas();
+    await banco.query(
+      'INSERT INTO contatos_ficha (telefone, nome, interesse, anotacoes, origem, criado_em, atualizado_em, atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ' +
+      'ON CONFLICT (telefone) DO UPDATE SET nome=$2, interesse=$3, anotacoes=$4, atualizado_em=$7, atualizado_por=$8',
+      [registro.telefone, registro.nome || null, registro.interesse || null, registro.anotacoes || null,
+       registro.origem, registro.criadoEm, registro.atualizadoEm, registro.atualizadoPor || null]);
+  }
+  fichasContatos.set(telefone, registro);
+  if (registro.nome) {
+    if (conversa) { conversa.nome = registro.nome; try { cacheConversas.ts = 0; } catch (e) {} }
+    // Nome salvo tambem alimenta o {{nome}} dos modelos (tabela existente).
+    if (banco) {
+      try {
+        await garantirNomesSalvos();
+        await banco.query('INSERT INTO nomes_salvos (telefone,nome) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET nome=$2', [telefone, registro.nome]);
+      } catch (e) { console.log('ficha: erro salvando nome p/ modelo', e.message); }
+    }
+  }
+  return registro;
+}
+function historicoResumoContato(telefone) {
+  const c = conversas.get(telefone);
+  const msgs = c ? c.mensagens : [];
+  let doCliente = 0, doPainel = 0;
+  for (const m of msgs) { if (m.de === 'cliente') doCliente++; else if (m.de === 'eu') doPainel++; }
+  return {
+    total: msgs.length, doCliente: doCliente, doPainel: doPainel,
+    primeiraTs: msgs.length ? msgs[0].ts : null,
+    ultimaTs: msgs.length ? msgs[msgs.length - 1].ts : null,
+    ultimas: msgs.slice(-3).map(m => ({ de: m.de, texto: String(m.texto || '').slice(0, 300), ts: m.ts, operador: m.operador || null }))
+  };
+}
+function contatoMesclado(telefone) {
+  const ficha = fichasContatos.get(telefone);
+  const c = conversas.get(telefone);
+  const ultima = c && c.mensagens.length ? c.mensagens[c.mensagens.length - 1] : null;
+  let operador = null;
+  if (c) for (let i = c.mensagens.length - 1; i >= 0; i--) {
+    if (c.mensagens[i].de === 'eu') { const opAntigo = c.mensagens[i].operador; operador = (!opAntigo || opAntigo === 'Enzo') ? 'Guaraci Mariano' : opAntigo; break; }
+  }
+  return {
+    telefone: telefone,
+    nome: (ficha && ficha.nome) || (c ? c.nome : '') || telefone,
+    interesse: ficha ? ficha.interesse : '',
+    anotacoes: ficha ? ficha.anotacoes : '',
+    origem: ficha ? ficha.origem : 'conversa',
+    temConversa: !!c && c.mensagens.length > 0,
+    totalMensagens: c ? c.mensagens.length : 0,
+    ultimaTs: ultima ? ultima.ts : null,
+    ultimaTexto: ultima ? String(ultima.texto || '').slice(0, 200) : '',
+    operador: operador,
+    atualizadoEm: ficha ? ficha.atualizadoEm : null,
+    atualizadoPor: ficha ? ficha.atualizadoPor : ''
+  };
+}
+function listaContatosMesclada() {
+  const tels = new Set([...conversas.keys(), ...fichasContatos.keys()]);
+  return [...tels].map(contatoMesclado)
+    .sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR') || a.telefone.localeCompare(b.telefone));
+}
+// CSV simples e seguro: separador , ou ; (detecta na 1a linha), aspas com
+// "" escapado, quebras dentro de aspas, BOM. Devolve linhas com numero.
+function analisarCsvContatos(texto) {
+  const bruto = String(texto || '').replace(/^\uFEFF/, '');
+  const primeiraLinha = bruto.split(/\r\n|\r|\n/)[0] || '';
+  let virgulas = 0, pontoVirgulas = 0, dentroAspas = false;
+  for (const ch of primeiraLinha) {
+    if (ch === '"') dentroAspas = !dentroAspas;
+    else if (!dentroAspas && ch === ',') virgulas++;
+    else if (!dentroAspas && ch === ';') pontoVirgulas++;
+  }
+  const separador = pontoVirgulas > virgulas ? ';' : ',';
+  const linhas = [];
+  let campos = [], campo = '', emAspas = false, numeroLinha = 1, inicioLinha = 1;
+  const fecharLinha = () => { campos.push(campo); campo = ''; linhas.push({ numero: inicioLinha, campos: campos }); campos = []; };
+  for (let i = 0; i < bruto.length; i++) {
+    const ch = bruto[i];
+    if (emAspas) {
+      if (ch === '"') {
+        if (bruto[i + 1] === '"') { campo += '"'; i++; } else emAspas = false;
+      } else { if (ch === '\n') numeroLinha++; campo += ch; }
+    } else if (ch === '"' && campo === '') emAspas = true;
+    else if (ch === separador) { campos.push(campo); campo = ''; }
+    else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && bruto[i + 1] === '\n') i++;
+      fecharLinha(); numeroLinha++; inicioLinha = numeroLinha;
+    } else campo += ch;
+  }
+  if (campo !== '' || campos.length) fecharLinha();
+  return { separador: separador, linhas: linhas.filter(l => l.campos.some(c => String(c).trim() !== '')) };
+}
+function celulaCsvExportar(valor) {
+  let v = String(valor == null ? '' : valor);
+  if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; // nao virar formula no Excel
+  return '"' + v.replace(/"/g, '""') + '"';
+}
+app.get('/api/ficha/:telefone', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = String(req.params.telefone || '').replace(/\D/g, '');
+  if (tel.length < 10) return res.status(400).json({ erro: 'telefone invalido' });
+  try {
+    await garantirFichas();
+    const contato = contatoMesclado(tel);
+    res.json(Object.assign({}, contato, { historico: historicoResumoContato(tel), semBanco: !banco }));
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/ficha', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const norm = normalizarTelefoneBR(corpo.telefone);
+  if (norm.erro) return res.status(400).json({ erro: 'Telefone invalido: ' + norm.erro });
+  const nome = String(corpo.nome == null ? '' : corpo.nome).trim();
+  const interesse = String(corpo.interesse == null ? '' : corpo.interesse);
+  const anotacoes = String(corpo.anotacoes == null ? '' : corpo.anotacoes);
+  if (nome.length > 120) return res.status(400).json({ erro: 'Nome muito longo (maximo 120 letras)' });
+  if (interesse.length > 500) return res.status(400).json({ erro: 'Interesse muito longo (maximo 500 letras)' });
+  if (anotacoes.length > 5000) return res.status(400).json({ erro: 'Anotacoes muito longas (maximo 5000 letras)' });
+  try {
+    await garantirFichas();
+    const registro = await salvarFichaContato(norm.telefone,
+      { nome: nome, interesse: interesse, anotacoes: anotacoes }, operador, 'manual');
+    res.json({ ok: true, semBanco: !banco, ficha: Object.assign({}, contatoMesclado(norm.telefone),
+      { historico: historicoResumoContato(norm.telefone) }), atualizadoEm: registro.atualizadoEm });
+  } catch (e) { res.status(400).json({ erro: 'Nao consegui salvar a ficha: ' + e.message }); }
+});
+app.get('/api/contatos', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirFichas();
+    const contatos = listaContatosMesclada();
+    res.json({ contatos: contatos, total: contatos.length, semBanco: !banco });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/contatos/importar', express.text({ type: ['text/csv', 'text/plain'], limit: '5mb' }), async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const csv = typeof req.body === 'string' ? req.body : String((req.body || {}).csv || '');
+  if (!csv.trim()) return res.status(400).json({ erro: 'Arquivo CSV vazio' });
+  try {
+    await garantirFichas();
+    const analise = analisarCsvContatos(csv);
+    const linhas = analise.linhas;
+    if (!linhas.length) return res.status(400).json({ erro: 'Nenhuma linha no CSV' });
+    const semAcentoSrv = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+    let idxNome = 0, idxTel = 1, primeiraDados = 0;
+    const cab = linhas[0].campos.map(semAcentoSrv);
+    const achouNome = cab.findIndex(c => ['nome', 'name', 'cliente', 'contato'].includes(c));
+    const achouTel = cab.findIndex(c => ['telefone', 'whatsapp', 'celular', 'numero', 'fone', 'phone', 'tel'].includes(c));
+    if (achouNome !== -1 || achouTel !== -1) {
+      primeiraDados = 1;
+      idxNome = achouNome !== -1 ? achouNome : (achouTel === 0 ? 1 : 0);
+      idxTel = achouTel !== -1 ? achouTel : (achouNome === 0 ? 1 : 0);
+    }
+    const dados = linhas.slice(primeiraDados);
+    if (dados.length > 5000)
+      return res.status(400).json({ erro: 'Arquivo grande demais: ' + dados.length + ' linhas (maximo 5000 por vez)' });
+    const relatorio = { ok: true, separador: analise.separador, totalLinhas: dados.length,
+      importados: 0, atualizados: 0, duplicados: 0, ignorados: 0, detalhes: [] };
+    const vistosNoArquivo = new Map();
+    const detalhar = (linha, nome, telBruto, status, motivo) => {
+      if (relatorio.detalhes.length < 1000)
+        relatorio.detalhes.push({ linha: linha, nome: nome, telefone: telBruto, status: status, motivo: motivo });
+    };
+    for (const l of dados) {
+      const nome = String(l.campos[idxNome] || '').trim().slice(0, 120);
+      const telBruto = String(l.campos[idxTel] || '').trim();
+      const norm = normalizarTelefoneBR(telBruto);
+      if (norm.erro) {
+        relatorio.ignorados++; detalhar(l.numero, nome, telBruto, 'ignorado', norm.erro); continue;
+      }
+      const tel = norm.telefone;
+      if (vistosNoArquivo.has(tel)) {
+        relatorio.duplicados++;
+        detalhar(l.numero, nome, telBruto, 'duplicado', 'repetido no arquivo (primeira vez na linha ' + vistosNoArquivo.get(tel) + ')');
+        continue;
+      }
+      vistosNoArquivo.set(tel, l.numero);
+      const fichaExistente = fichasContatos.get(tel);
+      const conversaExistente = conversas.get(tel);
+      try {
+        if (fichaExistente && (fichaExistente.nome || !nome)) {
+          relatorio.duplicados++;
+          detalhar(l.numero, nome, telBruto, 'duplicado', 'ja existe no painel (nome e ficha mantidos)');
+        } else if (fichaExistente || conversaExistente) {
+          await salvarFichaContato(tel, { nome: nome }, operador, 'importacao');
+          relatorio.atualizados++;
+          detalhar(l.numero, nome, telBruto, 'atualizado',
+            conversaExistente && !fichaExistente ? 'ja conversava; ficha criada com o nome do arquivo' : 'nome preenchido a partir do arquivo');
+        } else {
+          await salvarFichaContato(tel, { nome: nome }, operador, 'importacao');
+          relatorio.importados++;
+          detalhar(l.numero, nome, telBruto, 'importado', nome ? 'contato novo (nenhuma mensagem enviada)' : 'contato novo sem nome (nenhuma mensagem enviada)');
+        }
+      } catch (e) {
+        relatorio.ignorados++; detalhar(l.numero, nome, telBruto, 'ignorado', 'erro ao salvar: ' + e.message);
+      }
+    }
+    relatorio.detalhesOmitidos = Math.max(0, relatorio.totalLinhas - relatorio.detalhes.length);
+    res.json(relatorio);
+  } catch (e) { res.status(400).json({ erro: 'Nao consegui importar: ' + e.message }); }
+});
+app.get('/api/contatos/exportar.csv', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirFichas();
+    let mapaEtiquetas = {}, nomesEtiquetasSrv = [];
+    if (banco) {
+      try {
+        await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+        await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+        const r = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
+        for (const l of r.rows) if (l.etiqueta !== null) mapaEtiquetas[l.telefone] = l.etiqueta;
+        const c = await banco.query("SELECT valor FROM config WHERE chave = 'nomesEtiquetas'");
+        if (c.rows.length) { try { nomesEtiquetasSrv = JSON.parse(c.rows[0].valor); } catch (e) {} }
+      } catch (e) { console.log('exportar: erro lendo etiquetas', e.message); }
+    }
+    const linhasCsv = [['nome', 'telefone', 'etiqueta', 'interesse', 'anotacoes', 'tem_conversa', 'ultima_mensagem'].join(';')];
+    for (const contato of listaContatosMesclada()) {
+      const idx = mapaEtiquetas[contato.telefone];
+      linhasCsv.push([
+        celulaCsvExportar(nomeUtilContato(contato.nome, contato.telefone)),
+        celulaCsvExportar(contato.telefone),
+        celulaCsvExportar(idx !== undefined ? (nomesEtiquetasSrv[idx] || ('Etiqueta ' + (idx + 1))) : ''),
+        celulaCsvExportar(contato.interesse),
+        celulaCsvExportar(contato.anotacoes),
+        contato.temConversa ? 'sim' : 'nao',
+        contato.ultimaTs ? new Date(contato.ultimaTs).toISOString() : ''
+      ].join(';'));
+    }
+    res.set('Cache-Control', 'no-store');
+    res.set('Content-Disposition', 'attachment; filename="contatos-vivaz.csv"');
+    res.type('text/csv; charset=utf-8').send('\uFEFF' + linhasCsv.join('\r\n') + '\r\n');
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+// ===== FIM ETAPA 2 (servidor) =====
 app.get('/api/etiquetas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [] });
   try {
@@ -2712,6 +2906,1754 @@ app.post('/api/etiquetas/importar', async (req, res) => {
     if (nomesSub.length) await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+// ===== ETAPA 3: ROBO DE ATENDIMENTO =====
+// Boas-vindas + menu interativo (botoes/lista da API oficial, com fallback
+// de texto numerado) + fora de horario + regras por palavra-chave.
+// SEGURANCA (regra do Guaraci): o robo NASCE DESLIGADO. O padrao e
+// ligado:false sem banco, sem config salva, apos restart e ate se a leitura
+// do banco falhar (nesse caso ele fica desligado e tenta reler depois).
+// NENHUMA mensagem automatica sai ate o Guaraci ligar na tela
+// Configuracoes (so o operador Guaraci Mariano salva a config/liga).
+// Os textos padrao abaixo sao apenas SUGESTAO editavel na tela.
+// Comportamento quando ligado (webhook de mensagem recebida, depois da
+// verificacao de assinatura e do registro da mensagem do cliente):
+//   - lista negra / opt-out ("sair", "parar"...): robo nao responde;
+//   - conversa pausada (cliente pediu corretor ou operador respondeu
+//     manualmente): robo nao responde ate reativar na ficha/conversa;
+//   - janela de 24h vencida (mensagem do cliente com mais de 24h): nao
+//     tenta texto livre (so modelo aprovado, que o robo nao manda);
+//   - fora do horario comercial (America/Sao_Paulo): manda o texto de
+//     fora de horario no maximo 1x a cada 6h por conversa; se o cliente
+//     pedir corretor, pausa mesmo fora de horario;
+//   - "falar com corretor" (botao, lista ou texto): pausa na conversa e
+//     manda o texto de transferencia;
+//   - opcao do menu (botao/lista, numero 1/2 ou titulo): manda a resposta
+//     cadastrada da opcao;
+//   - palavra-chave: manda a resposta da regra (primeira que casar);
+//   - primeira mensagem de conversa nova (ou retorno apos 30 dias sem
+//     falar): boas-vindas 1x (trava persistida por telefone) + menu;
+//   - saudacao/"menu": manda o menu de novo. Outra mensagem sem regra:
+//     robo fica quieto (operador atende, push ja avisou).
+// Dedupe por id da mensagem (memoria + tabela robo_processadas), nao
+// responde a status/echo/a si mesmo. Mensagens do robo entram no
+// historico como operador "Robo", com wamid/status/ticks iguais aos
+// demais envios. Disparo em massa NAO pausa o robo (nao e resposta
+// manual numa conversa); responder na conversa (texto, audio, arquivo
+// ou modelo individual) pausa.
+// Persistencia: Postgres (CREATE/ALTER TABLE IF NOT EXISTS) + espelho em
+// memoria. Sem banco, config/estado valem so ate o restart (e o robo
+// volta DESLIGADO, que e o lado seguro).
+// Rotas novas (autenticadas, atras do exigirSenha + checagem aqui):
+//   GET  /api/robo/config            config atual + dentro/fora de horario
+//   POST /api/robo/config            salva config (so Guaraci; liga/desliga)
+//   GET  /api/robo/conversa/:tel     estado do robo na conversa
+//   POST /api/robo/conversa          {telefone, pausado} pausa/reativa
+//   POST /api/robo/regras            {palavra, resposta} cria/atualiza regra
+//   POST /api/robo/regras/remover    {palavra} apaga regra
+const ROBO_CONFIG_PADRAO = {
+  ligado: false,
+  boasVindas: 'Olá, {{nome}}! 👋 Obrigado por falar com a Vivaz House. Sou o atendimento automático e já vou te ajudar.',
+  menuTexto: 'Como posso te ajudar? Toque em uma opção:',
+  opcoes: [
+    { id: 'comprar', titulo: 'Comprar imóvel', resposta: 'Ótimo! 🏠 Me conta: você procura imóvel em qual bairro e com quantos dormitórios? Um corretor já continua daqui com as melhores opções pra você.' },
+    { id: 'visita', titulo: 'Agendar visita', resposta: 'Perfeito! 📅 Me passa o imóvel que você quer conhecer e o melhor dia e horário pra você, que já deixo a visita encaminhada.' },
+    { id: 'corretor', titulo: 'Falar com corretor', resposta: '' }
+  ],
+  transferencia: 'Certo! 👍 Já chamei um corretor pra continuar seu atendimento por aqui. Só um instante.',
+  foraHorario: 'Olá, {{nome}}! Obrigado pela mensagem. 🌙 Agora estamos fora do horário de atendimento. Assim que voltarmos, um corretor te responde por aqui mesmo.',
+  horario: { dias: [1, 2, 3, 4, 5, 6], inicio: '08:00', fim: '18:00' },
+  regras: []
+};
+let roboConfig = JSON.parse(JSON.stringify(ROBO_CONFIG_PADRAO));
+const roboEstados = new Map(); // telefone -> {pausado,motivo,boasVindasEm,foraHorarioEm}
+const roboIdsProcessados = new Set();
+const roboListaNegraMemoria = new Set(); // espelho da lista negra (vale sem banco)
+const porListaNegraOriginalRobo = porListaNegra;
+porListaNegra = async function (tel, motivo) {
+  roboListaNegraMemoria.add(String(tel || '').replace(/\D/g, ''));
+  return porListaNegraOriginalRobo(tel, motivo);
+};
+const tirarListaNegraOriginalRobo = tirarListaNegra;
+tirarListaNegra = async function (tel, motivo) {
+  // O webhook antigo tira da lista negra quem responde qualquer coisa
+  // (vale pro disparo). Pro robo, a trava so cai se o operador tirar
+  // manualmente, o cliente disser que tem interesse, ou o operador
+  // reativar o robo na ficha da conversa.
+  const m = String(motivo || '');
+  if (m === 'manual' || m.includes('tenho interesse'))
+    roboListaNegraMemoria.delete(String(tel || '').replace(/\D/g, ''));
+  return tirarListaNegraOriginalRobo(tel, motivo);
+};
+let promessaRobo = null;
+let roboBancoOk = false;
+function textoRoboLimpo(v, max) { return String(v == null ? '' : v).slice(0, max || 1000); }
+function horaRoboValida(v, padrao) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(v || ''));
+  return m ? m[1] + ':' + m[2] : padrao;
+}
+function sanitizarConfigRobo(bruta) {
+  const b = (bruta && typeof bruta === 'object') ? bruta : {};
+  const cfg = JSON.parse(JSON.stringify(ROBO_CONFIG_PADRAO));
+  cfg.ligado = b.ligado === true; // so liga com true explicito
+  if (typeof b.boasVindas === 'string') cfg.boasVindas = textoRoboLimpo(b.boasVindas, 1000);
+  if (typeof b.menuTexto === 'string') cfg.menuTexto = textoRoboLimpo(b.menuTexto, 1024);
+  if (typeof b.transferencia === 'string') cfg.transferencia = textoRoboLimpo(b.transferencia, 1000);
+  if (typeof b.foraHorario === 'string') cfg.foraHorario = textoRoboLimpo(b.foraHorario, 1000);
+  if (Array.isArray(b.opcoes)) {
+    cfg.opcoes = ROBO_CONFIG_PADRAO.opcoes.map((padrao, i) => {
+      const o = b.opcoes.find(x => x && x.id === padrao.id) || b.opcoes[i] || {};
+      return {
+        id: padrao.id,
+        titulo: textoRoboLimpo(o.titulo, 20).trim() || padrao.titulo,
+        resposta: typeof o.resposta === 'string' ? textoRoboLimpo(o.resposta, 1000) : padrao.resposta
+      };
+    });
+  }
+  if (b.horario && typeof b.horario === 'object') {
+    if (Array.isArray(b.horario.dias))
+      cfg.horario.dias = [...new Set(b.horario.dias.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
+    cfg.horario.inicio = horaRoboValida(b.horario.inicio, cfg.horario.inicio);
+    cfg.horario.fim = horaRoboValida(b.horario.fim, cfg.horario.fim);
+  }
+  if (Array.isArray(b.regras)) {
+    const vistas = new Set();
+    cfg.regras = [];
+    for (const r of b.regras.slice(0, 100)) {
+      if (!r) continue;
+      const palavra = textoRoboLimpo(r.palavra, 60).trim();
+      const resposta = textoRoboLimpo(r.resposta, 1000).trim();
+      const chave = semAcentoMinusculo(palavra);
+      if (!palavra || !resposta || vistas.has(chave)) continue;
+      vistas.add(chave);
+      cfg.regras.push({ palavra, resposta });
+      if (cfg.regras.length >= 50) break;
+    }
+  }
+  return cfg;
+}
+function garantirRobo() {
+  if (!banco) return Promise.resolve(false);
+  if (promessaRobo) return promessaRobo;
+  promessaRobo = (async () => {
+    await banco.query('CREATE TABLE IF NOT EXISTS robo_config (chave TEXT PRIMARY KEY, valor TEXT)');
+    await banco.query('CREATE TABLE IF NOT EXISTS robo_conversas (telefone TEXT PRIMARY KEY, pausado BOOLEAN, motivo TEXT, boas_vindas_em BIGINT, fora_horario_em BIGINT, atualizado_em BIGINT)');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS pausado BOOLEAN');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS motivo TEXT');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS boas_vindas_em BIGINT');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS fora_horario_em BIGINT');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS atualizado_em BIGINT');
+    await banco.query('CREATE TABLE IF NOT EXISTS robo_processadas (id TEXT PRIMARY KEY, ts BIGINT)');
+    const rc = await banco.query("SELECT valor FROM robo_config WHERE chave='config'");
+    if (rc.rows.length) {
+      try { roboConfig = sanitizarConfigRobo(JSON.parse(rc.rows[0].valor)); }
+      catch (e) { roboConfig = sanitizarConfigRobo(null); console.log('robo: config salva invalida, usando padrao DESLIGADO'); }
+    }
+    const re = await banco.query('SELECT telefone, pausado, motivo, boas_vindas_em, fora_horario_em FROM robo_conversas');
+    for (const l of re.rows) {
+      if (!roboEstados.has(l.telefone)) roboEstados.set(l.telefone, {
+        pausado: l.pausado === true, motivo: l.motivo || '',
+        boasVindasEm: l.boas_vindas_em ? Number(l.boas_vindas_em) : null,
+        foraHorarioEm: l.fora_horario_em ? Number(l.fora_horario_em) : null
+      });
+    }
+    try {
+      await garantirListaNegra();
+      const rn = await banco.query('SELECT telefone FROM lista_negra');
+      for (const l of rn.rows) roboListaNegraMemoria.add(String(l.telefone).replace(/\D/g, ''));
+    } catch (e) {}
+    roboBancoOk = true;
+    console.log('robo: config carregada, ligado =', roboConfig.ligado);
+    return true;
+  })().catch(e => {
+    // Falha de banco = robo DESLIGADO (lado seguro) e tenta reler depois.
+    promessaRobo = null; roboBancoOk = false;
+    console.log('robo: erro lendo banco, robo segue DESLIGADO:', e.message);
+    return false;
+  });
+  return promessaRobo;
+}
+garantirRobo();
+async function salvarConfigRobo() {
+  if (!banco) return false;
+  await garantirRobo();
+  await banco.query("INSERT INTO robo_config (chave, valor) VALUES ('config',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
+    [JSON.stringify(roboConfig)]);
+  roboBancoOk = true;
+  return true;
+}
+function estadoRoboDe(telefone) {
+  if (!roboEstados.has(telefone))
+    roboEstados.set(telefone, { pausado: false, motivo: '', boasVindasEm: null, foraHorarioEm: null });
+  return roboEstados.get(telefone);
+}
+async function salvarEstadoRobo(telefone) {
+  const e = estadoRoboDe(telefone);
+  if (!banco) return;
+  try {
+    await garantirRobo();
+    await banco.query(
+      'INSERT INTO robo_conversas (telefone, pausado, motivo, boas_vindas_em, fora_horario_em, atualizado_em) VALUES ($1,$2,$3,$4,$5,$6) ' +
+      'ON CONFLICT (telefone) DO UPDATE SET pausado=$2, motivo=$3, boas_vindas_em=$4, fora_horario_em=$5, atualizado_em=$6',
+      [telefone, e.pausado, e.motivo || null, e.boasVindasEm, e.foraHorarioEm, Date.now()]);
+  } catch (err) { console.log('robo: erro salvando estado', err.message); }
+}
+async function pausarRobo(telefone, motivo) {
+  const tel = String(telefone || '').replace(/\D/g, '');
+  if (!tel) return;
+  const e = estadoRoboDe(tel);
+  if (e.pausado && e.motivo === motivo) return;
+  e.pausado = true; e.motivo = motivo || '';
+  await salvarEstadoRobo(tel);
+}
+// Chamado quando um operador responde manualmente numa conversa
+// (texto/audio/arquivo/modelo individual). Disparo em massa nao chama.
+function pausarRoboPorOperador(telefone, operador) {
+  pausarRobo(telefone, 'operador assumiu (' + (operador || 'operador') + ')')
+    .catch(e => console.log('robo: erro pausando', e.message));
+}
+function agoraSaoPaulo(agora) {
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', weekday: 'short',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(new Date(agora));
+  const mapa = {};
+  for (const p of partes) mapa[p.type] = p.value;
+  const dias = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return { dia: dias[mapa.weekday], minutos: Number(mapa.hour) * 60 + Number(mapa.minute) };
+}
+function dentroHorarioRobo(agora) {
+  const h = roboConfig.horario;
+  const sp = agoraSaoPaulo(agora || Date.now());
+  const ini = Number(h.inicio.slice(0, 2)) * 60 + Number(h.inicio.slice(3, 5));
+  const fim = Number(h.fim.slice(0, 2)) * 60 + Number(h.fim.slice(3, 5));
+  if (ini === fim) return h.dias.includes(sp.dia); // mesmo horario = dia todo
+  if (ini < fim) return h.dias.includes(sp.dia) && sp.minutos >= ini && sp.minutos < fim;
+  // Horario que vira a noite (ex.: 18:00-02:00): vale o dia em que comeca.
+  if (sp.minutos >= ini) return h.dias.includes(sp.dia);
+  if (sp.minutos < fim) return h.dias.includes((sp.dia + 6) % 7);
+  return false;
+}
+function preencherNomeRobo(texto, nome) {
+  return String(texto || '').replace(/\{\{\s*nome\s*\}\}/gi, arrumarPrimeiroNome(nome));
+}
+async function enviarRobo(telefone, payload, textoHistorico) {
+  try {
+    const resultado = await enviarWhats(payload);
+    const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+    pegarConversa(telefone).mensagens.push({
+      de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Robô',
+      wamid: wamid, status: 'sent', statusTs: Date.now()
+    });
+    try { cacheConversas.ts = 0; } catch (e) {}
+    return true;
+  } catch (e) {
+    pegarConversa(telefone).mensagens.push({
+      de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Robô',
+      status: 'failed', erroStatus: e.message, statusTs: Date.now()
+    });
+    try { cacheConversas.ts = 0; } catch (e2) {}
+    console.log('robo: envio falhou', telefone, e.message);
+    return false;
+  }
+}
+function enviarTextoRobo(telefone, texto, nome) {
+  const corpo = preencherNomeRobo(texto, nome).trim();
+  if (!corpo) return Promise.resolve(false);
+  return enviarRobo(telefone,
+    { messaging_product: 'whatsapp', to: telefone, type: 'text', text: { body: corpo } }, corpo);
+}
+async function enviarMenuRobo(telefone, nome) {
+  const opcoes = roboConfig.opcoes;
+  const corpo = preencherNomeRobo(roboConfig.menuTexto, nome).trim() || 'Como posso te ajudar?';
+  const historico = corpo + '\n' + opcoes.map((o, i) => (i + 1) + ') ' + o.titulo).join('\n');
+  let payload;
+  if (opcoes.length <= 3) {
+    payload = { messaging_product: 'whatsapp', to: telefone, type: 'interactive', interactive: {
+      type: 'button', body: { text: corpo.slice(0, 1024) },
+      action: { buttons: opcoes.map(o => ({ type: 'reply', reply: { id: o.id, title: o.titulo.slice(0, 20) } })) }
+    } };
+  } else {
+    payload = { messaging_product: 'whatsapp', to: telefone, type: 'interactive', interactive: {
+      type: 'list', body: { text: corpo.slice(0, 1024) },
+      action: { button: 'Ver opções', sections: [{ title: 'Opções', rows: opcoes.slice(0, 10).map(o => ({ id: o.id, title: o.titulo.slice(0, 24) })) }] }
+    } };
+  }
+  if (await enviarRobo(telefone, payload, historico)) return true;
+  // Meta recusou o interativo: fallback texto numerado (cliente responde
+  // 1, 2 ou 3 e o robo entende do mesmo jeito).
+  console.log('robo: menu interativo recusado, usando texto numerado', telefone);
+  return enviarTextoRobo(telefone, historico, nome);
+}
+async function roboNaListaNegra(telefone, textoNorm) {
+  if (FRASES_LISTA_NEGRA.includes(textoNorm)) return true;
+  if (roboListaNegraMemoria.has(telefone)) return true;
+  if (!banco) return false;
+  try {
+    await garantirListaNegra();
+    const r = await banco.query('SELECT telefone FROM lista_negra WHERE telefone=$1', [telefone]);
+    return r.rows.length > 0;
+  } catch (e) { return false; }
+}
+const FRASES_CORRETOR = ['falar com corretor', 'falar com um corretor', 'falar com atendente',
+  'falar com humano', 'atendente', 'humano', 'corretor'];
+const SAUDACOES_ROBO = ['oi', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'menu', 'opcoes', 'inicio', 'comecar'];
+async function processarMensagemRobo(info) {
+  const { msg, nome, numeroEmpresa, ultimaClienteAnteriorTs, tinhaConversa } = info;
+  const telefone = String(msg.from || '').replace(/\D/g, '');
+  if (!telefone || telefone.length < 10) return;
+  if (numeroEmpresa && telefone === numeroEmpresa) return; // nao responde a si mesmo
+  if (['system', 'unsupported', 'reaction', 'order', 'request_welcome'].includes(msg.type)) return;
+  // Dedupe por id da mensagem (webhook pode repetir a entrega).
+  if (msg.id) {
+    if (roboIdsProcessados.has(msg.id)) return;
+    roboIdsProcessados.add(msg.id);
+    if (roboIdsProcessados.size > 2000) roboIdsProcessados.delete(roboIdsProcessados.values().next().value);
+    if (banco) {
+      try {
+        await garantirRobo();
+        const r = await banco.query('INSERT INTO robo_processadas (id, ts) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING',
+          [String(msg.id), Date.now()]);
+        if (r.rowCount === 0) return; // ja processada antes de um restart
+      } catch (e) { /* dedupe em memoria ja valeu */ }
+    }
+  }
+  await garantirRobo();
+  if (!roboConfig.ligado) return; // DESLIGADO: zero envio automatico
+  const agora = Date.now();
+  const tsMsg = Number(msg.timestamp) * 1000 || agora;
+  // Janela de 24h: fora dela nao tenta texto livre/interativo.
+  if (agora - tsMsg > 24 * 60 * 60 * 1000) return;
+  let texto = '', opcaoId = '';
+  if (msg.type === 'text') texto = (msg.text && msg.text.body) || '';
+  if (msg.type === 'button') { texto = (msg.button && (msg.button.text || msg.button.payload)) || ''; opcaoId = (msg.button && msg.button.payload) || ''; }
+  if (msg.type === 'interactive') {
+    const br = msg.interactive && msg.interactive.button_reply;
+    const lr = msg.interactive && msg.interactive.list_reply;
+    texto = (br && br.title) || (lr && lr.title) || '';
+    opcaoId = (br && br.id) || (lr && lr.id) || '';
+  }
+  const textoNorm = semAcentoMinusculo(texto);
+  if (await roboNaListaNegra(telefone, textoNorm)) return;
+  const estado = estadoRoboDe(telefone);
+  if (estado.pausado) return;
+  const opcao = roboConfig.opcoes.find(o => o.id === opcaoId) ||
+    roboConfig.opcoes.find(o => semAcentoMinusculo(o.titulo) === textoNorm && textoNorm) ||
+    (/^[123]$/.test(textoNorm) ? roboConfig.opcoes[Number(textoNorm) - 1] : null);
+  const querCorretor = (opcao && opcao.id === 'corretor') ||
+    FRASES_CORRETOR.some(f => textoNorm === f || textoNorm.includes(f));
+  if (!dentroHorarioRobo(agora)) {
+    if (querCorretor) await pausarRobo(telefone, 'cliente pediu corretor');
+    const travaFora = estado.foraHorarioEm && (agora - estado.foraHorarioEm) < 6 * 60 * 60 * 1000;
+    if (!travaFora && roboConfig.foraHorario.trim()) {
+      if (await enviarTextoRobo(telefone, roboConfig.foraHorario, nome)) {
+        estado.foraHorarioEm = agora;
+        await salvarEstadoRobo(telefone);
+      }
+    }
+    return;
+  }
+  if (querCorretor) {
+    await pausarRobo(telefone, 'cliente pediu corretor');
+    await enviarTextoRobo(telefone, roboConfig.transferencia, nome);
+    return;
+  }
+  const trintaDias = 30 * 24 * 60 * 60 * 1000;
+  const conversaNova = !tinhaConversa ||
+    (ultimaClienteAnteriorTs && (agora - ultimaClienteAnteriorTs) > trintaDias);
+  const boasVindasDevidas = conversaNova &&
+    (!estado.boasVindasEm || (agora - estado.boasVindasEm) > trintaDias);
+  if (boasVindasDevidas) {
+    let ok = true;
+    if (roboConfig.boasVindas.trim()) ok = await enviarTextoRobo(telefone, roboConfig.boasVindas, nome);
+    if (ok) {
+      estado.boasVindasEm = agora;
+      await salvarEstadoRobo(telefone);
+      await enviarMenuRobo(telefone, nome);
+    }
+    return;
+  }
+  if (opcao && opcao.resposta.trim()) { await enviarTextoRobo(telefone, opcao.resposta, nome); return; }
+  if (opcao) { await enviarMenuRobo(telefone, nome); return; }
+  const regra = roboConfig.regras.find(r => {
+    const palavra = semAcentoMinusculo(r.palavra);
+    return palavra && textoNorm.includes(palavra);
+  });
+  if (regra) { await enviarTextoRobo(telefone, regra.resposta, nome); return; }
+  if (SAUDACOES_ROBO.includes(textoNorm)) { await enviarMenuRobo(telefone, nome); return; }
+  // Sem regra/opcao: robo fica quieto, operador atende.
+}
+// Webhook: captura antes do handler final registrar (pra saber se a
+// conversa e nova) e processa DEPOIS dele (next() roda o handler final
+// de forma sincrona), pra resposta do robo vir depois no historico.
+// Este middleware fica depois da verificacao de assinatura do webhook.
+app.post('/webhook', (req, res, next) => {
+  let pendentes = [];
+  try {
+    const value = req.body.entry?.[0]?.changes?.[0]?.value;
+    const numeroEmpresa = String((value && value.metadata && value.metadata.display_phone_number) || '').replace(/\D/g, '');
+    for (const msg of (value && value.messages) || []) {
+      const tel = String(msg.from || '').replace(/\D/g, '');
+      const conversa = conversas.get(tel);
+      let ultimaClienteAnteriorTs = null;
+      if (conversa) for (let i = conversa.mensagens.length - 1; i >= 0; i--)
+        if (conversa.mensagens[i].de === 'cliente') { ultimaClienteAnteriorTs = conversa.mensagens[i].ts; break; }
+      const contato = ((value && value.contacts) || []).find(c => c.wa_id === msg.from);
+      pendentes.push({
+        msg, numeroEmpresa,
+        nome: (contato && contato.profile && contato.profile.name) || (conversa && conversa.nome) || tel,
+        tinhaConversa: !!(conversa && conversa.mensagens.length),
+        ultimaClienteAnteriorTs
+      });
+    }
+  } catch (e) { pendentes = []; }
+  next();
+  if (pendentes.length) {
+    // Sequencial: mensagens do mesmo cliente nao se atropelam.
+    (async () => {
+      for (const info of pendentes) {
+        try { await processarMensagemRobo(info); }
+        catch (e) { console.log('robo: erro processando mensagem', e.message); }
+      }
+    })();
+  }
+});
+// Operador respondeu manualmente na conversa -> pausa o robo nela.
+app.use((req, res, next) => {
+  if (req.method === 'POST' && ['/api/enviar', '/api/audio', '/api/arquivo'].includes(req.path)) {
+    const telefone = String((req.body && req.body.telefone) || req.query.telefone || '').replace(/\D/g, '');
+    const operador = req.operador;
+    res.on('finish', () => {
+      if (telefone && res.statusCode < 300) pausarRoboPorOperador(telefone, operador);
+    });
+  }
+  next();
+});
+app.get('/api/robo/config', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  await garantirRobo();
+  res.json({
+    config: roboConfig, semBanco: !banco || !roboBancoOk,
+    dentroHorario: dentroHorarioRobo(Date.now()),
+    souGuaraci: operadorDoPedido(req) === 'Guaraci Mariano'
+  });
+});
+app.post('/api/robo/config', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  if (operador !== 'Guaraci Mariano')
+    return res.status(403).json({ erro: 'Só o Guaraci pode mudar a configuração do robô (inclusive ligar e desligar).' });
+  await garantirRobo();
+  roboConfig = sanitizarConfigRobo(req.body || {});
+  let semBanco = !banco;
+  try { if (banco) await salvarConfigRobo(); }
+  catch (e) { semBanco = true; console.log('robo: erro salvando config', e.message); }
+  console.log('robo: config salva por', operador, '- ligado =', roboConfig.ligado);
+  res.json({ ok: true, config: roboConfig, semBanco });
+});
+app.get('/api/robo/conversa/:telefone', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  await garantirRobo();
+  const tel = String(req.params.telefone || '').replace(/\D/g, '');
+  const e = estadoRoboDe(tel);
+  res.json({ telefone: tel, ligado: roboConfig.ligado, pausado: e.pausado, motivo: e.motivo, boasVindasEm: e.boasVindasEm });
+});
+app.post('/api/robo/conversa', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  await garantirRobo();
+  const tel = String((req.body && req.body.telefone) || '').replace(/\D/g, '');
+  if (!tel) return res.status(400).json({ erro: 'Faltou o telefone' });
+  const e = estadoRoboDe(tel);
+  if (req.body && req.body.pausado === false) roboListaNegraMemoria.delete(tel);
+  e.pausado = !!(req.body && req.body.pausado);
+  e.motivo = e.pausado ? 'pausado por ' + operador : '';
+  await salvarEstadoRobo(tel);
+  res.json({ ok: true, telefone: tel, ligado: roboConfig.ligado, pausado: e.pausado, motivo: e.motivo });
+});
+app.post('/api/robo/regras', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  if (operador !== 'Guaraci Mariano')
+    return res.status(403).json({ erro: 'Só o Guaraci pode mudar as regras do robô.' });
+  await garantirRobo();
+  const palavra = textoRoboLimpo(req.body && req.body.palavra, 60).trim();
+  const resposta = textoRoboLimpo(req.body && req.body.resposta, 1000).trim();
+  if (!palavra || !resposta) return res.status(400).json({ erro: 'Preenche a palavra-chave e a resposta.' });
+  const chave = semAcentoMinusculo(palavra);
+  const existente = roboConfig.regras.find(r => semAcentoMinusculo(r.palavra) === chave);
+  if (existente) { existente.palavra = palavra; existente.resposta = resposta; }
+  else {
+    if (roboConfig.regras.length >= 50) return res.status(400).json({ erro: 'Limite de 50 regras atingido.' });
+    roboConfig.regras.push({ palavra, resposta });
+  }
+  let semBanco = !banco;
+  try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+  res.json({ ok: true, regras: roboConfig.regras, semBanco });
+});
+app.post('/api/robo/regras/remover', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  if (operador !== 'Guaraci Mariano')
+    return res.status(403).json({ erro: 'Só o Guaraci pode mudar as regras do robô.' });
+  await garantirRobo();
+  const chave = semAcentoMinusculo(req.body && req.body.palavra);
+  roboConfig.regras = roboConfig.regras.filter(r => semAcentoMinusculo(r.palavra) !== chave);
+  let semBanco = !banco;
+  try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+  res.json({ ok: true, regras: roboConfig.regras, semBanco });
+});
+// ===== FIM ETAPA 3 ROBO =====
+// ===== ETAPA 4: CAMPANHAS =====
+// Campanhas com modelo aprovado (mesmo fluxo de variaveis/foto do disparo:
+// campos, previa, "Escolher foto" -> media id reutilizado), publico por
+// etiqueta/interesse/todos com contagem ao vivo, agendamento
+// (America/Sao_Paulo) ou envio imediato, SEMPRE com confirmacao do total
+// (o servidor confere o total confirmado contra o publico resolvido na
+// hora de criar; se mudou, recusa e pede confirmacao de novo). Nenhuma
+// campanha nasce ou sai sem acao explicita do operador Guaraci.
+//
+// Envio em lotes com ritmo seguro, um destinatario por vez, no servidor:
+// pausa entre mensagens e pausa maior a cada lote (config interna por
+// variavel de ambiente, com padrao seguro: CAMPANHA_PAUSA_MS=2000,
+// CAMPANHA_LOTE=20, CAMPANHA_PAUSA_LOTE_MS=15000,
+// CAMPANHA_VERIFICACAO_MS=30000). Progresso, pausar/retomar/cancelar na
+// tela. Cada envio reaproveita enviarWhats (trava da lista negra inclusa)
+// e entra no historico da conversa como operador "Campanha", com
+// wamid/status/ticks/horario iguais aos demais envios. Disparo de
+// campanha NAO pausa o robo (nao e resposta manual numa conversa).
+// Erro de conta da Meta (cobranca 131042, conta restrita 131031, token
+// 190, bloqueio 368) PAUSA a campanha sozinho e devolve o destinatario
+// pra fila: nao queima a lista inteira falhando um por um. O operador
+// regulariza e toca em Retomar. Erro individual (numero sem WhatsApp
+// etc.) marca falha com motivo traduzido e segue pro proximo.
+//
+// Opt-out: quem responder SAIR/PARAR (e variacoes claras: descadastrar,
+// cancelar, remover, nao quero receber, stop...) entra na lista de
+// descadastro de campanhas (tabela campanhas_optout), que e separada da
+// lista negra: responder outra coisa depois NAO tira do descadastro
+// (so o operador tira, na tela de Campanhas). Tambem entra na lista
+// negra existente, como ja acontecia. Quem esta descadastrado ou na
+// lista negra nunca recebe campanha: e excluido na criacao e conferido
+// de novo antes de cada envio (inclusive no meio de um disparo em
+// andamento, que marca o pendente como excluido).
+//
+// Publico e uma FOTO do momento da criacao (destinatarios gravados);
+// etiqueta/interesse mudando depois nao altera campanha ja criada ou
+// agendada. Agendamento por verificacao periodica no servidor, sem
+// dependencia nova: se o servidor dormir (Render free) e acordar depois
+// da hora, a campanha dispara atrasada e o relatorio mostra o atraso.
+// Restart no meio do envio: retoma so os pendentes; quem ja recebeu
+// (enviado/entregue/lido, com wamid) nunca recebe de novo
+// (idempotencia por destinatario). Quem estava exatamente "enviando"
+// no instante da queda vira falha visivel ("envio interrompido"), sem
+// reenvio automatico, pra nao duplicar mensagem de marketing.
+// Persistencia: Postgres (CREATE/ALTER TABLE IF NOT EXISTS) + espelho em
+// memoria. Sem banco, funciona em memoria e nao sobrevive a restart
+// (a tela avisa). A entrega depende da cobranca da Meta regularizada
+// (erro 131042): aviso honesto fixo na tela de Campanhas.
+// Rotas novas (autenticadas, atras do exigirSenha + checagem aqui):
+//   GET  /api/campanhas                  lista + relatorio resumido
+//   POST /api/campanhas                  cria (exige total confirmado)
+//   GET  /api/campanhas/opcoes           etiquetas/interesses com totais
+//   GET  /api/campanhas/publico          contagem ao vivo do publico
+//   GET  /api/campanhas/optout           descadastrados
+//   POST /api/campanhas/optout           descadastra manualmente
+//   POST /api/campanhas/optout/remover   tira do descadastro
+//   GET  /api/campanhas/:id              relatorio + destinatarios
+//   POST /api/campanhas/:id/pausar|retomar|cancelar
+const CAMPANHA_PAUSA_MS = Math.min(60000, Math.max(0,
+  Number(process.env.CAMPANHA_PAUSA_MS) >= 0 && process.env.CAMPANHA_PAUSA_MS !== undefined
+    ? Number(process.env.CAMPANHA_PAUSA_MS) : 2000));
+const CAMPANHA_LOTE = Math.min(500, Math.max(1,
+  Number(process.env.CAMPANHA_LOTE) > 0 ? Number(process.env.CAMPANHA_LOTE) : 20));
+const CAMPANHA_PAUSA_LOTE_MS = Math.min(600000, Math.max(0,
+  Number(process.env.CAMPANHA_PAUSA_LOTE_MS) >= 0 && process.env.CAMPANHA_PAUSA_LOTE_MS !== undefined
+    ? Number(process.env.CAMPANHA_PAUSA_LOTE_MS) : 15000));
+const CAMPANHA_VERIFICACAO_MS = Math.min(3600000, Math.max(250,
+  Number(process.env.CAMPANHA_VERIFICACAO_MS) > 0 ? Number(process.env.CAMPANHA_VERIFICACAO_MS) : 30000));
+const campanhasMem = new Map(); // id -> campanha (com destinatarios: [])
+const campanhaPorWamid = new Map(); // wamid -> destinatario
+const optoutMem = new Map(); // telefone -> {telefone,motivo,origem,ts}
+let promessaCampanhas = null;
+let campanhasBancoOk = false;
+let filaCampanhasRodando = false;
+let campanhasCarregando = false;
+
+function garantirCampanhas() {
+  if (!banco) return Promise.resolve(false);
+  if (promessaCampanhas) return promessaCampanhas;
+  campanhasCarregando = true;
+  promessaCampanhas = (async () => {
+    await banco.query('CREATE TABLE IF NOT EXISTS campanhas (id TEXT PRIMARY KEY, nome TEXT, modelo TEXT, idioma TEXT, variaveis TEXT, publico_tipo TEXT, publico_valor TEXT, publico_descricao TEXT, status TEXT, agendada_para BIGINT, iniciada_em BIGINT, concluida_em BIGINT, criada_em BIGINT, criada_por TEXT, atrasada BOOLEAN, atraso_ms BIGINT, motivo_pausa TEXT)');
+    for (const col of ['nome TEXT', 'modelo TEXT', 'idioma TEXT', 'variaveis TEXT', 'publico_tipo TEXT',
+      'publico_valor TEXT', 'publico_descricao TEXT', 'status TEXT', 'agendada_para BIGINT',
+      'iniciada_em BIGINT', 'concluida_em BIGINT', 'criada_em BIGINT', 'criada_por TEXT',
+      'atrasada BOOLEAN', 'atraso_ms BIGINT', 'motivo_pausa TEXT'])
+      await banco.query('ALTER TABLE campanhas ADD COLUMN IF NOT EXISTS ' + col);
+    await banco.query('CREATE TABLE IF NOT EXISTS campanha_destinatarios (id TEXT PRIMARY KEY, campanha_id TEXT, telefone TEXT, nome TEXT, status TEXT, wamid TEXT, erro TEXT, enviado_em BIGINT, status_ts BIGINT, respondido_em BIGINT, tentativas INT)');
+    for (const col of ['campanha_id TEXT', 'telefone TEXT', 'nome TEXT', 'status TEXT', 'wamid TEXT',
+      'erro TEXT', 'enviado_em BIGINT', 'status_ts BIGINT', 'respondido_em BIGINT', 'tentativas INT'])
+      await banco.query('ALTER TABLE campanha_destinatarios ADD COLUMN IF NOT EXISTS ' + col);
+    await banco.query('CREATE INDEX IF NOT EXISTS campanha_dest_campanha_idx ON campanha_destinatarios (campanha_id)');
+    await banco.query('CREATE INDEX IF NOT EXISTS campanha_dest_wamid_idx ON campanha_destinatarios (wamid)');
+    await banco.query('CREATE TABLE IF NOT EXISTS campanhas_optout (telefone TEXT PRIMARY KEY, motivo TEXT, origem TEXT, ts BIGINT)');
+    for (const col of ['motivo TEXT', 'origem TEXT', 'ts BIGINT'])
+      await banco.query('ALTER TABLE campanhas_optout ADD COLUMN IF NOT EXISTS ' + col);
+    const ro = await banco.query('SELECT telefone, motivo, origem, ts FROM campanhas_optout');
+    for (const l of ro.rows) if (!optoutMem.has(l.telefone)) optoutMem.set(l.telefone, {
+      telefone: l.telefone, motivo: l.motivo || '', origem: l.origem || '',
+      ts: l.ts ? Number(l.ts) : null
+    });
+    const rc = await banco.query('SELECT * FROM campanhas');
+    for (const l of rc.rows) {
+      if (campanhasMem.has(l.id)) continue; // memoria mais nova vence
+      let variaveis = {};
+      try { variaveis = JSON.parse(l.variaveis || '{}'); } catch (e) {}
+      campanhasMem.set(l.id, {
+        id: l.id, nome: l.nome || '', modelo: l.modelo || '', idioma: l.idioma || 'pt_BR',
+        variaveis: variaveis, publicoTipo: l.publico_tipo || 'todos',
+        publicoValor: l.publico_valor || '', publicoDescricao: l.publico_descricao || '',
+        status: l.status || 'agendada',
+        agendadaPara: l.agendada_para ? Number(l.agendada_para) : null,
+        iniciadaEm: l.iniciada_em ? Number(l.iniciada_em) : null,
+        concluidaEm: l.concluida_em ? Number(l.concluida_em) : null,
+        criadaEm: l.criada_em ? Number(l.criada_em) : null,
+        criadaPor: l.criada_por || '', atrasada: l.atrasada === true,
+        atrasoMs: l.atraso_ms ? Number(l.atraso_ms) : null,
+        motivoPausa: l.motivo_pausa || '', destinatarios: []
+      });
+    }
+    const rd = await banco.query('SELECT * FROM campanha_destinatarios');
+    for (const l of rd.rows) {
+      const c = campanhasMem.get(l.campanha_id);
+      if (!c || c.destinatarios.some(d => d.id === l.id)) continue;
+      const d = {
+        id: l.id, campanhaId: l.campanha_id, telefone: l.telefone, nome: l.nome || '',
+        status: l.status || 'pendente', wamid: l.wamid || null, erro: l.erro || null,
+        enviadoEm: l.enviado_em ? Number(l.enviado_em) : null,
+        statusTs: l.status_ts ? Number(l.status_ts) : null,
+        respondidoEm: l.respondido_em ? Number(l.respondido_em) : null,
+        tentativas: Number(l.tentativas) || 0
+      };
+      // Restart no meio de um envio: nao reenvia (pode ter chegado).
+      if (d.status === 'enviando') {
+        d.status = 'falha';
+        d.erro = 'Envio interrompido por reinício do servidor. Não foi reenviado para não duplicar a mensagem.';
+        d.statusTs = Date.now();
+        salvarDestinatarioCampanha(d).catch(e => console.log('campanhas: erro marcando interrompido', e.message));
+      }
+      c.destinatarios.push(d);
+      if (d.wamid) campanhaPorWamid.set(d.wamid, d);
+    }
+    for (const c of campanhasMem.values())
+      c.destinatarios.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    campanhasBancoOk = true;
+    console.log('campanhas carregadas:', campanhasMem.size, '| descadastrados:', optoutMem.size);
+    return true;
+  })().then(ok => { campanhasCarregando = false; return ok; }).catch(e => {
+    campanhasCarregando = false;
+    promessaCampanhas = null; campanhasBancoOk = false;
+    console.log('campanhas: erro acessando banco (segue em memoria e tenta de novo):', e.message);
+    return false;
+  });
+  return promessaCampanhas;
+}
+async function salvarCampanha(c) {
+  if (!banco) return;
+  try {
+    if (!campanhasCarregando) await garantirCampanhas();
+    await banco.query(
+      'INSERT INTO campanhas (id, nome, modelo, idioma, variaveis, publico_tipo, publico_valor, publico_descricao, status, agendada_para, iniciada_em, concluida_em, criada_em, criada_por, atrasada, atraso_ms, motivo_pausa) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ' +
+      'ON CONFLICT (id) DO UPDATE SET nome=$2, modelo=$3, idioma=$4, variaveis=$5, publico_tipo=$6, publico_valor=$7, publico_descricao=$8, status=$9, agendada_para=$10, iniciada_em=$11, concluida_em=$12, criada_em=$13, criada_por=$14, atrasada=$15, atraso_ms=$16, motivo_pausa=$17',
+      [c.id, c.nome, c.modelo, c.idioma, JSON.stringify(c.variaveis || {}), c.publicoTipo,
+       String(c.publicoValor == null ? '' : c.publicoValor), c.publicoDescricao, c.status,
+       c.agendadaPara, c.iniciadaEm, c.concluidaEm, c.criadaEm, c.criadaPor,
+       !!c.atrasada, c.atrasoMs, c.motivoPausa || null]);
+  } catch (e) { console.log('campanhas: erro salvando campanha', e.message); }
+}
+async function salvarDestinatarioCampanha(d) {
+  if (!banco) return;
+  try {
+    if (!campanhasCarregando) await garantirCampanhas();
+    await banco.query(
+      'INSERT INTO campanha_destinatarios (id, campanha_id, telefone, nome, status, wamid, erro, enviado_em, status_ts, respondido_em, tentativas) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ' +
+      'ON CONFLICT (id) DO UPDATE SET campanha_id=$2, telefone=$3, nome=$4, status=$5, wamid=$6, erro=$7, enviado_em=$8, status_ts=$9, respondido_em=$10, tentativas=$11',
+      [d.id, d.campanhaId, d.telefone, d.nome || null, d.status, d.wamid, d.erro,
+       d.enviadoEm, d.statusTs, d.respondidoEm, d.tentativas || 0]);
+  } catch (e) { console.log('campanhas: erro salvando destinatario', e.message); }
+}
+async function conjuntoListaNegra() {
+  const conjunto = new Set(roboListaNegraMemoria);
+  if (banco) {
+    try {
+      await garantirListaNegra();
+      const r = await banco.query('SELECT telefone FROM lista_negra');
+      for (const l of r.rows) conjunto.add(String(l.telefone).replace(/\D/g, ''));
+    } catch (e) { console.log('campanhas: erro lendo lista negra', e.message); }
+  }
+  return conjunto;
+}
+async function mapaEtiquetasCampanha() {
+  const mapa = {}, nomes = [];
+  if (banco) {
+    try {
+      await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+      const r = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
+      for (const l of r.rows) if (l.etiqueta !== null && l.etiqueta !== undefined) mapa[l.telefone] = Number(l.etiqueta);
+      const c = await banco.query("SELECT valor FROM config WHERE chave = 'nomesEtiquetas'");
+      if (c.rows.length) { try { nomes.push(...JSON.parse(c.rows[0].valor)); } catch (e) {} }
+    } catch (e) { console.log('campanhas: erro lendo etiquetas', e.message); }
+  }
+  return { mapa: mapa, nomes: nomes };
+}
+// Resolve o publico AGORA: contatos do painel (conversas + importados),
+// filtrados, sem duplicado, sem descadastrado, sem lista negra, so com
+// telefone brasileiro valido. Usado na contagem ao vivo e na criacao.
+async function resolverPublicoCampanha(tipo, valor) {
+  await garantirFichas();
+  await garantirCampanhas();
+  const contatos = listaContatosMesclada();
+  let filtrados = contatos, descricao = 'Todos os contatos do painel';
+  if (tipo === 'etiqueta') {
+    const idx = Number(valor);
+    const { mapa, nomes } = await mapaEtiquetasCampanha();
+    descricao = 'Etiqueta "' + (nomes[idx] || ('Etiqueta ' + (idx + 1))) + '"';
+    filtrados = contatos.filter(c => mapa[c.telefone] === idx);
+  } else if (tipo === 'interesse') {
+    const busca = semAcentoMinusculo(valor);
+    descricao = 'Interesse contendo "' + String(valor || '').trim() + '"';
+    filtrados = contatos.filter(c => busca && semAcentoMinusculo(c.interesse).includes(busca));
+  }
+  const listaNegra = await conjuntoListaNegra();
+  const destinatarios = [], vistos = new Set();
+  const excluidos = { optout: 0, listaNegra: 0, invalidos: 0 };
+  for (const contato of filtrados) {
+    const norm = normalizarTelefoneBR(contato.telefone);
+    if (norm.erro) { excluidos.invalidos++; continue; }
+    const tel = norm.telefone;
+    if (vistos.has(tel)) continue;
+    vistos.add(tel);
+    if (optoutMem.has(tel)) { excluidos.optout++; continue; }
+    if (listaNegra.has(tel)) { excluidos.listaNegra++; continue; }
+    destinatarios.push({ telefone: tel, nome: nomeUtilContato(contato.nome, tel) });
+  }
+  return { destinatarios: destinatarios, excluidos: excluidos,
+    totalBase: filtrados.length, descricao: descricao };
+}
+function resumoCampanha(c) {
+  const r = { total: c.destinatarios.length, pendentes: 0, enviados: 0, entregues: 0,
+    lidos: 0, respondidos: 0, falhas: 0, excluidos: 0, cancelados: 0, processados: 0 };
+  for (const d of c.destinatarios) {
+    if (d.status === 'pendente' || d.status === 'enviando') r.pendentes++;
+    else if (d.status === 'enviado') r.enviados++;
+    else if (d.status === 'entregue') { r.enviados++; r.entregues++; }
+    else if (d.status === 'lido') { r.enviados++; r.entregues++; r.lidos++; }
+    else if (d.status === 'falha') r.falhas++;
+    else if (d.status === 'excluido') r.excluidos++;
+    else if (d.status === 'cancelado') r.cancelados++;
+    if (d.respondidoEm) r.respondidos++;
+  }
+  r.processados = r.total - r.pendentes;
+  const vencida = c.status === 'agendada' && c.agendadaPara && c.agendadaPara <= Date.now();
+  return {
+    id: c.id, nome: c.nome, modelo: c.modelo, idioma: c.idioma,
+    publicoTipo: c.publicoTipo, publicoValor: c.publicoValor,
+    publicoDescricao: c.publicoDescricao, status: c.status,
+    statusExibicao: vencida ? 'atrasada' : c.status,
+    agendadaPara: c.agendadaPara, iniciadaEm: c.iniciadaEm,
+    concluidaEm: c.concluidaEm, criadaEm: c.criadaEm, criadaPor: c.criadaPor,
+    atrasada: !!c.atrasada || !!vencida,
+    atrasoMs: c.atrasoMs || (vencida ? Date.now() - c.agendadaPara : null),
+    motivoPausa: c.motivoPausa || '', relatorio: r,
+    falhasAmostra: c.destinatarios.filter(d => d.status === 'falha').slice(0, 20)
+      .map(d => ({ telefone: d.telefone, nome: d.nome, erro: d.erro }))
+  };
+}
+function esperarCampanha(ms, campanha) {
+  // Pausa fatiada: pausar/cancelar na tela responde rapido mesmo no
+  // meio da pausa maior entre lotes.
+  return new Promise(resolve => {
+    const fim = Date.now() + ms;
+    const passo = () => {
+      if (Date.now() >= fim || (campanha && campanha.status !== 'enviando')) return resolve();
+      setTimeout(passo, Math.min(250, Math.max(1, fim - Date.now())));
+    };
+    passo();
+  });
+}
+const ERROS_CONTA_CAMPANHA = [131042, 131031, 190, 368];
+async function enviarCampanha(c) {
+  let info;
+  try {
+    info = acharModelo(await buscarModelosMeta(false), c.modelo, c.idioma);
+  } catch (e) {
+    c.status = 'pausada';
+    c.motivoPausa = 'Não consegui conferir o modelo na Meta: ' + erroEnvioModelo(e);
+    await salvarCampanha(c);
+    return;
+  }
+  if (!info || (info.status && info.status !== 'APPROVED')) {
+    c.status = 'pausada';
+    c.motivoPausa = !info
+      ? 'O modelo "' + c.modelo + '" não foi achado na conta da Meta. Confere o modelo e toca em Retomar.'
+      : 'O modelo "' + c.modelo + '" não está aprovado na Meta (status: ' + info.status + ').';
+    await salvarCampanha(c);
+    return;
+  }
+  if (!c.iniciadaEm) {
+    c.iniciadaEm = Date.now();
+    if (c.agendadaPara && c.iniciadaEm - c.agendadaPara > Math.max(1000, CAMPANHA_VERIFICACAO_MS * 2)) {
+      c.atrasada = true;
+      c.atrasoMs = c.iniciadaEm - c.agendadaPara;
+    }
+    await salvarCampanha(c);
+  }
+  console.log('campanha enviando:', c.id, c.nome, '(' + c.destinatarios.length + ' destinatarios)');
+  let enviadosNestaRodada = 0;
+  while (c.status === 'enviando') {
+    const d = c.destinatarios.find(x => x.status === 'pendente');
+    if (!d) break;
+    // Opt-out e lista negra conferidos de novo, um a um, na hora do envio.
+    if (optoutMem.has(d.telefone)) {
+      d.status = 'excluido'; d.erro = 'Descadastrado (pediu para sair)'; d.statusTs = Date.now();
+      await salvarDestinatarioCampanha(d);
+      continue;
+    }
+    const listaNegra = await conjuntoListaNegra();
+    if (listaNegra.has(d.telefone)) {
+      d.status = 'excluido'; d.erro = 'Está na lista negra'; d.statusTs = Date.now();
+      await salvarDestinatarioCampanha(d);
+      continue;
+    }
+    const nome = arrumarPrimeiroNome(d.nome);
+    const valores = normalizarValoresModelo({ variaveis: c.variaveis }, info, nome, PRODUTO_PADRAO_MODELO);
+    let montado;
+    try { montado = montarComponentesModelo(info, valores); }
+    catch (e) {
+      c.status = 'pausada'; c.motivoPausa = erroEnvioModelo(e);
+      await salvarCampanha(c);
+      return;
+    }
+    if (montado.faltando.length) {
+      c.status = 'pausada';
+      c.motivoPausa = 'Falta preencher no modelo: ' + montado.faltando.map(v => v.rotulo).join(', ') + '.';
+      await salvarCampanha(c);
+      return;
+    }
+    d.status = 'enviando'; d.tentativas = (d.tentativas || 0) + 1; d.statusTs = Date.now();
+    await salvarDestinatarioCampanha(d);
+    const template = { name: c.modelo, language: { code: info.idioma || c.idioma } };
+    if (montado.components && montado.components.length) template.components = montado.components;
+    const textoHistorico = '[campanha: ' + c.nome + '] [modelo: ' + c.modelo + ']' +
+      (montado.textoFinal ? ' ' + montado.textoFinal : '');
+    try {
+      const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: d.telefone, type: 'template', template: template });
+      d.wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+      d.status = 'enviado'; d.erro = null; d.enviadoEm = Date.now(); d.statusTs = Date.now();
+      if (d.wamid) campanhaPorWamid.set(d.wamid, d);
+      await salvarDestinatarioCampanha(d);
+      pegarConversa(d.telefone, d.nome || undefined).mensagens.push({
+        de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Campanha',
+        wamid: d.wamid, status: 'sent', statusTs: Date.now()
+      });
+    } catch (e) {
+      const codigo = Number(e && e.codigoMeta) || 0;
+      const msg = String((e && e.message) || e || '');
+      if (msg.includes('Lista negra')) {
+        d.status = 'excluido'; d.erro = 'Está na lista negra'; d.statusTs = Date.now();
+        await salvarDestinatarioCampanha(d);
+        continue;
+      }
+      if (ERROS_CONTA_CAMPANHA.includes(codigo)) {
+        // Problema da conta (ex.: cobranca 131042): pausa a campanha e
+        // devolve o destinatario pra fila, sem marcar falha pra todos.
+        d.status = 'pendente'; d.statusTs = Date.now();
+        await salvarDestinatarioCampanha(d);
+        c.status = 'pausada';
+        c.motivoPausa = erroEnvioModelo(e) + ' A campanha foi pausada sozinha para não falhar para todo mundo: regulariza e toca em Retomar.';
+        await salvarCampanha(c);
+        console.log('campanha pausada por erro de conta:', c.id, codigo);
+        return;
+      }
+      d.status = 'falha'; d.erro = erroEnvioModelo(e); d.statusTs = Date.now();
+      await salvarDestinatarioCampanha(d);
+      pegarConversa(d.telefone, d.nome || undefined).mensagens.push({
+        de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Campanha',
+        status: 'failed', erroStatus: d.erro, statusTs: Date.now()
+      });
+    }
+    try { cacheConversas.ts = 0; } catch (e) {}
+    enviadosNestaRodada++;
+    if (c.status !== 'enviando') break;
+    if (!c.destinatarios.some(x => x.status === 'pendente')) break;
+    await esperarCampanha(
+      enviadosNestaRodada % CAMPANHA_LOTE === 0 ? CAMPANHA_PAUSA_LOTE_MS : CAMPANHA_PAUSA_MS, c);
+  }
+  if (c.status === 'enviando' && !c.destinatarios.some(x => x.status === 'pendente' || x.status === 'enviando')) {
+    c.status = 'concluida'; c.concluidaEm = Date.now(); c.motivoPausa = '';
+    await salvarCampanha(c);
+    console.log('campanha concluida:', c.id, c.nome);
+  }
+}
+async function processarFilaCampanhas() {
+  if (filaCampanhasRodando) return;
+  filaCampanhasRodando = true;
+  try {
+    await garantirCampanhas();
+    while (true) {
+      const c = [...campanhasMem.values()].filter(x => x.status === 'enviando')
+        .sort((a, b) => (a.criadaEm || 0) - (b.criadaEm || 0))[0];
+      if (!c) break;
+      await enviarCampanha(c);
+    }
+  } catch (e) { console.log('campanhas: erro na fila de envio', e.message); }
+  finally { filaCampanhasRodando = false; }
+}
+function dispararFilaCampanhas() {
+  processarFilaCampanhas().catch(e => console.log('campanhas: erro disparando fila', e.message));
+}
+async function verificarAgendamentosCampanha() {
+  try {
+    await garantirCampanhas();
+    const agora = Date.now();
+    let mudou = false;
+    for (const c of campanhasMem.values()) {
+      if (c.status === 'agendada' && c.agendadaPara && c.agendadaPara <= agora) {
+        // Servidor dormiu e acordou depois da hora: dispara atrasada,
+        // com o atraso marcado no relatorio (enviarCampanha calcula).
+        c.status = 'enviando';
+        await salvarCampanha(c);
+        mudou = true;
+        console.log('campanha agendada vencida, disparando:', c.id, c.nome);
+      }
+    }
+    // Tambem retoma campanha que estava enviando antes de um restart.
+    if (mudou || [...campanhasMem.values()].some(c => c.status === 'enviando'))
+      dispararFilaCampanhas();
+  } catch (e) { console.log('campanhas: erro verificando agendamentos', e.message); }
+}
+const FRASES_OPTOUT_CAMPANHA = [
+  'sair', 'parar', 'pare', 'descadastrar', 'descadastra', 'cancelar',
+  'remover', 'me remover', 'me remove', 'stop', 'unsubscribe',
+  'sair da lista', 'me tira da lista', 'tirar da lista', 'tira da lista',
+  'nao quero', 'nao quero receber', 'nao quero mais receber',
+  'nao quero mais receber mensagens', 'nao quero receber mensagens',
+  'nao me manda mais', 'nao me mande mais', 'para de me mandar',
+  'bloquear', 'bloquear e denunciar', 'nao tenho interesse'
+];
+function ehOptoutCampanha(texto) {
+  const t = semAcentoMinusculo(texto).replace(/[!?.…,]+$/g, '').trim()
+    .replace(/\s+(por favor|obrigado|obrigada|pfv)$/g, '').trim();
+  return FRASES_OPTOUT_CAMPANHA.includes(t);
+}
+async function registrarOptoutCampanha(telefone, motivo, origem) {
+  const tel = String(telefone || '').replace(/\D/g, '');
+  if (!tel) return null;
+  const registro = { telefone: tel, motivo: String(motivo || '').slice(0, 200),
+    origem: origem || 'resposta do cliente', ts: Date.now() };
+  optoutMem.set(tel, registro);
+  if (banco) {
+    try {
+      await garantirCampanhas();
+      await banco.query(
+        'INSERT INTO campanhas_optout (telefone, motivo, origem, ts) VALUES ($1,$2,$3,$4) ON CONFLICT (telefone) DO UPDATE SET motivo=$2, origem=$3, ts=$4',
+        [tel, registro.motivo, registro.origem, registro.ts]);
+    } catch (e) { console.log('campanhas: erro salvando descadastro', e.message); }
+  }
+  // Quem pediu pra sair nao recebe nem o resto de um disparo em andamento.
+  for (const c of campanhasMem.values()) {
+    if (!['agendada', 'enviando', 'pausada'].includes(c.status)) continue;
+    for (const d of c.destinatarios) {
+      if (d.telefone === tel && d.status === 'pendente') {
+        d.status = 'excluido'; d.erro = 'Descadastrado (pediu para sair)'; d.statusTs = Date.now();
+        await salvarDestinatarioCampanha(d);
+      }
+    }
+  }
+  console.log('campanhas: descadastrado', tel, registro.motivo);
+  return registro;
+}
+async function atualizarStatusDestinatarioCampanha(s) {
+  const wamid = s && s.id;
+  const novoMeta = String((s && s.status) || '').toLowerCase();
+  const mapa = { sent: 'enviado', delivered: 'entregue', read: 'lido', failed: 'falha' };
+  if (!wamid || !mapa[novoMeta]) return;
+  await garantirCampanhas();
+  let d = campanhaPorWamid.get(wamid);
+  if (!d && banco) {
+    try {
+      const r = await banco.query('SELECT * FROM campanha_destinatarios WHERE wamid=$1', [wamid]);
+      if (r.rows.length) {
+        const l = r.rows[0];
+        const c = campanhasMem.get(l.campanha_id);
+        d = c ? c.destinatarios.find(x => x.id === l.id) : null;
+      }
+    } catch (e) {}
+  }
+  if (!d) return;
+  const ordem = { enviado: 1, entregue: 2, lido: 3 };
+  const novo = mapa[novoMeta];
+  if (d.status === 'falha' && novo !== 'falha') return;
+  if (novo === 'falha' && (d.status === 'entregue' || d.status === 'lido')) return;
+  if (novo !== 'falha' && (ordem[novo] || 0) <= (ordem[d.status] || 0) && d.status !== 'enviando') return;
+  const erroInfo = (s.errors || [])[0] || {};
+  d.status = novo;
+  d.statusTs = Number(s.timestamp) * 1000 || Date.now();
+  if (novo === 'falha')
+    d.erro = traduzirErroMeta(erroInfo.code,
+      (erroInfo.error_data && erroInfo.error_data.details) || erroInfo.title || erroInfo.message);
+  else d.erro = null;
+  await salvarDestinatarioCampanha(d);
+}
+async function registrarRespostaCampanha(telefone, texto, tsMsg) {
+  const tel = String(telefone || '').replace(/\D/g, '');
+  if (!tel) return;
+  await garantirCampanhas();
+  // Respondido = primeira resposta do cliente depois do envio da campanha.
+  for (const c of campanhasMem.values()) {
+    for (const d of c.destinatarios) {
+      // Timestamp da Meta tem precisao de segundo: resposta no mesmo
+      // segundo do envio conta (tsMsg pode ficar ate 999ms "antes").
+      if (d.telefone === tel && d.enviadoEm && !d.respondidoEm &&
+          ['enviado', 'entregue', 'lido'].includes(d.status) && tsMsg + 1000 > d.enviadoEm) {
+        d.respondidoEm = Math.max(tsMsg, d.enviadoEm);
+        await salvarDestinatarioCampanha(d);
+      }
+    }
+  }
+  if (ehOptoutCampanha(texto)) {
+    await registrarOptoutCampanha(tel, texto, 'resposta do cliente');
+    // Como ja acontecia, tambem entra na lista negra (bloqueia tudo).
+    try { await porListaNegra(tel, 'opt-out: ' + texto); } catch (e) {}
+  }
+}
+// Webhook das campanhas: status (entregue/lido/falha) por wamid e
+// respostas do cliente (respondidos + opt-out). Fica depois da
+// verificacao de assinatura e processa depois do handler final
+// registrar a mensagem, sem atrasar a resposta 200 pra Meta.
+app.post('/webhook', (req, res, next) => {
+  let statuses = [], mensagens = [];
+  try {
+    const value = req.body.entry?.[0]?.changes?.[0]?.value;
+    statuses = (value && value.statuses) || [];
+    mensagens = (value && value.messages) || [];
+  } catch (e) {}
+  next();
+  if (!statuses.length && !mensagens.length) return;
+  (async () => {
+    for (const s of statuses) {
+      try { await atualizarStatusDestinatarioCampanha(s); }
+      catch (e) { console.log('campanhas: erro atualizando status', e.message); }
+    }
+    for (const msg of mensagens) {
+      try {
+        let texto = '';
+        if (msg.type === 'text') texto = (msg.text && msg.text.body) || '';
+        if (msg.type === 'button') texto = (msg.button && (msg.button.text || msg.button.payload)) || '';
+        if (msg.type === 'interactive')
+          texto = (msg.interactive && msg.interactive.button_reply && msg.interactive.button_reply.title) ||
+            (msg.interactive && msg.interactive.list_reply && msg.interactive.list_reply.title) || '';
+        await registrarRespostaCampanha(msg.from, texto, Number(msg.timestamp) * 1000 || Date.now());
+      } catch (e) { console.log('campanhas: erro registrando resposta', e.message); }
+    }
+  })();
+});
+// "2026-12-31T10:00" (datetime-local) interpretado em America/Sao_Paulo,
+// nao no fuso do servidor nem no do aparelho. ISO com Z/deslocamento
+// tambem e aceito.
+function instanteSaoPaulo(bruto) {
+  const s = String(bruto || '').trim();
+  if (!s) return null;
+  if (/T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$/i.test(s)) {
+    const t = Date.parse(s);
+    return isNaN(t) ? null : t;
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (!m) return null;
+  const comoUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+    Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  const deslocamento = ts => {
+    const partes = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(new Date(ts));
+    const p = {};
+    for (const parte of partes) p[parte.type] = Number(parte.value);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) -
+      Math.floor(ts / 1000) * 1000;
+  };
+  let ts = comoUtc - deslocamento(comoUtc);
+  ts = comoUtc - deslocamento(ts);
+  return ts;
+}
+app.get('/api/campanhas/opcoes', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirFichas();
+    await garantirCampanhas();
+    const contatos = listaContatosMesclada();
+    const { mapa, nomes } = await mapaEtiquetasCampanha();
+    const etiquetas = Array.from({ length: 10 }, (_, i) => ({
+      indice: i, nome: nomes[i] || ('Etiqueta ' + (i + 1)),
+      total: contatos.filter(c => mapa[c.telefone] === i).length
+    }));
+    const porInteresse = new Map();
+    for (const c of contatos) {
+      const interesse = String(c.interesse || '').trim();
+      if (interesse) porInteresse.set(interesse, (porInteresse.get(interesse) || 0) + 1);
+    }
+    const interesses = [...porInteresse.entries()]
+      .map(([interesse, total]) => ({ interesse: interesse, total: total }))
+      .sort((a, b) => b.total - a.total || a.interesse.localeCompare(b.interesse, 'pt-BR'))
+      .slice(0, 50);
+    res.json({ totalContatos: contatos.length, etiquetas: etiquetas,
+      interesses: interesses, descadastrados: optoutMem.size,
+      listaNegra: (await conjuntoListaNegra()).size, semBanco: !banco || !campanhasBancoOk });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.get('/api/campanhas/publico', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tipo = ['todos', 'etiqueta', 'interesse'].includes(req.query.tipo) ? req.query.tipo : 'todos';
+  try {
+    const publico = await resolverPublicoCampanha(tipo, req.query.valor);
+    res.json({ tipo: tipo, descricao: publico.descricao, total: publico.destinatarios.length,
+      totalBase: publico.totalBase, excluidos: publico.excluidos,
+      amostra: publico.destinatarios.slice(0, 10),
+      semBanco: !banco || !campanhasBancoOk });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.get('/api/campanhas/optout', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const lista = [...optoutMem.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    res.json({ descadastrados: lista, total: lista.length, semBanco: !banco || !campanhasBancoOk });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas/optout', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const norm = normalizarTelefoneBR(req.body && req.body.telefone);
+  if (norm.erro) return res.status(400).json({ erro: 'Telefone inválido: ' + norm.erro });
+  try {
+    await garantirCampanhas();
+    const registro = await registrarOptoutCampanha(norm.telefone,
+      String((req.body && req.body.motivo) || 'descadastrado manualmente pelo operador'),
+      'manual pelo operador');
+    res.json({ ok: true, descadastrado: registro });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas/optout/remover', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = String((req.body && req.body.telefone) || '').replace(/\D/g, '');
+  if (!tel) return res.status(400).json({ erro: 'Faltou o telefone' });
+  try {
+    await garantirCampanhas();
+    optoutMem.delete(tel);
+    if (banco) await banco.query('DELETE FROM campanhas_optout WHERE telefone=$1', [tel]);
+    // Tira so do descadastro de campanhas; a lista negra continua como
+    // esta (se o numero estiver nela, tira na tela da lista negra).
+    res.json({ ok: true, telefone: tel });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.get('/api/campanhas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const lista = [...campanhasMem.values()]
+      .sort((a, b) => (b.criadaEm || 0) - (a.criadaEm || 0)).map(resumoCampanha);
+    res.json({ campanhas: lista, total: lista.length,
+      semBanco: !banco || !campanhasBancoOk,
+      ritmo: { pausaMs: CAMPANHA_PAUSA_MS, lote: CAMPANHA_LOTE, pausaLoteMs: CAMPANHA_PAUSA_LOTE_MS } });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const modeloNome = String(corpo.modelo || '').trim();
+  if (!modeloNome) return res.status(400).json({ erro: 'Escolhe o modelo aprovado primeiro.' });
+  const tipo = ['todos', 'etiqueta', 'interesse'].includes(corpo.publicoTipo) ? corpo.publicoTipo : null;
+  if (!tipo) return res.status(400).json({ erro: 'Escolhe o público da campanha (etiqueta, interesse ou todos).' });
+  if (tipo === 'etiqueta' && indiceValido(corpo.publicoValor) === null)
+    return res.status(400).json({ erro: 'Escolhe a etiqueta do público.' });
+  if (tipo === 'interesse' && !String(corpo.publicoValor || '').trim())
+    return res.status(400).json({ erro: 'Escreve o interesse do público (ex.: Mooca, 2 dorms).' });
+  let agendadaPara = null;
+  if (corpo.agendarPara) {
+    agendadaPara = instanteSaoPaulo(corpo.agendarPara);
+    if (!agendadaPara) return res.status(400).json({ erro: 'Data/hora do agendamento inválida. Confere o campo de agendar.' });
+    if (agendadaPara < Date.now() - 60000)
+      return res.status(400).json({ erro: 'Esse horário já passou. Escolhe um horário futuro ou manda enviar agora.' });
+    if (agendadaPara <= Date.now()) agendadaPara = null; // ja venceu (tolerancia de relogio): envia agora
+  }
+  try {
+    await garantirCampanhas();
+    const info = acharModelo(await buscarModelosMeta(false), modeloNome, corpo.idioma);
+    if (!info) return res.status(400).json({
+      erro: 'Não achei o modelo "' + modeloNome + '" na conta da Meta. Atualiza a lista de modelos e escolhe de novo. (código 132001 da Meta)' });
+    if (info.status && info.status !== 'APPROVED') return res.status(400).json({
+      erro: 'O modelo "' + modeloNome + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.' });
+    const variaveis = (corpo.variaveis && typeof corpo.variaveis === 'object' && !Array.isArray(corpo.variaveis))
+      ? corpo.variaveis : {};
+    // Valida o preenchimento com um nome de exemplo; o {{nome}} de
+    // verdade entra um a um, na hora de cada envio.
+    const valoresTeste = normalizarValoresModelo({ variaveis: variaveis }, info, 'Cliente', PRODUTO_PADRAO_MODELO);
+    const montadoTeste = montarComponentesModelo(info, valoresTeste);
+    if (montadoTeste.faltando.length) return res.status(400).json({
+      erro: 'Falta preencher: ' + montadoTeste.faltando.map(v => v.rotulo).join(', ') + '. Preenche os campos do modelo e tenta de novo.',
+      faltando: montadoTeste.faltando.map(v => v.chave) });
+    const publico = await resolverPublicoCampanha(tipo, corpo.publicoValor);
+    if (!publico.destinatarios.length) return res.status(400).json({
+      erro: 'Ninguém vai receber: o público "' + publico.descricao + '" está vazio depois de tirar descadastrados, lista negra e números inválidos.',
+      excluidos: publico.excluidos });
+    // Confirmacao obrigatoria com o total exato: se o publico mudou
+    // desde a contagem mostrada na tela, nao cria e pede confirmacao
+    // de novo com o total novo.
+    if (Number(corpo.confirmadoTotal) !== publico.destinatarios.length)
+      return res.status(409).json({
+        erro: 'O público mudou desde a contagem: agora são ' + publico.destinatarios.length +
+          ' destinatários. Confere e confirma de novo.',
+        totalAtual: publico.destinatarios.length, excluidos: publico.excluidos });
+    const agora = Date.now();
+    const campanha = {
+      id: 'camp_' + agora.toString(36) + crypto.randomBytes(4).toString('hex'),
+      nome: String(corpo.nome || '').trim().slice(0, 120) ||
+        ('Campanha ' + modeloNome + ' — ' + new Date(agora).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })),
+      modelo: modeloNome, idioma: info.idioma || String(corpo.idioma || 'pt_BR'),
+      variaveis: variaveis, publicoTipo: tipo,
+      publicoValor: tipo === 'etiqueta' ? String(Number(corpo.publicoValor)) : String(corpo.publicoValor || '').trim(),
+      publicoDescricao: publico.descricao,
+      status: agendadaPara ? 'agendada' : 'enviando',
+      agendadaPara: agendadaPara, iniciadaEm: null, concluidaEm: null,
+      criadaEm: agora, criadaPor: operador, atrasada: false, atrasoMs: null,
+      motivoPausa: '',
+      destinatarios: []
+    };
+    campanha.destinatarios = publico.destinatarios.map((p, i) => ({
+      id: campanha.id + ':' + String(i).padStart(6, '0') + ':' + p.telefone,
+      campanhaId: campanha.id, telefone: p.telefone, nome: p.nome,
+      status: 'pendente', wamid: null, erro: null, enviadoEm: null,
+      statusTs: null, respondidoEm: null, tentativas: 0
+    }));
+    campanhasMem.set(campanha.id, campanha);
+    await salvarCampanha(campanha);
+    for (const d of campanha.destinatarios) await salvarDestinatarioCampanha(d);
+    console.log('campanha criada por', operador + ':', campanha.id, campanha.nome,
+      campanha.status, campanha.destinatarios.length, 'destinatarios');
+    if (campanha.status === 'enviando') dispararFilaCampanhas();
+    res.json({ ok: true, campanha: resumoCampanha(campanha), excluidos: publico.excluidos,
+      semBanco: !banco || !campanhasBancoOk });
+  } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
+});
+app.get('/api/campanhas/:id', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const c = campanhasMem.get(req.params.id);
+    if (!c) return res.status(404).json({ erro: 'Campanha não encontrada' });
+    res.json({ campanha: resumoCampanha(c),
+      destinatarios: c.destinatarios.slice(0, 1000).map(d => ({
+        telefone: d.telefone, nome: d.nome, status: d.status, erro: d.erro,
+        enviadoEm: d.enviadoEm, respondidoEm: d.respondidoEm })),
+      destinatariosTotal: c.destinatarios.length,
+      semBanco: !banco || !campanhasBancoOk });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas/:id/pausar', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const c = campanhasMem.get(req.params.id);
+    if (!c) return res.status(404).json({ erro: 'Campanha não encontrada' });
+    if (!['enviando', 'agendada'].includes(c.status))
+      return res.status(400).json({ erro: 'Essa campanha não está enviando nem agendada (está ' + c.status + ').' });
+    c.status = 'pausada'; c.motivoPausa = 'Pausada pelo operador.';
+    await salvarCampanha(c);
+    res.json({ ok: true, campanha: resumoCampanha(c) });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas/:id/retomar', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const c = campanhasMem.get(req.params.id);
+    if (!c) return res.status(404).json({ erro: 'Campanha não encontrada' });
+    if (c.status !== 'pausada')
+      return res.status(400).json({ erro: 'Essa campanha não está pausada (está ' + c.status + ').' });
+    c.motivoPausa = '';
+    // Pausada antes da hora agendada volta pra agendada; senao envia ja
+    // (so os pendentes: quem ja recebeu nao recebe de novo).
+    c.status = (!c.iniciadaEm && c.agendadaPara && c.agendadaPara > Date.now()) ? 'agendada' : 'enviando';
+    await salvarCampanha(c);
+    if (c.status === 'enviando') dispararFilaCampanhas();
+    res.json({ ok: true, campanha: resumoCampanha(c) });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/campanhas/:id/cancelar', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirCampanhas();
+    const c = campanhasMem.get(req.params.id);
+    if (!c) return res.status(404).json({ erro: 'Campanha não encontrada' });
+    if (!['agendada', 'enviando', 'pausada'].includes(c.status))
+      return res.status(400).json({ erro: 'Essa campanha já terminou (está ' + c.status + ').' });
+    c.status = 'cancelada'; c.concluidaEm = Date.now(); c.motivoPausa = '';
+    await salvarCampanha(c);
+    for (const d of c.destinatarios) {
+      if (d.status === 'pendente') {
+        d.status = 'cancelado'; d.statusTs = Date.now();
+        await salvarDestinatarioCampanha(d);
+      }
+    }
+    res.json({ ok: true, campanha: resumoCampanha(c) });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+// Agendador: verificacao periodica + uma logo na subida (campanha
+// vencida enquanto o servidor dormia dispara ao acordar; campanha que
+// estava enviando retoma dos pendentes). Nada aqui cria campanha nova:
+// so executa o que o operador ja confirmou.
+garantirCampanhas().then(() => verificarAgendamentosCampanha());
+const timerCampanhas = setInterval(verificarAgendamentosCampanha, CAMPANHA_VERIFICACAO_MS);
+if (timerCampanhas.unref) timerCampanhas.unref();
+// ===== FIM ETAPA 4 CAMPANHAS (servidor) =====
+// ===== ETAPA 5: RELATORIOS (servidor) =====
+// Tela Relatorios completa, calculada dos dados que o painel ja tem:
+// mensagens em memoria (carregadas do Postgres na subida e mantidas ao
+// vivo pelo webhook/envios) e campanhas da etapa 4. Nenhum dado novo e
+// gravado e nenhuma mensagem e enviada por estas rotas.
+//
+// Periodos (America/Sao_Paulo, dias de calendario incluindo hoje):
+//   hoje = hoje 00:00 ate agora; 7d = ultimos 7 dias; 30d = ultimos 30.
+// Definicoes (as mesmas mostradas na tela):
+//   conversa nova = primeira mensagem registrada da conversa (de
+//     qualquer lado) cai no periodo;
+//   respondida = conversa com mensagem do cliente no periodo e resposta
+//     de atendimento (Guaraci ou Robo, que nao falhou) depois dela, ate
+//     agora. Mensagem de campanha NAO conta como resposta, e resposta
+//     que falhou na entrega tambem nao (o cliente nao recebeu);
+//   aguardando agora = ultima mensagem do cliente sem resposta de
+//     atendimento valida depois dela (campanha ou falha nao limpam),
+//     excluindo conversas fechadas pelo operador;
+//   primeira resposta = nas conversas cuja primeira mensagem do cliente
+//     cai no periodo, tempo ate a primeira resposta de atendimento
+//     (Guaraci/Robo) depois dela; media e mediana dessas conversas.
+//     Sem nenhuma conversa assim, o valor e "sem dados" (null), nunca 0;
+//   por operador = Guaraci / Robo / Campanha. Mensagens antigas de
+//     outro operador ou sem operador registrado contam como Guaraci
+//     (operador unico; historico preservado, ninguem mais aparece como
+//     operador ativo);
+//   modelos mais usados = nome lido do historico "[modelo: nome]"
+//     gravado no envio (individual e campanha), no periodo;
+//   campanhas recentes = 5 ultimas campanhas criadas (qualquer data),
+//     resumo igual ao da tela Campanhas.
+// Calculo em uma passada pelas mensagens (ordenando so a conversa que
+// estiver fora de ordem), sem cache: com ~3 mil mensagens e imediato e
+// o numero nunca fica velho. Qualidade do numero continua na rota
+// existente GET /api/qualidade (a tela chama as duas em paralelo); o
+// CSV busca a qualidade na hora pela mesma funcao daquela rota.
+// Rotas novas (autenticadas, atras do exigirSenha + checagem aqui):
+//   GET /api/relatorios?periodo=hoje|7d|30d
+//   GET /api/relatorios/exportar.csv?periodo=hoje|7d|30d
+const PERIODOS_RELATORIO = {
+  hoje: { id: 'hoje', rotulo: 'Hoje', dias: 1 },
+  '7d': { id: '7d', rotulo: 'Últimos 7 dias', dias: 7 },
+  '30d': { id: '30d', rotulo: 'Últimos 30 dias', dias: 30 }
+};
+function periodoRelatorioDe(bruto) {
+  return PERIODOS_RELATORIO[String(bruto || '')] || PERIODOS_RELATORIO['7d'];
+}
+function partesDataSaoPaulo(ts) {
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(new Date(ts));
+  const p = {};
+  for (const parte of partes) p[parte.type] = Number(parte.value);
+  return p;
+}
+function chaveDiaDePartes(ano, mes, dia) {
+  const d = new Date(Date.UTC(ano, mes - 1, dia));
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') +
+    '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function chaveDiaSaoPaulo(ts) {
+  const p = partesDataSaoPaulo(ts);
+  return chaveDiaDePartes(p.year, p.month, p.day);
+}
+// Dias do periodo (chaves AAAA-MM-DD em Sao Paulo) + instante inicial.
+function janelaRelatorio(periodo, agora) {
+  const hoje = partesDataSaoPaulo(agora);
+  const chaves = [];
+  for (let i = periodo.dias - 1; i >= 0; i--)
+    chaves.push(chaveDiaDePartes(hoje.year, hoje.month, hoje.day - i));
+  const inicio = instanteSaoPaulo(chaves[0] + 'T00:00:00');
+  // Limites de cada dia pre-calculados: achar o dia de uma mensagem vira
+  // comparacao de numeros, sem Intl por mensagem (rapido com milhares).
+  const limites = chaves.map(chave => instanteSaoPaulo(chave + 'T00:00:00'));
+  return { inicio: inicio, fim: agora, chaves: chaves, limites: limites };
+}
+function categoriaOperadorRelatorio(operador) {
+  const s = String(operador || '').trim();
+  if (s === 'Robô' || s === 'Robo') return 'Robô';
+  if (s === 'Campanha') return 'Campanha';
+  return 'Guaraci'; // Guaraci Mariano + historico (outro operador/sem registro)
+}
+function ehHistoricaGuaraci(operador) {
+  const s = String(operador || '').trim();
+  return s !== 'Guaraci Mariano' && s !== 'Guaraci' && s !== 'Robô' &&
+    s !== 'Robo' && s !== 'Campanha';
+}
+async function mapaFechadasRelatorio() {
+  if (!banco) return {};
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    const r = await banco.query("SELECT valor FROM config WHERE chave = 'fechadasConversas'");
+    const mapa = r.rows.length ? JSON.parse(r.rows[0].valor) : {};
+    return mapa && typeof mapa === 'object' ? mapa : {};
+  } catch (e) { return {}; }
+}
+function calcularRelatorio(periodo, agora, fechadas) {
+  const janela = janelaRelatorio(periodo, agora);
+  const inicio = janela.inicio, fim = janela.fim;
+  const indiceDiaPorTs = ts => {
+    for (let i = janela.limites.length - 1; i >= 0; i--)
+      if (ts >= janela.limites[i]) return i;
+    return -1;
+  };
+  const porDia = janela.chaves.map(chave => ({
+    data: chave, rotulo: chave.slice(8, 10) + '/' + chave.slice(5, 7),
+    novas: 0, respondidas: 0, recebidas: 0, enviadas: 0
+  }));
+  const resumo = {
+    conversasNovas: 0, novasIniciadasCliente: 0, novasIniciadasPainel: 0,
+    conversasComCliente: 0, conversasRespondidas: 0, percentualRespondidas: null,
+    aguardandoAgora: 0, aguardandoMaisAntigaEm: null, esperaMaisAntigaMs: null,
+    tempoMedioPrimeiraRespostaMs: null, tempoMedianoPrimeiraRespostaMs: null,
+    primeirasRespostas: 0, mensagensRecebidas: 0, mensagensEnviadas: 0,
+    mensagensFalhas: 0,
+    statusEnviadas: { sent: 0, delivered: 0, read: 0, failed: 0, semStatus: 0 }
+  };
+  const operadores = {};
+  for (const nome of ['Guaraci', 'Robô', 'Campanha']) operadores[nome] = {
+    operador: nome, mensagens: 0, conversas: 0, modelos: 0, falhas: 0,
+    respondidas: nome === 'Campanha' ? null : 0,
+    primeirasRespostas: nome === 'Campanha' ? null : 0,
+    tempoMedioPrimeiraRespostaMs: null, historicas: 0,
+    _conversas: new Set(), _respondidas: new Set(), _somaPrimeira: 0
+  };
+  const modelos = new Map();
+  let modelosTotalEnvios = 0;
+  const temposPrimeira = [];
+  const aguardandoLista = [];
+  let totalMensagens = 0, primeiraMensagemEm = null, ultimaMensagemEm = null;
+
+  for (const conversa of conversas.values()) {
+    let msgs = conversa.mensagens.filter(m =>
+      m && (m.de === 'cliente' || m.de === 'eu') &&
+      Number.isFinite(Number(m.ts)) && Number(m.ts) > 0 && Number(m.ts) <= fim);
+    if (!msgs.length) continue;
+    let ordenadas = true;
+    for (let i = 1; i < msgs.length; i++)
+      if (Number(msgs[i].ts) < Number(msgs[i - 1].ts)) { ordenadas = false; break; }
+    if (!ordenadas) msgs = msgs.slice().sort((a, b) => Number(a.ts) - Number(b.ts));
+    totalMensagens += msgs.length;
+    const tsPrimeira = Number(msgs[0].ts), tsUltima = Number(msgs[msgs.length - 1].ts);
+    if (primeiraMensagemEm === null || tsPrimeira < primeiraMensagemEm) primeiraMensagemEm = tsPrimeira;
+    if (ultimaMensagemEm === null || tsUltima > ultimaMensagemEm) ultimaMensagemEm = tsUltima;
+
+    if (tsPrimeira >= inicio) {
+      resumo.conversasNovas++;
+      if (msgs[0].de === 'cliente') resumo.novasIniciadasCliente++;
+      else resumo.novasIniciadasPainel++;
+      const idx = indiceDiaPorTs(tsPrimeira);
+      if (idx >= 0) porDia[idx].novas++;
+    }
+
+    let primeiraClienteTs = null, primeiraRespostaFeita = false;
+    let clienteNoPeriodo = false, clientePendentePeriodo = false;
+    const diasRespondida = new Set();
+    let ultimaClienteTs = null, ultimoAtendimentoTs = null;
+
+    for (const m of msgs) {
+      const ts = Number(m.ts);
+      const noPeriodo = ts >= inicio;
+      if (m.de === 'cliente') {
+        if (primeiraClienteTs === null) primeiraClienteTs = ts;
+        ultimaClienteTs = ts;
+        if (noPeriodo) {
+          clienteNoPeriodo = true;
+          clientePendentePeriodo = true;
+          resumo.mensagensRecebidas++;
+          const idx = indiceDiaPorTs(ts);
+          if (idx >= 0) porDia[idx].recebidas++;
+        }
+        continue;
+      }
+      // Mensagem do painel (de === 'eu').
+      const categoria = categoriaOperadorRelatorio(m.operador);
+      const atendimento = categoria !== 'Campanha' &&
+        String(m.status || '').toLowerCase() !== 'failed';
+      if (atendimento) ultimoAtendimentoTs = ts;
+      if (noPeriodo) {
+        resumo.mensagensEnviadas++;
+        const idx = indiceDiaPorTs(ts);
+        if (idx >= 0) porDia[idx].enviadas++;
+        const status = String(m.status || '').toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(resumo.statusEnviadas, status))
+          resumo.statusEnviadas[status]++;
+        else resumo.statusEnviadas.semStatus++;
+        if (status === 'failed') resumo.mensagensFalhas++;
+        const op = operadores[categoria];
+        op.mensagens++;
+        op._conversas.add(conversa.telefone);
+        if (status === 'failed') op.falhas++;
+        if (categoria === 'Guaraci' && ehHistoricaGuaraci(m.operador)) op.historicas++;
+        const achadoModelo = /\[modelo:\s*([^\]\n]+)\]/.exec(String(m.texto || ''));
+        if (achadoModelo) {
+          const nomeModelo = achadoModelo[1].trim().slice(0, 120);
+          if (nomeModelo) {
+            op.modelos++;
+            modelosTotalEnvios++;
+            let reg = modelos.get(nomeModelo);
+            if (!reg) {
+              reg = { modelo: nomeModelo, total: 0, individual: 0, campanha: 0, robo: 0, falhas: 0 };
+              modelos.set(nomeModelo, reg);
+            }
+            reg.total++;
+            if (categoria === 'Campanha') reg.campanha++;
+            else if (categoria === 'Robô') reg.robo++;
+            else reg.individual++;
+            if (status === 'failed') reg.falhas++;
+          }
+        }
+        if (atendimento && clientePendentePeriodo) {
+          operadores[categoria]._respondidas.add(conversa.telefone);
+          const idxR = indiceDiaPorTs(ts);
+          if (idxR >= 0 && !diasRespondida.has(idxR)) {
+            diasRespondida.add(idxR);
+            porDia[idxR].respondidas++;
+          }
+        }
+      }
+      // Primeira resposta: coorte = primeira mensagem do cliente no
+      // periodo; vale a primeira resposta de atendimento depois dela
+      // (mesmo que a resposta caia num dia seguinte, ate agora).
+      if (atendimento && !primeiraRespostaFeita && primeiraClienteTs !== null &&
+          primeiraClienteTs >= inicio && ts >= primeiraClienteTs) {
+        primeiraRespostaFeita = true;
+        const espera = ts - primeiraClienteTs;
+        temposPrimeira.push(espera);
+        const op = operadores[categoria];
+        op.primeirasRespostas++;
+        op._somaPrimeira += espera;
+      }
+    }
+
+    if (clienteNoPeriodo) {
+      resumo.conversasComCliente++;
+      if (diasRespondida.size) resumo.conversasRespondidas++;
+    }
+    const fechada = !!(fechadas[conversa.telefone] && fechadas[conversa.telefone].fechada);
+    if (!fechada && ultimaClienteTs !== null &&
+        (ultimoAtendimentoTs === null || ultimoAtendimentoTs < ultimaClienteTs)) {
+      aguardandoLista.push({
+        telefone: conversa.telefone, nome: conversa.nome || conversa.telefone,
+        desde: ultimaClienteTs, esperaMs: Math.max(0, agora - ultimaClienteTs)
+      });
+    }
+  }
+
+  aguardandoLista.sort((a, b) => a.desde - b.desde);
+  resumo.aguardandoAgora = aguardandoLista.length;
+  if (aguardandoLista.length) {
+    resumo.aguardandoMaisAntigaEm = aguardandoLista[0].desde;
+    resumo.esperaMaisAntigaMs = aguardandoLista[0].esperaMs;
+  }
+  if (resumo.conversasComCliente > 0)
+    resumo.percentualRespondidas = Math.round(
+      resumo.conversasRespondidas / resumo.conversasComCliente * 1000) / 10;
+  resumo.primeirasRespostas = temposPrimeira.length;
+  if (temposPrimeira.length) {
+    const soma = temposPrimeira.reduce((a, b) => a + b, 0);
+    resumo.tempoMedioPrimeiraRespostaMs = Math.round(soma / temposPrimeira.length);
+    const ordenados = temposPrimeira.slice().sort((a, b) => a - b);
+    const meio = Math.floor(ordenados.length / 2);
+    resumo.tempoMedianoPrimeiraRespostaMs = ordenados.length % 2
+      ? ordenados[meio]
+      : Math.round((ordenados[meio - 1] + ordenados[meio]) / 2);
+  }
+  const porOperador = ['Guaraci', 'Robô', 'Campanha'].map(nome => {
+    const op = operadores[nome];
+    return {
+      operador: op.operador, mensagens: op.mensagens,
+      conversas: op._conversas.size, modelos: op.modelos, falhas: op.falhas,
+      respondidas: op.respondidas === null ? null : op._respondidas.size,
+      primeirasRespostas: op.primeirasRespostas,
+      tempoMedioPrimeiraRespostaMs: op.primeirasRespostas
+        ? Math.round(op._somaPrimeira / op.primeirasRespostas) : null,
+      historicas: op.historicas
+    };
+  });
+  const modelosLista = [...modelos.values()]
+    .sort((a, b) => b.total - a.total || a.modelo.localeCompare(b.modelo, 'pt-BR'))
+    .slice(0, 10);
+  const campanhasRecentes = [...campanhasMem.values()]
+    .sort((a, b) => (b.criadaEm || b.iniciadaEm || 0) - (a.criadaEm || a.iniciadaEm || 0))
+    .slice(0, 5).map(resumoCampanha);
+  return {
+    ok: true,
+    periodo: {
+      id: periodo.id, rotulo: periodo.rotulo, dias: periodo.dias,
+      inicio: inicio, fim: fim, fuso: 'America/Sao_Paulo'
+    },
+    geradoEm: agora,
+    base: {
+      conversas: conversas.size, mensagens: totalMensagens,
+      primeiraMensagemEm: primeiraMensagemEm, ultimaMensagemEm: ultimaMensagemEm,
+      semBanco: !banco || !campanhasBancoOk
+    },
+    resumo: resumo, porDia: porDia, porOperador: porOperador,
+    modelos: modelosLista, modelosTotalTipos: modelos.size,
+    modelosTotalEnvios: modelosTotalEnvios,
+    campanhasRecentes: campanhasRecentes,
+    aguardandoLista: aguardandoLista.slice(0, 10),
+    _aguardandoCompleta: aguardandoLista
+  };
+}
+async function montarRelatorio(periodo) {
+  await garantirCampanhas();
+  const fechadas = await mapaFechadasRelatorio();
+  return calcularRelatorio(periodo, Date.now(), fechadas);
+}
+app.get('/api/relatorios', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const relatorio = await montarRelatorio(periodoRelatorioDe(req.query.periodo));
+    delete relatorio._aguardandoCompleta;
+    res.set('Cache-Control', 'no-store');
+    res.json(relatorio);
+  } catch (e) { res.status(400).json({ erro: 'Nao consegui montar o relatorio: ' + e.message }); }
+});
+// Qualidade do numero: mesma consulta da rota existente /api/qualidade.
+async function buscarQualidadeNumero() {
+  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
+    '?fields=quality_rating,display_phone_number,messaging_limit_tier',
+    { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
+      signal: AbortSignal.timeout(8000) });
+  const dados = await r.json();
+  if (!r.ok) throw new Error((dados.error && dados.error.message) || 'erro ao buscar qualidade');
+  return {
+    qualidade: dados.quality_rating || 'UNKNOWN',
+    numero: dados.display_phone_number || '',
+    limite: dados.messaging_limit_tier || ''
+  };
+}
+function numeroCsvRelatorio(v) {
+  return v === null || v === undefined ? 'sem dados' : String(v);
+}
+app.get('/api/relatorios/exportar.csv', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const periodo = periodoRelatorioDe(req.query.periodo);
+    const rel = await montarRelatorio(periodo);
+    const r = rel.resumo;
+    const linhas = [];
+    const linha = campos => linhas.push(campos.join(';'));
+    linha(['relatorio', 'periodo', 'inicio', 'fim', 'gerado_em', 'fuso']);
+    linha(['Vivaz House', celulaCsvExportar(periodo.rotulo),
+      new Date(rel.periodo.inicio).toISOString(), new Date(rel.periodo.fim).toISOString(),
+      new Date(rel.geradoEm).toISOString(), 'America/Sao_Paulo']);
+    linha([]);
+    linha(['resumo', 'metrica', 'valor']);
+    const metrica = (nome, valor) => linha(['resumo', celulaCsvExportar(nome), numeroCsvRelatorio(valor)]);
+    metrica('conversas_novas', r.conversasNovas);
+    metrica('conversas_novas_iniciadas_cliente', r.novasIniciadasCliente);
+    metrica('conversas_novas_iniciadas_painel', r.novasIniciadasPainel);
+    metrica('conversas_com_mensagem_cliente', r.conversasComCliente);
+    metrica('conversas_respondidas', r.conversasRespondidas);
+    metrica('percentual_respondidas', r.percentualRespondidas);
+    metrica('aguardando_resposta_agora', r.aguardandoAgora);
+    metrica('espera_mais_antiga_ms', r.esperaMaisAntigaMs);
+    metrica('tempo_medio_primeira_resposta_ms', r.tempoMedioPrimeiraRespostaMs);
+    metrica('tempo_mediano_primeira_resposta_ms', r.tempoMedianoPrimeiraRespostaMs);
+    metrica('primeiras_respostas_medidas', r.primeirasRespostas);
+    metrica('mensagens_recebidas', r.mensagensRecebidas);
+    metrica('mensagens_enviadas', r.mensagensEnviadas);
+    metrica('mensagens_falhas', r.mensagensFalhas);
+    metrica('enviadas_status_sent', r.statusEnviadas.sent);
+    metrica('enviadas_status_delivered', r.statusEnviadas.delivered);
+    metrica('enviadas_status_read', r.statusEnviadas.read);
+    metrica('enviadas_status_failed', r.statusEnviadas.failed);
+    metrica('enviadas_sem_status', r.statusEnviadas.semStatus);
+    linha([]);
+    linha(['por_dia', 'data', 'conversas_novas', 'conversas_respondidas',
+      'mensagens_recebidas', 'mensagens_enviadas']);
+    for (const d of rel.porDia)
+      linha(['por_dia', d.data, d.novas, d.respondidas, d.recebidas, d.enviadas]);
+    linha([]);
+    linha(['por_operador', 'operador', 'mensagens', 'conversas', 'modelos', 'falhas',
+      'conversas_respondidas', 'primeiras_respostas', 'tempo_medio_primeira_resposta_ms',
+      'mensagens_historicas_contadas_como_guaraci']);
+    for (const op of rel.porOperador)
+      linha(['por_operador', celulaCsvExportar(op.operador), op.mensagens, op.conversas,
+        op.modelos, op.falhas, numeroCsvRelatorio(op.respondidas),
+        numeroCsvRelatorio(op.primeirasRespostas),
+        numeroCsvRelatorio(op.tempoMedioPrimeiraRespostaMs), op.historicas]);
+    linha([]);
+    linha(['modelo', 'nome', 'total', 'individual', 'campanha', 'robo', 'falhas']);
+    if (!rel.modelos.length) linha(['modelo', 'sem dados', '', '', '', '', '']);
+    for (const m of rel.modelos)
+      linha(['modelo', celulaCsvExportar(m.modelo), m.total, m.individual,
+        m.campanha, m.robo, m.falhas]);
+    linha([]);
+    linha(['campanha_recente', 'nome', 'modelo', 'status', 'criada_em', 'total',
+      'enviados', 'entregues', 'lidos', 'respondidos', 'falhas']);
+    if (!rel.campanhasRecentes.length)
+      linha(['campanha_recente', 'sem dados', '', '', '', '', '', '', '', '', '']);
+    for (const c of rel.campanhasRecentes)
+      linha(['campanha_recente', celulaCsvExportar(c.nome || '(sem nome)'),
+        celulaCsvExportar(c.modelo), celulaCsvExportar(c.statusExibicao || c.status),
+        c.criadaEm ? new Date(c.criadaEm).toISOString() : 'sem dados',
+        c.relatorio.total, c.relatorio.enviados, c.relatorio.entregues,
+        c.relatorio.lidos, c.relatorio.respondidos, c.relatorio.falhas]);
+    linha([]);
+    linha(['qualidade_numero', 'qualidade', 'numero', 'limite']);
+    try {
+      const q = await buscarQualidadeNumero();
+      linha(['qualidade_numero', celulaCsvExportar(q.qualidade),
+        celulaCsvExportar(q.numero), celulaCsvExportar(q.limite)]);
+    } catch (e) {
+      linha(['qualidade_numero', 'sem dados', '', '']);
+    }
+    linha([]);
+    linha(['aguardando_agora', 'telefone', 'nome', 'desde', 'espera_ms']);
+    if (!rel._aguardandoCompleta.length)
+      linha(['aguardando_agora', 'sem dados', '', '', '']);
+    for (const a of rel._aguardandoCompleta)
+      linha(['aguardando_agora', celulaCsvExportar(a.telefone),
+        celulaCsvExportar(a.nome), new Date(a.desde).toISOString(), a.esperaMs]);
+    linha([]);
+    linha(['definicao', 'texto']);
+    const definicoes = [
+      'Periodo em dias de calendario (America/Sao_Paulo), incluindo hoje, ate o momento da geracao.',
+      'Conversa nova: primeira mensagem registrada da conversa (de qualquer lado) dentro do periodo.',
+      'Respondida: mensagem do cliente no periodo com resposta de atendimento (Guaraci ou Robo, sem falha) depois dela. Campanha e resposta que falhou nao contam.',
+      'Aguardando agora: ultima mensagem do cliente sem resposta de atendimento depois dela, fora conversas fechadas.',
+      'Primeira resposta: conversas cuja primeira mensagem do cliente cai no periodo; tempo ate a primeira resposta de atendimento.',
+      'Por operador: mensagens antigas de outro operador ou sem registro contam como Guaraci.',
+      'Modelos: nome lido do historico [modelo: nome] gravado no envio, dentro do periodo (10 mais usados).',
+      'Campanhas recentes: 5 ultimas criadas, qualquer data. Qualidade: valor ao vivo da Meta na geracao do arquivo.'
+    ];
+    for (const texto of definicoes) linha(['definicao', celulaCsvExportar(texto)]);
+    const nomeArquivo = 'relatorio-vivaz-' + periodo.id + '-' +
+      chaveDiaSaoPaulo(rel.geradoEm) + '.csv';
+    res.set('Cache-Control', 'no-store');
+    res.set('Content-Disposition', 'attachment; filename="' + nomeArquivo + '"');
+    res.type('text/csv; charset=utf-8').send('\uFEFF' + linhas.join('\r\n') + '\r\n');
+  } catch (e) { res.status(400).json({ erro: 'Nao consegui exportar o relatorio: ' + e.message }); }
+});
+// ===== FIM ETAPA 5 (servidor) =====
 app.get('/webhook', (req, res) => {
   if (req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === VERIFY_TOKEN) return res.status(200).send(req.query['hub.challenge']);
   res.sendStatus(403);
@@ -2759,7 +4701,7 @@ app.get('/api/conversas', (req, res) => {
       for (let i = c.mensagens.length - 1; i >= 0 && (ultimaClienteTs === null || operador === null); i--) {
         const m = c.mensagens[i];
         if (ultimaClienteTs === null && m.de === 'cliente') ultimaClienteTs = m.ts;
-        if (operador === null && m.de === 'eu') operador = m.operador || 'Guaraci Mariano';
+        if (operador === null && m.de === 'eu') operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
       }
       return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs, operador };
     });
@@ -2803,8 +4745,7 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
 }
 app.post('/api/enviar', async (req, res) => {
   const c = pegarConversa(req.body.telefone);
-const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try {
+  try {
     const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
     const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
     c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
@@ -2833,12 +4774,8 @@ app.post('/api/fechadas', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/api/qualidade', async (req, res) => {
-  try {
-    const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '?fields=quality_rating,display_phone_number,messaging_limit_tier', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-    const dados = await r.json();
-    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar qualidade');
-    res.json({ qualidade: dados.quality_rating || 'UNKNOWN', numero: dados.display_phone_number || '', limite: dados.messaging_limit_tier || '' });
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+  try { res.json(await buscarQualidadeNumero()); }
+  catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.get('/api/modelos', async (req, res) => {
   try {
@@ -3020,7 +4957,7 @@ const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'
 if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
 carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
-app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Corretor Guaraci Mariano — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#008069"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><style>
+app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0b3d2e"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;display:flex;height:100vh;background:#eae6df;color:#111b21;-webkit-font-smoothing:antialiased}
 button{font-family:inherit;transition:background .15s,box-shadow .15s,transform .05s}
@@ -3039,7 +4976,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #btnAguardando{width:100%;box-sizing:border-box;border:1px solid #f3c2c2!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
 #qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
 #coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:8px 14px!important;gap:8px!important;background:#fff}
-#btnOpTodos,#btnOpGuaraci,#btnOpEnzo,#btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
+#btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
 #lista{flex:1;overflow-y:auto;overflow-x:hidden;background:#fff}
 #chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#efeae2}
 .item{padding:10px 14px 0 14px;cursor:pointer;display:flex;align-items:flex-start;gap:13px}
@@ -3164,7 +5101,234 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 .previaModelo{right:0;bottom:calc(100% + 8px);max-width:calc(100vw - 24px)}
 .modal{padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom))}
 }
-</style></head><body>
+/* ===== ETAPA 1: visual de plataforma (Vivaz House) =====
+   SPA na pagina atual: menu lateral (desktop) / inferior (celular),
+   telas por data-tela no body, atendimento em 3 colunas no desktop.
+   Nenhum id/funcao existente muda; scripts injetados seguem intactos. */
+:root{--vh-verde:#0b3d2e;--vh-verde2:#0e5c46;--vh-dourado:#c9a227;--vh-fundo:#f4f1ea}
+body{height:100dvh;max-width:100vw;overflow-x:hidden}
+#menuPlataforma{width:216px;flex-shrink:0;background:linear-gradient(180deg,#0b3d2e,#07271e);color:#fff;display:flex;flex-direction:column;padding:18px 12px 14px;gap:4px;z-index:26;overflow-y:auto}
+.marcaVivaz{display:flex;align-items:center;gap:11px;padding:2px 8px 16px;border-bottom:1px solid rgba(255,255,255,.14);margin-bottom:14px}
+.marcaSimbolo{width:42px;height:42px;border-radius:12px;border:2px solid var(--vh-dourado);color:var(--vh-dourado);font-weight:800;font-size:16px;display:flex;align-items:center;justify-content:center;letter-spacing:.5px;flex-shrink:0;background:rgba(255,255,255,.05)}
+.marcaNome{font-weight:800;font-size:16px;letter-spacing:.6px;line-height:1.15}
+.marcaSub{font-size:11.5px;color:#9fc3b4;margin-top:2px}
+.itemMenu{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;background:transparent;color:#cfe3d9;padding:12px;border-radius:12px;font-size:15px;font-weight:600;text-align:left;position:relative}
+.itemMenu svg{width:22px;height:22px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.itemMenu:hover{background:rgba(255,255,255,.08);color:#fff}
+.itemMenu.ativo{background:rgba(255,255,255,.13);color:#fff;box-shadow:inset 3px 0 0 var(--vh-dourado)}
+.badgeMenu{display:none;margin-left:auto;background:#25d366;color:#06301f;border-radius:999px;min-width:22px;height:22px;padding:0 6px;font-size:12px;font-weight:800;align-items:center;justify-content:center}
+.menuRodape{margin-top:auto;padding:12px 8px 2px;border-top:1px solid rgba(255,255,255,.14);font-size:12px;color:#9fc3b4;line-height:1.5}
+.menuRodape b{color:#fff}
+#coluna{width:350px;max-width:none}
+#fichaCliente{width:292px;flex-shrink:0;background:#fff;border-left:1px solid #d1d7db;overflow-y:auto;overflow-x:hidden;padding:20px 18px}
+.fichaTitulo{font-size:12px;font-weight:800;letter-spacing:1.2px;color:#8696a0;text-transform:uppercase;margin-bottom:16px}
+.fichaVazia{color:#667781;font-size:14px;line-height:1.55;background:var(--vh-fundo);border-radius:12px;padding:16px}
+.fichaAvatar{width:64px;height:64px;border-radius:50%;background:var(--vh-verde2);color:#fff;font-size:26px;font-weight:700;display:flex;align-items:center;justify-content:center;margin-bottom:12px}
+.fichaNome{font-size:19px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.fichaTelefone{color:#667781;font-size:14px;margin:3px 0 14px}
+.fichaLinha{border-top:1px solid #e9edef;padding:11px 0}
+.fichaRotulo{font-size:11.5px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:#8696a0;margin-bottom:4px}
+.fichaValor{font-size:14.5px;color:#111b21;overflow-wrap:anywhere;line-height:1.45}
+.fichaChip{display:inline-block;color:#fff;font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px}
+.fichaNota{margin-top:16px;background:var(--vh-fundo);border-radius:12px;padding:13px 14px;font-size:13px;color:#54656f;line-height:1.55}
+.telaPlataforma{display:none;flex:1;min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--vh-fundo);padding:28px}
+body[data-tela="campanhas"] #telaCampanhas,body[data-tela="contatos"] #telaContatos,body[data-tela="relatorios"] #telaRelatorios,body[data-tela="configuracoes"] #telaConfiguracoes{display:block}
+body[data-tela="funil"] #telaFunil{display:block}
+body:not([data-tela="atendimento"]) #coluna,body:not([data-tela="atendimento"]) #chat,body:not([data-tela="atendimento"]) #fichaCliente{display:none!important}
+#telaFunil{padding:0;overflow:hidden}
+#quadroFunil{width:100%;height:100%;border:0;display:block;background:#eae6df}
+.telaCabecalho{max-width:880px;margin:0 auto 18px}
+.telaCabecalho h1{margin:0;font-size:26px;color:var(--vh-verde)}
+.telaCabecalho p{margin:6px 0 0;color:#667781;font-size:14.5px;line-height:1.55}
+.cartaoTela{background:#fff;border-radius:16px;padding:22px;box-shadow:0 1px 4px rgba(11,20,26,.1);max-width:880px;margin:0 auto 16px}
+.cartaoTela h2{margin:0 0 8px;font-size:18px;color:var(--vh-verde)}
+.cartaoTela p{color:#54656f;font-size:14.5px;line-height:1.6;margin:0 0 14px}
+.seloBreve{display:inline-block;background:#fdf3d7;color:#7a5c00;border:1px solid #ecd27a;font-size:12px;font-weight:800;border-radius:999px;padding:3px 10px;margin-bottom:12px}
+.botaoTela{background:var(--vh-verde2);border-radius:999px;padding:12px 20px;font-size:14.5px;margin:0 8px 8px 0}
+.botaoTela.secundario{background:#eef2f0;color:var(--vh-verde)}
+.gradeNumeros{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.numeroCartao{background:var(--vh-fundo);border-radius:14px;padding:16px}
+.numeroCartao .valor{font-size:28px;font-weight:800;color:var(--vh-verde)}
+.numeroCartao .rotulo{font-size:13px;color:#667781;margin-top:2px;line-height:1.4}
+#buscaContatos{width:100%;box-sizing:border-box;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:12px 14px;font-size:15px;margin-bottom:12px}
+#buscaContatos:focus{background:#fff;border-color:#00a884;outline:none}
+.linhaContato{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;background:#fff;color:#111b21;text-align:left;padding:11px 8px;border-bottom:1px solid #e9edef;border-radius:0;font-weight:400}
+.linhaContato:hover{background:#f5f6f6}
+.linhaContato .avatar{width:42px;height:42px;font-size:17px}
+.contatoNome{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.contatoNumero{color:#667781;font-size:13px;margin-top:1px}
+@media(max-width:1280px){#menuPlataforma{width:196px}#coluna{width:330px}#fichaCliente{width:262px}}
+@media(max-width:1100px){
+#menuPlataforma{width:78px;padding:14px 8px}
+.marcaVivaz{justify-content:center;padding:2px 0 14px}.marcaTexto,.menuRodape{display:none}
+.itemMenu{flex-direction:column;gap:4px;font-size:10.5px;padding:10px 2px;text-align:center;justify-content:center}
+.itemMenu.ativo{box-shadow:inset 0 -3px 0 var(--vh-dourado)}
+.badgeMenu{position:absolute;top:4px;right:8px;margin:0}
+#coluna{width:302px}
+}
+@media(max-width:1024px){#fichaCliente{display:none}}
+@media(max-width:768px){
+#menuPlataforma{position:fixed;left:0;right:0;bottom:0;top:auto;width:auto;flex-direction:row;padding:6px calc(6px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left));gap:2px;overflow:visible;box-shadow:0 -2px 12px rgba(11,20,26,.25)}
+.marcaVivaz,.menuRodape{display:none}
+.itemMenu{flex:1;min-width:0;flex-direction:column;gap:3px;font-size:10px;padding:7px 1px;text-align:center;justify-content:center;border-radius:10px}
+.itemMenu svg{width:21px;height:21px}
+.itemMenu.ativo{box-shadow:inset 0 3px 0 var(--vh-dourado)}
+.badgeMenu{top:2px;right:calc(50% - 22px)}
+body.chat-aberto #menuPlataforma{display:none}
+#coluna{width:100%;max-width:none}
+#lista{padding-bottom:calc(78px + env(safe-area-inset-bottom))}
+.telaPlataforma{padding:18px 14px calc(92px + env(safe-area-inset-bottom))}
+#telaFunil{padding:0 0 calc(62px + env(safe-area-inset-bottom))}
+.telaCabecalho h1{font-size:22px}
+.cartaoTela{padding:18px 16px}
+}
+
+/* ===== ETAPA 2: ficha editavel + contatos ===== */
+.fichaCampo{width:100%;box-sizing:border-box;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:10px 12px;font-size:15px;font-family:inherit;color:#111b21;margin:2px 0 4px}
+.fichaCampo:focus{background:#fff;border-color:#00a884;outline:none}
+.fichaCampo:disabled{opacity:.55}
+textarea.fichaAnotacoes{resize:vertical;min-height:84px;line-height:1.45}
+.btnSalvarFicha{width:100%;background:var(--vh-verde2);border-radius:999px;padding:12px 16px;font-size:15px;font-weight:700;margin-top:12px}
+.btnSalvarFicha:disabled{opacity:.55}
+.fichaFeedback{font-size:13px;line-height:1.45;margin-top:8px;min-height:18px}
+.fichaFeedback.ok{color:#0e5c46;font-weight:600}
+.fichaFeedback.aviso{color:#7a5c00}
+.fichaFeedback.erro{color:#b3261e;font-weight:600}
+.fichaHistoricoItem{font-size:13px;color:#3b4a54;background:var(--vh-fundo);border-radius:8px;padding:7px 9px;margin-top:6px;line-height:1.4;overflow-wrap:anywhere}
+#btnFichaMobile{display:none;background:#eef2f0;color:var(--vh-verde);border-radius:999px;padding:9px 14px;font-size:14px;font-weight:700}
+.fecharFicha{display:none;background:#eef2f0;color:var(--vh-verde);border-radius:999px;padding:7px 13px;font-size:13px;font-weight:700;float:right}
+.barraContatos{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.barraContatos .botaoTela{margin:0}
+a.botaoExportar{display:inline-block;text-decoration:none;color:#fff}
+#filtroEtiquetaContatos{box-sizing:border-box;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:12px 14px;font-size:15px;font-family:inherit;color:#111b21;margin-bottom:12px;width:100%}
+#filtroEtiquetaContatos:focus{background:#fff;border-color:#00a884;outline:none}
+.seloSemConversa{display:inline-block;background:#fdf3d7;color:#7a5c00;border:1px solid #ecd27a;font-size:11px;font-weight:800;border-radius:999px;padding:2px 8px;vertical-align:middle}
+.contatoInteresse{color:#0e5c46;font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#relatorioImportacao{display:none;background:var(--vh-fundo);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+.relatorioResumo{font-size:14.5px;line-height:1.55;color:#111b21}
+.relatorioDetalhes{margin-top:10px;max-height:280px;overflow-y:auto}
+.relatorioLinha{font-size:13.5px;line-height:1.5;padding:6px 0;border-top:1px solid #e3ded2;overflow-wrap:anywhere}
+@media(max-width:1024px){
+#btnFichaMobile{display:inline-block}
+.fecharFicha{display:inline-block}
+body.ficha-aberta #fichaCliente{display:block;position:fixed;top:0;right:0;bottom:0;width:min(350px,94vw);z-index:40;box-shadow:-8px 0 28px rgba(11,20,26,.3);padding-top:calc(20px + env(safe-area-inset-top))}
+}
+
+/* ETAPA 3: robo de atendimento */
+.roboAviso{border-radius:12px;padding:13px 15px;font-size:15px;font-weight:700;margin:0 0 14px;line-height:1.45}
+.roboAviso.desligado{background:#fff4e0;color:#8a5a00;border:1px solid #f0d9a8}
+.roboAviso.ligado{background:#e2f4e8;color:#0b5c34;border:1px solid #a9dcbc}
+.roboLiga{display:flex;gap:10px;align-items:flex-start;background:#f4f1ea;border:1px solid #e3ddd0;border-radius:12px;padding:13px 15px;font-size:14.5px;line-height:1.5;cursor:pointer;margin-bottom:12px}
+.roboLiga input{width:22px;height:22px;flex-shrink:0;margin-top:1px;accent-color:#0b7a4b}
+.roboDica{color:#54656f;font-size:13.5px;line-height:1.55;margin:8px 0}
+.roboRotulo{display:block;font-size:13px;font-weight:700;color:#3b4a54;margin:14px 0 6px}
+.campoRobo{width:100%;box-sizing:border-box;padding:11px 13px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;background:#fff;color:#111b21}
+.campoRobo:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
+textarea.campoRobo{resize:vertical;line-height:1.45}
+.roboGrade{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
+@media(max-width:900px){.roboGrade{grid-template-columns:1fr}}
+.roboDias{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:15px}
+.roboDias label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.roboDias input{width:19px;height:19px;accent-color:#0b7a4b}
+.roboHoras{display:flex;gap:18px;flex-wrap:wrap;margin-top:10px;font-size:15px;align-items:center}
+.roboHora{width:140px;display:inline-block}
+.roboRegra{display:grid;grid-template-columns:200px 1fr auto;gap:10px;margin-bottom:10px;align-items:start}
+@media(max-width:700px){.roboRegra{grid-template-columns:1fr}}
+.roboRegra button{background:#eef2f0;color:#b3261e;border:0;border-radius:999px;padding:11px 15px;font-weight:700;cursor:pointer;font-family:inherit}
+#roboFicha{margin-top:14px;border-top:1px solid #e9edef;padding-top:12px}
+.roboFichaTexto{font-size:13.5px;line-height:1.5;color:#3b4a54;margin-bottom:9px}
+.btnRoboFicha{width:100%;border:0;border-radius:999px;padding:11px 14px;font-weight:700;cursor:pointer;font-family:inherit;background:#eef2f0;color:#0b3d2e;font-size:14px}
+.btnRoboFicha.reativar{background:#0b7a4b;color:#fff}
+#btnRoboConversa{border:0;border-radius:999px;padding:8px 12px;font-weight:700;cursor:pointer;font-family:inherit;background:#eef2f0;color:#0b3d2e;font-size:13px;white-space:nowrap}
+
+/* ETAPA 4: campanhas */
+.campanhaAviso{border-radius:12px;padding:13px 15px;font-size:14.5px;line-height:1.55;margin:0 0 14px;background:#fff4e0;color:#7a5200;border:1px solid #f0d9a8}
+.campanhaRotulo{display:block;font-size:13px;font-weight:700;color:#3b4a54;margin:14px 0 6px}
+.campoCampanha{width:100%;box-sizing:border-box;padding:11px 13px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;background:#fff;color:#111b21}
+.campoCampanha:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
+#modeloCampanhaBtn{background:#fff;color:#111b21;border:1px solid #d1d7db;font-weight:600;border-radius:8px;width:100%;box-sizing:border-box;text-align:left}
+#listaModelosCampanha{margin-top:6px}
+#listaModelosCampanha button{width:100%;box-sizing:border-box}
+#previaModeloCampanha{display:none;background:#d9fdd3;color:#111b21;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
+#variaveisModeloCampanha{display:none;margin-top:10px;background:#fff;border:2px solid #00a884;border-radius:12px;padding:12px}
+#variaveisModeloCampanha .tituloVariaveis{font-weight:700;font-size:13px;color:#008069;margin-bottom:8px}
+#variaveisModeloCampanha label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
+#variaveisModeloCampanha label.btnEscolherMidia{display:inline-block;color:#fff;margin:0}
+#variaveisModeloCampanha input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
+.campanhaContagem{background:var(--vh-fundo);border-radius:12px;padding:13px 15px;font-size:15px;line-height:1.55;margin-top:14px}
+.campanhaContagem b{font-size:19px;color:var(--vh-verde)}
+.campanhaQuando{display:flex;gap:18px;flex-wrap:wrap;margin-top:6px;font-size:15px}
+.campanhaQuando label{display:flex;align-items:center;gap:7px;cursor:pointer}
+.campanhaQuando input{width:19px;height:19px;accent-color:#0b7a4b}
+#campanhaQuandoData{margin-top:10px;max-width:320px}
+.campanhaItem{border:1px solid #e9edef;border-radius:14px;padding:16px;margin-bottom:14px;background:#fff}
+.campanhaItem h3{margin:0 0 4px;font-size:16.5px;color:var(--vh-verde);overflow-wrap:anywhere}
+.campanhaMeta{color:#667781;font-size:13.5px;line-height:1.55}
+.seloCampanha{display:inline-block;font-size:12px;font-weight:800;border-radius:999px;padding:3px 10px;vertical-align:middle;margin-left:8px}
+.seloCampanha.agendada{background:#e3f2fd;color:#0d47a1}
+.seloCampanha.enviando{background:#e2f4e8;color:#0b5c34}
+.seloCampanha.pausada{background:#fff4e0;color:#8a5a00}
+.seloCampanha.concluida{background:#e8f5e9;color:#1b5e20}
+.seloCampanha.cancelada{background:#fdecea;color:#b3261e}
+.seloCampanha.atrasada{background:#fdecea;color:#b3261e}
+.barraCampanhaFundo{height:12px;background:#e9edef;border-radius:6px;margin:12px 0 6px;overflow:hidden}
+.barraCampanha{height:100%;background:#25d366;transition:width .3s}
+.campanhaNumeros{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:9px;margin-top:12px}
+.campanhaNumero{background:var(--vh-fundo);border-radius:11px;padding:10px 12px}
+.campanhaNumero .valor{font-size:21px;font-weight:800;color:var(--vh-verde)}
+.campanhaNumero .rotulo{font-size:12px;color:#667781;margin-top:1px;line-height:1.35}
+.campanhaAcoes{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.campanhaAcoes button{border-radius:999px;padding:10px 16px;font-size:14px;font-weight:700}
+.btnPausarCampanha{background:#fb8c00}
+.btnRetomarCampanha{background:#0b7a4b}
+.btnCancelarCampanha{background:#eef2f0;color:#b3261e}
+.btnFalhasCampanha{background:#eef2f0;color:var(--vh-verde)}
+.campanhaFalhas{display:none;margin-top:12px;background:#fdf3f2;border:1px solid #f5c6c2;border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.55;overflow-wrap:anywhere}
+.campanhaPausaMotivo{background:#fff4e0;border:1px solid #f0d9a8;color:#7a5200;border-radius:12px;padding:11px 13px;font-size:14px;line-height:1.5;margin-top:12px}
+.linhaOptout{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 2px;border-bottom:1px solid #e9edef}
+.linhaOptout .motivo{color:#667781;font-size:13.5px;margin-top:2px;overflow-wrap:anywhere}
+.btnRemoverOptout{background:#54656f;border-radius:999px;padding:8px 14px;font-size:13.5px;flex-shrink:0}
+
+/* ETAPA 5: relatorios */
+.barraRelatorios{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.btnPeriodo{background:#eef2f0;color:var(--vh-verde);border-radius:999px;padding:11px 18px;font-size:14.5px;font-weight:700}
+.btnPeriodo.ativo{background:var(--vh-verde2);color:#fff}
+.barraRelatorios .botaoTela{margin:0}
+.barraRelatorios a.botaoTela{display:inline-block;text-decoration:none;color:#fff}
+#relatorioPeriodoTexto{color:#667781;font-size:13.5px;line-height:1.55;margin:0 0 14px}
+.numeroCartao .valor.semDados{font-size:19px;color:#8696a0;padding-top:6px}
+.numeroCartao .detalhe{font-size:12.5px;color:#8696a0;margin-top:3px;line-height:1.4}
+.tabelaRelatorio{width:100%;border-collapse:collapse;font-size:14px}
+.tabelaRelatorio th{text-align:left;color:#8696a0;font-size:11.5px;text-transform:uppercase;letter-spacing:.6px;padding:8px 6px;border-bottom:2px solid #e9edef}
+.tabelaRelatorio td{padding:9px 6px;border-bottom:1px solid #e9edef;color:#111b21;vertical-align:top}
+.tabelaRelatorio td.num,.tabelaRelatorio th.num{text-align:right;font-variant-numeric:tabular-nums}
+.rolagemTabela{overflow-x:auto}
+.relatorioSemDados{color:#667781;font-size:14.5px;background:var(--vh-fundo);border-radius:12px;padding:14px 16px;line-height:1.55}
+.linhaModelo{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #e9edef}
+.linhaModelo:last-child{border-bottom:0}
+.modeloNome{font-weight:600;font-size:14.5px;overflow-wrap:anywhere;min-width:0}
+.modeloDetalhe{color:#667781;font-size:12.5px;margin-top:1px}
+.barraModeloFundo{flex:1;min-width:60px;height:10px;background:#e9edef;border-radius:5px;overflow:hidden}
+.barraModelo{height:100%;background:var(--vh-dourado)}
+.modeloTotal{font-weight:800;color:var(--vh-verde);font-size:16px;min-width:34px;text-align:right}
+.linhaAguardando{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;background:#fff;color:#111b21;text-align:left;padding:11px 8px;border-bottom:1px solid #e9edef;border-radius:0;font-weight:400}
+.linhaAguardando:hover{background:#f5f6f6}
+.esperaAguardando{margin-left:auto;color:#b3261e;font-weight:700;font-size:13.5px;white-space:nowrap}
+.qualidadeRelatorio{font-size:17px;font-weight:700;color:var(--vh-verde);line-height:1.5}
+.qualidadeDetalhe{color:#667781;font-size:13.5px;margin-top:3px;line-height:1.5}
+.listaDefinicoes{margin:0;padding-left:20px;color:#54656f;font-size:14px;line-height:1.65}
+</style></head><body data-tela="atendimento">
+
+<nav id="menuPlataforma" aria-label="Menu principal">
+<div class="marcaVivaz"><div class="marcaSimbolo">VH</div><div class="marcaTexto"><div class="marcaNome">VIVAZ HOUSE</div><div class="marcaSub">Painel WhatsApp</div></div></div>
+<button class="itemMenu ativo" id="menuAtendimento" onclick="mostrarTela('atendimento')" aria-current="page"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H4l-1 1V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg><span>Atendimento</span><span class="badgeMenu" id="badgeAguardando">0</span></button>
+<button class="itemMenu" id="menuCampanhas" onclick="mostrarTela('campanhas')"><svg viewBox="0 0 24 24"><path d="M3 11v3l4 1 2 5h2l-2-5 9 4V5L7 10H3z"/><path d="M18 9a4 4 0 0 1 0 6"/></svg><span>Campanhas</span></button>
+<button class="itemMenu" id="menuContatos" onclick="mostrarTela('contatos')"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5a3.5 3.5 0 0 1 0 6.6M18.5 14.9c1.6.8 2.5 2.5 2.5 5.1"/></svg><span>Contatos</span></button>
+<button class="itemMenu" id="menuFunil" onclick="mostrarTela('funil')"><svg viewBox="0 0 24 24"><path d="M4 4h16l-6.5 8v6L10 20v-8L4 4z"/></svg><span>Funil</span></button>
+<button class="itemMenu" id="menuRelatorios" onclick="mostrarTela('relatorios')"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M21 20H3"/></svg><span>Relatórios</span></button>
+<button class="itemMenu" id="menuConfiguracoes" onclick="mostrarTela('configuracoes')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Configurações</span></button>
+<div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House</div>
+</nav>
 <div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
@@ -3173,13 +5337,15 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
 <button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
 <button id="btnSair" onclick="location.href='/logout'">Sair</button>
-</div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnOpTodos" onclick="alternarFiltroOperador('todos')" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">👥 Todos</button><button id="btnOpGuaraci" onclick="alternarFiltroOperador('Guaraci Mariano')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Guaraci</button><button id="btnOpEnzo" onclick="alternarFiltroOperador('Enzo')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Enzo</button></div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
+</div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
 <span style="position:relative;display:flex;gap:8px;align-items:center">
 <span id="caixaEtiqueta" style="position:relative"><button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button><span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="caixaSub10" style="position:relative"><button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button><span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
 <span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
+<button id="btnRoboConversa" style="display:none" onclick="alternarRoboConversa()">🤖 Robô</button>
+<button id="btnFichaMobile" onclick="alternarFichaMobile()">👤 Ficha</button>
 <button id="btnMenu" onclick="alternarMenu(event)">☰ Menu</button>
 <span id="menuTopo">
 <button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
@@ -3201,6 +5367,163 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
 <button id="btnEnviarModelo" onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
+
+<aside id="fichaCliente" aria-label="Ficha do cliente"><button class="fecharFicha" onclick="alternarFichaMobile()">Fechar</button><div class="fichaTitulo">Ficha do cliente</div><div id="fichaConteudo"><div class="fichaVazia">Selecione uma conversa para ver os dados do cliente aqui.</div></div><div id="roboFicha"></div></aside>
+<section class="telaPlataforma" id="telaCampanhas">
+<div class="telaCabecalho"><h1>Campanhas</h1><p>Envio em massa com modelo aprovado, público por etiqueta ou interesse, agendamento e relatório de entrega. Nada sai sem você confirmar o total de destinatários.</p></div>
+<div class="cartaoTela"><h2>Nova campanha</h2>
+<div class="campanhaAviso">⚠️ <b>A entrega depende da cobrança da Meta estar regularizada.</b> Com fatura pendente (erro 131042), os modelos não entregam: a campanha pausa sozinha e espera você regularizar e tocar em Retomar, sem queimar a lista. Quem responder <b>SAIR</b> ou <b>PARAR</b> sai das próximas campanhas automaticamente.</div>
+<label class="campanhaRotulo" for="campanhaNome">Nome da campanha (opcional)</label>
+<input id="campanhaNome" class="campoCampanha" maxlength="120" placeholder="ex.: Lançamento Mooca — julho">
+<label class="campanhaRotulo">Modelo aprovado</label>
+<span id="caixaModeloCampanha"><button id="modeloCampanhaBtn" onclick="alternarListaModelosCampanha()">Carregando modelos... ▾</button><span id="listaModelosCampanha" class="listaEtiquetas"></span><div id="previaModeloCampanha"></div></span>
+<div id="variaveisModeloCampanha"></div>
+<label class="campanhaRotulo" for="campanhaPublicoTipo">Público</label>
+<select id="campanhaPublicoTipo" class="campoCampanha" onchange="mudouPublicoCampanha()">
+<option value="etiqueta">Por etiqueta da conversa</option>
+<option value="interesse">Por interesse da ficha</option>
+<option value="todos">Todos os contatos do painel</option>
+</select>
+<div id="campanhaPublicoEtiquetaCaixa">
+<label class="campanhaRotulo" for="campanhaPublicoEtiqueta">Etiqueta</label>
+<select id="campanhaPublicoEtiqueta" class="campoCampanha" onchange="atualizarContagemCampanha()"></select>
+</div>
+<div id="campanhaPublicoInteresseCaixa" style="display:none">
+<label class="campanhaRotulo" for="campanhaPublicoInteresse">Interesse (trecho do texto da ficha)</label>
+<input id="campanhaPublicoInteresse" class="campoCampanha" list="campanhaInteresses" maxlength="120" placeholder="ex.: Mooca, 2 dorms, MCMV" oninput="atualizarContagemCampanha()">
+<datalist id="campanhaInteresses"></datalist>
+</div>
+<div class="campanhaContagem" id="campanhaContagem">Contando o público...</div>
+<div class="campanhaRotulo">Quando enviar</div>
+<div class="campanhaQuando">
+<label><input type="radio" name="campanhaQuando" id="campanhaAgora" checked onchange="mudouQuandoCampanha()"> Enviar agora</label>
+<label><input type="radio" name="campanhaQuando" id="campanhaAgendar" onchange="mudouQuandoCampanha()"> Agendar</label>
+</div>
+<input type="datetime-local" id="campanhaQuandoData" class="campoCampanha" style="display:none">
+<p style="margin-top:10px">Horário de Brasília. O envio sai em lotes com ritmo seguro (pausa entre mensagens), dá pra pausar, retomar e cancelar. Se o servidor estiver dormindo na hora agendada, a campanha sai atrasada assim que ele acordar e o relatório mostra o atraso.</p>
+<div style="margin-top:14px"><button class="botaoTela" id="btnCriarCampanha" onclick="criarCampanha()">Criar campanha</button>
+<button class="botaoTela secundario" onclick="abrirDisparo()">Abrir disparo atual</button></div>
+<div id="campanhaFeedback" class="fichaFeedback"></div>
+</div>
+<div class="cartaoTela"><h2>Suas campanhas</h2>
+<p>Relatório de cada campanha: total, enviados, entregues, lidos, respondidos (quem respondeu depois do envio) e falhas com o motivo.</p>
+<div id="listaCampanhas"><p>Carregando campanhas...</p></div>
+</div>
+<div class="cartaoTela"><h2>Descadastrados (opt-out)</h2>
+<p>Quem respondeu <b>SAIR/PARAR</b> ou foi descadastrado aqui nunca recebe campanha. Tirar daqui volta a permitir campanhas pra pessoa (a lista negra é separada e continua valendo).</p>
+<div class="linhaLista"><input id="optoutTelefone" class="campoCampanha" placeholder="Telefone com DDD, ex.: 11999999999" inputmode="tel"><button class="botaoTela" style="margin:0" onclick="adicionarOptoutCampanha()">Descadastrar</button></div>
+<div id="listaOptout" style="margin-top:10px"><p>Carregando...</p></div>
+<p style="margin-top:14px"><button class="botaoTela secundario" onclick="location.href='/lista-negra'">Lista negra</button></p>
+</div>
+</section>
+<section class="telaPlataforma" id="telaContatos">
+<div class="telaCabecalho"><h1>Contatos</h1><p>Quem já conversou com a Vivaz House e os contatos importados. Toque em um contato para abrir a conversa ou a ficha, sem enviar nada.</p></div>
+<div class="cartaoTela"><h2>Contatos do painel</h2>
+<p>Importar uma planilha CSV (colunas <b>nome</b> e <b>telefone</b>, separador vírgula ou ponto e vírgula) só cadastra os contatos aqui — <b>nenhuma mensagem é enviada</b> na importação.</p>
+<div class="barraContatos">
+<button class="botaoTela" id="btnImportarContatos" onclick="document.getElementById('arquivoContatosCsv').click()">Importar CSV</button>
+<input type="file" id="arquivoContatosCsv" accept=".csv,.txt,text/csv" style="display:none" onchange="importarContatosCsv(this)">
+<a class="botaoTela secundario botaoExportar" href="/api/contatos/exportar.csv" download="contatos-vivaz.csv">Exportar CSV</a>
+</div>
+<div id="relatorioImportacao"></div>
+<input id="buscaContatos" placeholder="Buscar pelo nome, número ou interesse" oninput="renderizarContatos()">
+<select id="filtroEtiquetaContatos" onchange="filtroEtiqContatos=this.value;renderizarContatos()"></select>
+<div id="resumoContatos" style="color:#667781;font-size:13px;margin-bottom:6px"></div>
+<div id="listaContatos"></div></div>
+</section>
+<section class="telaPlataforma" id="telaFunil"><iframe id="quadroFunil" title="Funil de vendas" loading="lazy"></iframe></section>
+<section class="telaPlataforma" id="telaRelatorios">
+<div class="telaCabecalho"><h1>Relatórios</h1><p>Como está o atendimento da Vivaz House: conversas novas e respondidas, quem está esperando, tempo de primeira resposta, mensagens, modelos e campanhas. Calculado na hora, dos dados que o painel já tem — onde não há dado, aparece “sem dados”.</p></div>
+<div class="cartaoTela"><h2>Resumo do período</h2>
+<div class="barraRelatorios">
+<button class="btnPeriodo" id="btnPeriodoHoje" onclick="trocarPeriodoRelatorio('hoje')">Hoje</button>
+<button class="btnPeriodo ativo" id="btnPeriodo7d" onclick="trocarPeriodoRelatorio('7d')">Últimos 7 dias</button>
+<button class="btnPeriodo" id="btnPeriodo30d" onclick="trocarPeriodoRelatorio('30d')">Últimos 30 dias</button>
+<button class="botaoTela secundario" onclick="renderizarRelatorios()">Atualizar</button>
+<a class="botaoTela" id="linkExportarRelatorio" href="/api/relatorios/exportar.csv?periodo=7d" download>Exportar CSV</a>
+</div>
+<p id="relatorioPeriodoTexto">Carregando os números...</p>
+<div class="gradeNumeros" id="gradeRelatorios"></div></div>
+<div class="cartaoTela"><h2>Aguardando resposta agora</h2>
+<p>Quem mandou a última mensagem e ainda não teve resposta de atendimento (as mais antigas primeiro). Toca numa conversa para abrir no Atendimento.</p>
+<div id="relatorioAguardando"><p>Carregando...</p></div></div>
+<div class="cartaoTela"><h2>Por dia</h2>
+<p>Conversas novas e respondidas por dia, com as mensagens recebidas e enviadas (horário de Brasília).</p>
+<div class="rolagemTabela" id="relatorioPorDia"><p>Carregando...</p></div></div>
+<div class="cartaoTela"><h2>Por operador</h2>
+<p>Mensagens e conversas de cada um no período. Mensagens antigas sem operador registrado contam como Guaraci.</p>
+<div class="rolagemTabela" id="relatorioOperadores"><p>Carregando...</p></div></div>
+<div class="cartaoTela"><h2>Qualidade do número</h2>
+<div id="relatorioQualidade"><p>Carregando...</p></div></div>
+<div class="cartaoTela"><h2>Modelos mais usados</h2>
+<p>Modelos enviados no período, do mais usado para o menos usado.</p>
+<div id="relatorioModelos"><p>Carregando...</p></div></div>
+<div class="cartaoTela"><h2>Campanhas recentes</h2>
+<p>Resumo das últimas campanhas criadas. O detalhe completo fica na tela de Campanhas.</p>
+<div id="relatorioCampanhas"><p>Carregando...</p></div>
+<p style="margin-top:14px"><button class="botaoTela secundario" onclick="mostrarTela('campanhas')">Ver campanhas</button></p></div>
+<div class="cartaoTela"><h2>Como os números são calculados</h2>
+<ul class="listaDefinicoes">
+<li><b>Período:</b> dias de calendário no horário de Brasília, incluindo hoje, até agora (Hoje, últimos 7 ou últimos 30 dias).</li>
+<li><b>Conversa nova:</b> a primeira mensagem registrada da conversa (do cliente ou do painel) caiu no período.</li>
+<li><b>Respondida:</b> o cliente mandou mensagem no período e houve resposta de atendimento (Guaraci ou Robô, que não falhou) depois dela. Mensagem de campanha e resposta que falhou não contam como resposta.</li>
+<li><b>Aguardando agora:</b> a última mensagem do cliente ainda não teve resposta de atendimento depois dela, fora as conversas fechadas. É uma foto de agora, igual em qualquer período.</li>
+<li><b>Tempo de primeira resposta:</b> nas conversas em que a primeira mensagem do cliente caiu no período, o tempo até a primeira resposta de atendimento. Se nenhuma conversa assim foi respondida, aparece “sem dados”.</li>
+<li><b>Mensagens enviadas:</b> tudo que o painel registrou como enviado no período, incluindo as que falharam (o número de falhas aparece junto).</li>
+<li><b>Por operador:</b> Guaraci, Robô e Campanha. Mensagens antigas de outro operador ou sem registro contam como Guaraci.</li>
+<li><b>Modelos:</b> nome gravado no histórico do envio. <b>Campanhas recentes:</b> as 5 últimas criadas, de qualquer data. <b>Qualidade:</b> valor ao vivo da Meta.</li>
+</ul></div>
+</section>
+<section class="telaPlataforma" id="telaConfiguracoes">
+<div class="telaCabecalho"><h1>Configurações</h1><p>Robô de atendimento e atalhos do painel. O robô só responde sozinho depois que você ligar aqui embaixo — enquanto estiver desligado, nenhuma mensagem automática é enviada.</p></div>
+<div class="cartaoTela"><h2>🤖 Robô de atendimento</h2>
+<div id="roboAviso" class="roboAviso desligado">⏸️ Carregando o estado do robô...</div>
+<label class="roboLiga"><input type="checkbox" id="roboLigado" onchange="roboDigitou()"> <span><b>Ligar o robô</b> — ele passa a responder automaticamente quem chamar no WhatsApp (boas-vindas, menu, fora de horário e palavras-chave). Desligado, ele não manda nada.</span></label>
+<p class="roboDica">Os textos abaixo são uma sugestão: edita do seu jeito e toca em <b>Salvar configuração do robô</b>. Use <b>{{nome}}</b> onde quiser o primeiro nome do cliente. Só o Guaraci consegue salvar/ligar.</p>
+<label class="roboRotulo" for="roboBoasVindas">Mensagem de boas-vindas (primeira mensagem de conversa nova)</label>
+<textarea id="roboBoasVindas" class="campoRobo" rows="3" maxlength="1000" oninput="roboDigitou()"></textarea>
+<label class="roboRotulo" for="roboMenuTexto">Texto do menu de opções</label>
+<textarea id="roboMenuTexto" class="campoRobo" rows="2" maxlength="1024" oninput="roboDigitou()"></textarea>
+<div class="roboGrade">
+<div><label class="roboRotulo" for="roboOpTitulo0">Botão 1 (máx. 20 letras)</label><input id="roboOpTitulo0" class="campoRobo" maxlength="20" oninput="roboDigitou()">
+<label class="roboRotulo" for="roboOpResposta0">Resposta do botão 1</label><textarea id="roboOpResposta0" class="campoRobo" rows="3" maxlength="1000" oninput="roboDigitou()"></textarea></div>
+<div><label class="roboRotulo" for="roboOpTitulo1">Botão 2 (máx. 20 letras)</label><input id="roboOpTitulo1" class="campoRobo" maxlength="20" oninput="roboDigitou()">
+<label class="roboRotulo" for="roboOpResposta1">Resposta do botão 2</label><textarea id="roboOpResposta1" class="campoRobo" rows="3" maxlength="1000" oninput="roboDigitou()"></textarea></div>
+<div><label class="roboRotulo" for="roboOpTitulo2">Botão 3 — chama o corretor e pausa o robô na conversa</label><input id="roboOpTitulo2" class="campoRobo" maxlength="20" oninput="roboDigitou()">
+<label class="roboRotulo" for="roboTransferencia">Texto ao transferir pro corretor</label><textarea id="roboTransferencia" class="campoRobo" rows="3" maxlength="1000" oninput="roboDigitou()"></textarea></div>
+</div>
+<label class="roboRotulo" for="roboForaHorario">Mensagem fora do horário de atendimento</label>
+<textarea id="roboForaHorario" class="campoRobo" rows="3" maxlength="1000" oninput="roboDigitou()"></textarea>
+<div class="roboRotulo">Horário de atendimento (horário de Brasília)</div>
+<div class="roboDias">
+<label><input type="checkbox" id="roboDia0" onchange="roboDigitou()"> Dom</label>
+<label><input type="checkbox" id="roboDia1" onchange="roboDigitou()"> Seg</label>
+<label><input type="checkbox" id="roboDia2" onchange="roboDigitou()"> Ter</label>
+<label><input type="checkbox" id="roboDia3" onchange="roboDigitou()"> Qua</label>
+<label><input type="checkbox" id="roboDia4" onchange="roboDigitou()"> Qui</label>
+<label><input type="checkbox" id="roboDia5" onchange="roboDigitou()"> Sex</label>
+<label><input type="checkbox" id="roboDia6" onchange="roboDigitou()"> Sáb</label>
+</div>
+<div class="roboHoras"><label>Das <input type="time" id="roboInicio" class="campoRobo roboHora" onchange="roboDigitou()"></label>
+<label>às <input type="time" id="roboFim" class="campoRobo roboHora" onchange="roboDigitou()"></label></div>
+<p class="roboDica">Fora desse horário o robô manda a mensagem de fora de horário (no máximo 1 vez a cada 6 horas por cliente). Quando um operador responde manualmente, o robô pausa naquela conversa; dá pra reativar na ficha do cliente.</p>
+<div class="roboRotulo">Regras por palavra-chave (se a mensagem do cliente tiver a palavra, o robô manda a resposta)</div>
+<div id="roboRegras"></div>
+<button class="botaoTela secundario" onclick="adicionarRegraRobo()">+ Adicionar regra</button>
+<div style="margin-top:14px"><button class="botaoTela" id="btnSalvarRobo" onclick="salvarRoboConfig()">Salvar configuração do robô</button></div>
+<div id="roboFeedback" class="fichaFeedback"></div>
+</div>
+<div class="cartaoTela"><h2>Conta</h2>
+<p>Operador: <b>${req.operador}</b><br>Empresa: Vivaz House</p>
+<p>Notificações push: os botões de ativar e testar continuam na coluna do Atendimento, do mesmo jeito de antes.</p>
+<button class="botaoTela" onclick="mostrarTela('atendimento')">Ir para o Atendimento</button></div>
+<div class="cartaoTela"><h2>Atalhos</h2>
+<p>Etiquetas, lista negra e som de alerta seguem funcionando como antes.</p>
+<button class="botaoTela secundario" onclick="abrirEtiquetas()">Etiquetas da conversa</button>
+<button class="botaoTela secundario" onclick="location.href='/lista-negra'">Lista negra</button>
+<button class="botaoTela secundario" onclick="testarSirene()">Som de alerta</button>
+<button class="botaoTela secundario" onclick="location.href='/logout'">Sair do painel</button></div>
+</section>
 <div id="modalFechar" class="modal"><div class="caixa"><h2>🔒 Fechar conversa</h2>
 <p>Quer deixar uma próxima tarefa agendada pra essa conversa? É opcional.</p>
 <label>📌 Próxima tarefa</label><input id="tarefaFechar" style="width:100%;box-sizing:border-box" placeholder="ex: ligar pra falar do apartamento">
@@ -3227,8 +5550,8 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
 const OPERADOR='${req.operador}';
-let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',filtroOperador='todos',audioCtx=null,ultimaSirene=0;
-let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloObj=null,modeloDisparoObj=null;
+let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
+let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
@@ -3246,10 +5569,6 @@ else if(Object.keys(cacheFechadas).length)salvarFechadas();carregarLista()}catch
 function salvarFechadas(){localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas));
 fetch('/api/fechadas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheFechadas})}).catch(function(){})}
 function alternarVerFechadas(v){verFechadas=v;carregarLista()}
-function alternarFiltroOperador(v){filtroOperador=v;
-document.getElementById('btnOpTodos').style.background=v==='todos'?'#128c7e':'#999';
-document.getElementById('btnOpGuaraci').style.background=v==='Guaraci Mariano'?'#128c7e':'#999';
-document.getElementById('btnOpEnzo').style.background=v==='Enzo'?'#7c4dff':'#999';carregarLista()}
 function atualizarBotoesFechadas(){const q=listaAtual.filter(function(c){return cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada}).length;
 document.getElementById('btnAbertas').textContent='🟢 Abertas ('+(listaAtual.length-q)+')';
 document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+q+')';
@@ -3281,7 +5600,8 @@ if(!e.target.closest('#filtroEtiqueta')){document.getElementById('listaFiltro').
 if(!e.target.closest('#caixaEtiqueta'))document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
 if(!e.target.closest('#caixaSub10'))document.getElementById('listaSub10Conversa').classList.remove('aberta');
 if(!e.target.closest('#caixaModelo')){document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
-if(!e.target.closest('#caixaModeloDisparo'))document.getElementById('listaModelosDisparo').classList.remove('aberta');});
+if(!e.target.closest('#caixaModeloDisparo'))document.getElementById('listaModelosDisparo').classList.remove('aberta');
+if(!e.target.closest('#caixaModeloCampanha'))document.getElementById('listaModelosCampanha').classList.remove('aberta');});
 function alternarMenu(e){e.stopPropagation();document.getElementById('menuTopo').classList.toggle('aberto')}
 function fecharMenu(){document.getElementById('menuTopo').classList.remove('aberto');document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta')}
 function alternarListaEtiquetas(){document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasConversa').classList.toggle('aberta')}
@@ -3309,7 +5629,7 @@ function coletarValoresModelo(prefixo){const valores={};
 document.querySelectorAll('input[data-modelo-campo="'+prefixo+'"]').forEach(function(campo){
 valores[campo.getAttribute('data-chave')]=campo.value.trim()});return valores}
 function faltandoModelo(m,valores){return (m.variaveis||[]).filter(function(v){return !String(valores[v.chave]||'').trim()})}
-const midiaModeloEscolhida={varModelo:null,varDisparo:null};
+const midiaModeloEscolhida={varModelo:null,varDisparo:null,varCampanha:null};
 let subindoMidiaModelo=false;
 function midiaDoModelo(m){return (m.variaveis||[]).find(function(v){return v.chave==='header:midia'})}
 function acceptMidiaModelo(tipo){return tipo==='image'?'image/jpeg,image/png':tipo==='video'?'video/mp4,video/3gpp':'.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf'}
@@ -3344,7 +5664,7 @@ html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
 '<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
 (primeiroTexto&&!disparo?' data-auto-nome="1"':'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
-' oninput="'+(disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
+' oninput="'+(prefixo==='varCampanha'?'atualizarPreviaCampanha()':disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
 html+='<div class="previaVariaveis" id="'+prefixo+'Previa"></div>';return html}
 function atualizarCaixaMidia(prefixo){
 const est=midiaModeloEscolhida[prefixo];
@@ -3354,7 +5674,7 @@ if(oculto)oculto.value=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
 if(ocultoNome)ocultoNome.value=est?est.nome||'':'';
 const acoes=document.getElementById(prefixo+'AcoesMidia');
 if(acoes)acoes.style.display=est&&(est.id||est.link)?'flex':'none';
-if(prefixo==='varModelo')atualizarPreviaModelo();else atualizarPreviaDisparo()}
+if(prefixo==='varModelo')atualizarPreviaModelo();else if(prefixo==='varCampanha')atualizarPreviaCampanha();else atualizarPreviaDisparo()}
 async function selecionarMidiaModelo(input,prefixo,tipo){
 const arq=input.files&&input.files[0];input.value='';if(!arq)return;
 const nomeTipo=tipo==='image'?'foto':tipo==='video'?'vídeo':'documento';
@@ -3363,7 +5683,7 @@ if(mimes&&arq.type&&!mimes.includes(arq.type))
 return alert('Esse arquivo não serve como '+nomeTipo+' do modelo. Escolhe '+(tipo==='image'?'uma foto JPG ou PNG':'um vídeo MP4')+'.');
 if(arq.size>limiteMidiaModelo(tipo))
 return alert('A '+nomeTipo+' passou de '+(tipo==='image'?'5 MB':tipo==='video'?'16 MB':'100 MB')+', que é o limite da Meta. Escolhe uma menor.');
-const modelo=prefixo==='varModelo'?modeloObj:modeloDisparoObj;
+const modelo=prefixo==='varModelo'?modeloObj:prefixo==='varCampanha'?modeloCampanhaObj:modeloDisparoObj;
 const anterior=midiaModeloEscolhida[prefixo];
 if(anterior&&anterior.url)URL.revokeObjectURL(anterior.url);
 const url=URL.createObjectURL(arq);
@@ -3398,7 +5718,7 @@ if(status)status.textContent='Toca no botão e escolhe do seu aparelho';
 const link=document.getElementById(prefixo+'LinkMidia');if(link)link.value='';
 atualizarCaixaMidia(prefixo)}
 function linkMidiaModelo(prefixo,valor){
-const modelo=prefixo==='varModelo'?modeloObj:modeloDisparoObj;
+const modelo=prefixo==='varModelo'?modeloObj:prefixo==='varCampanha'?modeloCampanhaObj:modeloDisparoObj;
 const est=midiaModeloEscolhida[prefixo];
 if(est&&est.url)URL.revokeObjectURL(est.url);
 midiaModeloEscolhida[prefixo]=valor.trim()?{modelo:modelo?modelo.nome:'',id:'',link:valor.trim(),nome:'',url:'',tipo:''}:null;
@@ -3437,13 +5757,16 @@ document.getElementById('listaModelosDisparo').classList.remove('aberta');render
 function montarModelos(){
 document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+document.getElementById('listaModelosCampanha').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaCampanha('+i+')" onclick="escolherModeloCampanha('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Escolhe o modelo ▾';
-if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';}
+if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';
+if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
 async function carregarModelos(){try{const r=await fetch('/api/modelos'),lista=await r.json();
 if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos();
 if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
-if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}}
-catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message}}
+if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}
+if(modeloCampanhaEscolhido){const k=modelosLista.findIndex(function(m){return m.nome===modeloCampanhaEscolhido});if(k>=0)modeloCampanhaObj=modelosLista[k]}}
+catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message;document.getElementById('modeloCampanhaBtn').textContent='Erro: '+e.message}}
 let qualidadeRetry=null;
 async function carregarQualidade(){const el=document.getElementById('qualidadeNumero');
 try{
@@ -3545,14 +5868,13 @@ const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=bu
 const filtrada=lista.filter(function(c){
 if(!!arq[c.telefone]!==verArquivadas)return false;
 if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)return false;
-if(filtroOperador!=='todos'&&c.operador!==filtroOperador)return false;
 if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
-const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+filtroOperador+'|'+verArquivadas+'|'+verFechadas;
+const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+verFechadas;
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
@@ -3698,7 +6020,7 @@ btn.disabled=true;document.getElementById('barraFundo').style.display='block';
 let ok=0;const falhas=[];
 for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados)';
 document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
-try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo,idioma:modeloDisparoObj?modeloDisparoObj.idioma:undefined,variaveis:valoresDisparo})})).json();
+try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo,idioma:modeloDisparoObj?modeloDisparoObj.idioma:undefined,variaveis:valoresDisparo,disparo:true})})).json();
 if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(numeros[i]+': '+e.message)}
 if(i<numeros.length-1)await esperar(1000)}
 prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
@@ -3793,6 +6115,1091 @@ window.addEventListener('load',async function(){
     }
   }catch(e){}
 });
+/* ===== ETAPA 1: navegacao da plataforma (SPA na pagina atual) =====
+   Telas trocam por data-tela + hash (#/campanhas etc.), sem recarregar.
+   Funil embute a pagina /funil existente num iframe (carrega so ao abrir).
+   Ficha usa apenas dados ja existentes (listaAtual, etiquetas, fechadas).
+   Cuidado: rotulos evitam os textos que os scripts injetados capturam
+   (menu4/menuTopo), para nao duplicar nem sumir com botoes. */
+const TELAS_PLATAFORMA = ['atendimento','campanhas','contatos','funil','relatorios','configuracoes'];
+function mostrarTela(nome) {
+  if (TELAS_PLATAFORMA.indexOf(nome) === -1) nome = 'atendimento';
+  document.body.dataset.tela = nome;
+  TELAS_PLATAFORMA.forEach(function(t) {
+    const b = document.getElementById('menu' + t.charAt(0).toUpperCase() + t.slice(1));
+    if (!b) return;
+    b.classList.toggle('ativo', t === nome);
+    if (t === nome) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  if (nome === 'funil') {
+    const q = document.getElementById('quadroFunil');
+    if (q && !q.getAttribute('src')) q.setAttribute('src', '/funil');
+  }
+  if (nome === 'campanhas') carregarCampanhasTela();
+  if (nome === 'contatos') carregarContatosPlataforma();
+  if (nome === 'relatorios') renderizarRelatorios();
+  if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
+  if (nome === 'configuracoes') carregarRoboConfig();
+  try {
+    if (window.location.hash !== '#/' + nome)
+      window.history.pushState(null, '', '#/' + nome);
+  } catch (e) {}
+}
+function telaDoHash() {
+  const h = String(window.location.hash || '').replace('#/', '');
+  return TELAS_PLATAFORMA.indexOf(h) !== -1 ? h : 'atendimento';
+}
+window.addEventListener('hashchange', function() { mostrarTela(telaDoHash()); });
+function formatarTelefoneFicha(tel) {
+  const d = String(tel || '');
+  if (d.length === 13) return '+' + d.slice(0,2) + ' (' + d.slice(2,4) + ') ' + d.slice(4,9) + '-' + d.slice(9);
+  if (d.length === 12) return '+' + d.slice(0,2) + ' (' + d.slice(2,4) + ') ' + d.slice(4,8) + '-' + d.slice(8);
+  return d;
+}
+/* ===== ETAPA 2: ficha editavel + contatos completos =====
+   Ficha: nome/interesse/anotacoes editaveis, etiqueta pelo seletor,
+   historico resumido de /api/ficha. Trava anti-perda: enquanto o operador
+   esta digitando (foco no campo ou alteracao nao salva), o polling NAO
+   redesenha a ficha; o rascunho fica guardado por telefone mesmo trocando
+   de conversa. Contatos: /api/contatos (conversas + importados), busca,
+   filtro por etiqueta, importar CSV com relatorio (nao envia nada) e
+   exportar CSV. Rotulos evitam os textos dos scripts injetados. */
+let fichaDados = null, fichaCarregandoTel = '', fichaRenderizadaTel = '';
+let fichaSuja = false, fichaFocoDentro = false, fichaSalvando = false;
+const rascunhosFicha = {};
+let contatosPlataforma = null, filtroEtiqContatos = 'todas', importandoContatos = false;
+function camposFicha() {
+  return {
+    nome: document.getElementById('fichaNomeCampo'),
+    interesse: document.getElementById('fichaInteresseCampo'),
+    anotacoes: document.getElementById('fichaAnotacoesCampo'),
+    feedback: document.getElementById('fichaFeedback'),
+    botao: document.getElementById('btnSalvarFicha')
+  };
+}
+function fichaDigitou() {
+  if (!atual) return;
+  const c = camposFicha();
+  rascunhosFicha[atual] = {
+    nome: c.nome ? c.nome.value : '',
+    interesse: c.interesse ? c.interesse.value : '',
+    anotacoes: c.anotacoes ? c.anotacoes.value : ''
+  };
+  fichaSuja = true;
+  if (c.feedback) { c.feedback.textContent = '✏️ Alterações não salvas — toca em Salvar ficha.'; c.feedback.className = 'fichaFeedback aviso'; }
+}
+function fichaMudouFoco(dentro) {
+  fichaFocoDentro = !!dentro;
+  if (!dentro) setTimeout(function() {
+    const caixa = document.getElementById('fichaConteudo');
+    if (caixa && !caixa.contains(document.activeElement)) {
+      fichaFocoDentro = false;
+      if (!fichaSuja) atualizarFichaCliente(true);
+    }
+  }, 60);
+}
+function alternarFichaMobile() {
+  document.body.classList.toggle('ficha-aberta');
+  if (document.body.classList.contains('ficha-aberta')) atualizarFichaCliente(true);
+}
+async function carregarFicha(tel) {
+  if (!tel || fichaCarregandoTel === tel) return;
+  fichaCarregandoTel = tel;
+  try {
+    const r = await fetch('/api/ficha/' + encodeURIComponent(tel), { cache: 'no-store' });
+    const d = await r.json();
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao carregar a ficha');
+    if (atual === tel) { fichaDados = d; atualizarFichaCliente(true); }
+  } catch (e) {
+    if (atual === tel) {
+      fichaDados = { telefone: tel, nome: tel, interesse: '', anotacoes: '', historico: null, erroCarregar: e.message };
+      atualizarFichaCliente(true);
+    }
+  } finally { if (fichaCarregandoTel === tel) fichaCarregandoTel = ''; }
+}
+async function salvarFichaCliente() {
+  if (!atual || fichaSalvando) return;
+  const tel = atual, c = camposFicha();
+  const corpo = {
+    telefone: tel,
+    nome: c.nome ? c.nome.value.trim() : '',
+    interesse: c.interesse ? c.interesse.value : '',
+    anotacoes: c.anotacoes ? c.anotacoes.value : ''
+  };
+  fichaSalvando = true;
+  if (c.botao) { c.botao.disabled = true; c.botao.textContent = 'Salvando...'; }
+  if (c.feedback) { c.feedback.textContent = 'Salvando a ficha...'; c.feedback.className = 'fichaFeedback aviso'; }
+  try {
+    const r = await fetch('/api/ficha', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao salvar');
+    delete rascunhosFicha[tel];
+    if (atual === tel) {
+      fichaSuja = false;
+      fichaDados = d.ficha;
+      const item = listaAtual.find(function(x) { return x.telefone === tel; });
+      if (item && d.ficha.nome) { item.nome = d.ficha.nome; desenharLista(listaAtual); }
+      if (d.ficha.nome) document.getElementById('titulo').textContent = d.ficha.nome + ' (' + tel + ')';
+      contatosPlataforma = null;
+      assinaturaFicha = '';
+      atualizarFichaCliente(true);
+      const c2 = camposFicha();
+      if (c2.feedback) {
+        c2.feedback.textContent = '✅ Ficha salva às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + (d.semBanco ? ' (sem banco: vale até o servidor reiniciar)' : '') + '.';
+        c2.feedback.className = 'fichaFeedback ok';
+      }
+    }
+  } catch (e) {
+    const c3 = camposFicha();
+    if (c3.feedback) { c3.feedback.textContent = '⚠️ Não salvou: ' + e.message + ' O texto continua aqui, tenta de novo.'; c3.feedback.className = 'fichaFeedback erro'; }
+    if (c3.botao) { c3.botao.disabled = false; c3.botao.textContent = 'Salvar ficha'; }
+  } finally { fichaSalvando = false; }
+}
+function escolherEtiquetaFicha(v) {
+  if (!atual) return;
+  if (v === '') delete cacheMapa[atual]; else cacheMapa[atual] = Number(v);
+  backupEtiquetasLocal();
+  postEtiquetas('/api/etiquetas/conversa', { telefone: atual, etiqueta: v === '' ? null : Number(v) });
+  montarSelectConversa();
+  desenharLista(listaAtual);
+}
+let assinaturaFicha = '';
+function atualizarFichaCliente(forcar) {
+  const caixa = document.getElementById('fichaConteudo');
+  if (!caixa) return;
+  if (!atual) {
+    if (fichaRenderizadaTel !== '') {
+      fichaRenderizadaTel = ''; assinaturaFicha = ''; fichaDados = null; fichaSuja = false;
+      caixa.innerHTML = '<div class="fichaVazia">Selecione uma conversa para ver os dados do cliente aqui.</div>';
+    }
+    return;
+  }
+  // Trava: digitando ou com texto nao salvo, o polling nao redesenha.
+  if (fichaRenderizadaTel === atual && (fichaFocoDentro || fichaSuja) && !fichaSalvando) return;
+  const c = listaAtual.find(function(x) { return x.telefone === atual; });
+  const dados = (fichaDados && fichaDados.telefone === atual) ? fichaDados : null;
+  if (!dados) carregarFicha(atual);
+  const idx = cacheMapa[atual];
+  const sub = cacheSub[atual];
+  const fechada = !!(cacheFechadas[atual] && cacheFechadas[atual].fechada);
+  const assinatura = [atual, c ? c.nome : '', dados ? dados.nome : '', dados ? dados.atualizadoEm : 'carregando',
+    dados && dados.historico ? dados.historico.total : '', c && c.ultima ? c.ultima.ts : '',
+    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, nomesEtiquetas().join(',')].join('|');
+  if (!forcar && assinatura === assinaturaFicha && fichaRenderizadaTel === atual) return;
+  assinaturaFicha = assinatura;
+  fichaRenderizadaTel = atual;
+  fichaSuja = !!rascunhosFicha[atual];
+  const nome = (dados && dados.nome) || (c && c.nome) || atual;
+  const rascunho = rascunhosFicha[atual] || {};
+  const valorNome = rascunho.nome !== undefined ? rascunho.nome : (nome === atual ? '' : nome);
+  const valorInteresse = rascunho.interesse !== undefined ? rascunho.interesse : (dados ? dados.interesse || '' : '');
+  const valorAnotacoes = rascunho.anotacoes !== undefined ? rascunho.anotacoes : (dados ? dados.anotacoes || '' : '');
+  const carregando = !dados;
+  let etiquetaOpcoes = '<option value=""' + (idx === undefined ? ' selected' : '') + '>Sem etiqueta</option>';
+  nomesEtiquetas().forEach(function(n, i) {
+    etiquetaOpcoes += '<option value="' + i + '"' + (idx === i ? ' selected' : '') + '>' + esc(n) + '</option>';
+  });
+  let subHtml = '';
+  if (idx === 9 && sub !== undefined)
+    subHtml = ' <span class="fichaChip" style="background:' + CORES[sub] + '">' + esc(nomesSub10()[sub]) + '</span>';
+  let janela = 'Sem mensagem do cliente ainda';
+  if (c && c.ultimaClienteTs) {
+    const restante = c.ultimaClienteTs + 86400000 - Date.now();
+    janela = restante > 0
+      ? 'Aberta — faltam ' + Math.floor(restante / 3600000) + 'h' + String(Math.floor(restante % 3600000 / 60000)).padStart(2, '0')
+      : 'Vencida — só modelo aprovado';
+  }
+  let historicoHtml = '<div class="fichaValor">Carregando histórico...</div>';
+  if (dados && dados.historico) {
+    const h = dados.historico;
+    const fmtData = function(ts) { return ts ? new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '—'; };
+    historicoHtml = '<div class="fichaValor">' + h.total + ' mensagem(ns) · ' + h.doCliente + ' do cliente · ' + h.doPainel + ' do painel</div>' +
+      '<div class="fichaValor" style="color:#667781;font-size:13px">Primeira: ' + fmtData(h.primeiraTs) + ' · Última: ' + fmtData(h.ultimaTs) + '</div>';
+    if (h.ultimas && h.ultimas.length) {
+      historicoHtml += h.ultimas.map(function(m) {
+        return '<div class="fichaHistoricoItem"><b>' + (m.de === 'cliente' ? 'Cliente' : 'Painel') + '</b> ' +
+          esc(m.texto || '') + (horaBalao(m) ? ' <span style="color:#8696a0">(' + horaBalao(m) + ')</span>' : '') + '</div>';
+      }).join('');
+    } else historicoHtml += '<div class="fichaValor" style="color:#667781;font-size:13px">Nenhuma mensagem ainda — contato sem conversa.</div>';
+  } else if (dados && dados.erroCarregar) {
+    historicoHtml = '<div class="fichaValor" style="color:#b3261e">Não consegui carregar: ' + esc(dados.erroCarregar) + '</div>';
+  }
+  const desabilitado = carregando ? ' disabled' : '';
+  caixa.innerHTML =
+    '<div class="fichaAvatar">' + esc(String(nome).trim().charAt(0).toUpperCase() || '?') + '</div>' +
+    '<label class="fichaRotulo" for="fichaNomeCampo">Nome</label>' +
+    '<input id="fichaNomeCampo" class="fichaCampo" maxlength="120" placeholder="Nome do cliente" value="' + esc(valorNome) + '"' + desabilitado + ' oninput="fichaDigitou()" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' +
+    '<div class="fichaTelefone">' + esc(formatarTelefoneFicha(atual)) + '</div>' +
+    '<label class="fichaRotulo" for="fichaEtiquetaCampo">Etiqueta / etapa</label>' +
+    '<select id="fichaEtiquetaCampo" class="fichaCampo" onchange="escolherEtiquetaFicha(this.value)">' + etiquetaOpcoes + '</select>' + subHtml +
+    '<label class="fichaRotulo" for="fichaInteresseCampo" style="margin-top:12px">Interesse</label>' +
+    '<input id="fichaInteresseCampo" class="fichaCampo" maxlength="500" placeholder="Ex.: 2 dorms na Mooca, até R$ 350 mil" value="' + esc(valorInteresse) + '"' + desabilitado + ' oninput="fichaDigitou()" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' +
+    '<label class="fichaRotulo" for="fichaAnotacoesCampo" style="margin-top:12px">Anotações</label>' +
+    '<textarea id="fichaAnotacoesCampo" class="fichaCampo fichaAnotacoes" maxlength="5000" rows="4" placeholder="Anotações sobre o cliente..."' + desabilitado + ' oninput="fichaDigitou()" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' + esc(valorAnotacoes) + '</textarea>' +
+    '<button id="btnSalvarFicha" class="btnSalvarFicha" onclick="salvarFichaCliente()"' + desabilitado + '>Salvar ficha</button>' +
+    '<div id="fichaFeedback" class="fichaFeedback ' + (fichaSuja ? 'aviso' : '') + '">' +
+      (carregando ? 'Carregando ficha...' : (fichaSuja ? '✏️ Alterações não salvas — toca em Salvar ficha.' : '')) + '</div>' +
+    '<div class="fichaLinha"><div class="fichaRotulo">Atendido por</div><div class="fichaValor">' + esc((c && c.operador) || (dados && dados.operador) || 'Ainda ninguém') + '</div></div>' +
+    '<div class="fichaLinha"><div class="fichaRotulo">Situação</div><div class="fichaValor">' + (fechada ? 'Conversa fechada' : 'Conversa aberta') + '</div></div>' +
+    '<div class="fichaLinha"><div class="fichaRotulo">Janela de 24h</div><div class="fichaValor">' + janela + '</div></div>' +
+    '<div class="fichaLinha"><div class="fichaRotulo">Histórico resumido</div>' + historicoHtml + '</div>';
+}
+function atualizarBadgeMenu() {
+  const badge = document.getElementById('badgeAguardando');
+  if (!badge) return;
+  const lidas = lidasConversas();
+  const q = listaAtual.filter(function(c) {
+    return c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual &&
+      (lidas[c.telefone] || 0) < c.ultima.ts &&
+      !(cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
+  }).length;
+  badge.textContent = q > 99 ? '99+' : String(q);
+  badge.style.display = q ? 'inline-flex' : 'none';
+}
+async function carregarContatosPlataforma() {
+  try {
+    const r = await fetch('/api/contatos', { cache: 'no-store' });
+    const d = await r.json();
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok || !Array.isArray(d.contatos)) throw new Error(d.erro || 'resposta invalida');
+    contatosPlataforma = d.contatos;
+  } catch (e) { /* mantem o que tinha; render usa listaAtual como reserva */ }
+  renderizarContatos();
+}
+function renderizarContatos() {
+  const caixa = document.getElementById('listaContatos');
+  const resumo = document.getElementById('resumoContatos');
+  if (!caixa) return;
+  const filtroEl = document.getElementById('filtroEtiquetaContatos');
+  if (filtroEl) {
+    let opcoes = '<option value="todas">🏷️ Todas as etiquetas</option><option value="sem">Sem etiqueta</option>';
+    nomesEtiquetas().forEach(function(n, i) { opcoes += '<option value="' + i + '">' + esc(n) + '</option>'; });
+    if (filtroEl.innerHTML !== opcoes) filtroEl.innerHTML = opcoes;
+    filtroEl.value = filtroEtiqContatos;
+  }
+  const base = contatosPlataforma || listaAtual.map(function(c) {
+    return { telefone: c.telefone, nome: c.nome, interesse: '', temConversa: !!(c.ultima), ultimaTexto: c.ultima ? c.ultima.texto : '' };
+  });
+  const buscaEl = document.getElementById('buscaContatos');
+  const busca = semAcento(buscaEl ? buscaEl.value.trim() : '');
+  const buscaNum = busca.replace(/[^0-9]/g, '');
+  const filtrados = base.filter(function(c) {
+    const idx = cacheMapa[c.telefone];
+    if (filtroEtiqContatos === 'sem' && idx !== undefined) return false;
+    if (filtroEtiqContatos !== 'todas' && filtroEtiqContatos !== 'sem' && idx !== Number(filtroEtiqContatos)) return false;
+    if (!busca) return true;
+    return semAcento(c.nome).indexOf(busca) !== -1 ||
+      semAcento(c.interesse || '').indexOf(busca) !== -1 ||
+      (buscaNum && c.telefone.indexOf(buscaNum) !== -1);
+  });
+  const visiveis = filtrados.slice(0, 300);
+  if (resumo) resumo.textContent = filtrados.length + ' contato(s)' +
+    (filtrados.length > visiveis.length ? ' — mostrando os primeiros ' + visiveis.length : '') +
+    (contatosPlataforma ? '' : ' (carregando a lista completa...)');
+  caixa.innerHTML = visiveis.length ? visiveis.map(function(c) {
+    const idx = cacheMapa[c.telefone];
+    const chip = idx !== undefined
+      ? ' <span class="fichaChip" style="background:' + CORES[idx] + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '';
+    const selo = c.temConversa ? '' : ' <span class="seloSemConversa">sem conversa ainda</span>';
+    const extra = c.interesse ? '<div class="contatoInteresse">🎯 ' + esc(c.interesse) + '</div>' : '';
+    return '<button class="linhaContato" onclick="abrirContatoPlataforma(\\'' + c.telefone + '\\',\\'' + esc(String(c.nome || '').replace(/['\\\\]/g, '')) + '\\')">' +
+      '<span class="avatar">' + esc(String(c.nome || '?').trim().charAt(0).toUpperCase()) + '</span>' +
+      '<span style="flex:1;min-width:0"><span class="contatoNome">' + esc(c.nome) + '</span>' + chip + selo +
+      '<div class="contatoNumero">' + esc(formatarTelefoneFicha(c.telefone)) + '</div>' + extra + '</span></button>';
+  }).join('') : '<p style="color:#667781">Nenhum contato encontrado.</p>';
+}
+async function abrirContatoPlataforma(tel, nome) {
+  mostrarTela('atendimento');
+  await abrir(tel);
+  if (nome && nome !== tel) {
+    const titulo = document.getElementById('titulo');
+    if (titulo && titulo.textContent.indexOf(tel) === 0) titulo.textContent = nome + ' (' + tel + ')';
+  }
+  atualizarFichaCliente(true);
+}
+function mostrarRelatorioImportacao(d) {
+  const caixa = document.getElementById('relatorioImportacao');
+  if (!caixa) return;
+  const rotulos = { importado: '✅ Importado', atualizado: '🔄 Atualizado', duplicado: '♻️ Duplicado', ignorado: '⚠️ Ignorado' };
+  let html = '<div class="relatorioResumo"><b>Importação concluída</b> — ' + d.totalLinhas + ' linha(s): ' +
+    d.importados + ' importado(s), ' + d.atualizados + ' atualizado(s), ' +
+    d.duplicados + ' duplicado(s), ' + d.ignorados + ' ignorado(s). Nenhuma mensagem foi enviada.</div>';
+  const detalhes = (d.detalhes || []).slice(0, 100);
+  if (detalhes.length) {
+    html += '<div class="relatorioDetalhes">' + detalhes.map(function(x) {
+      return '<div class="relatorioLinha"><span>' + (rotulos[x.status] || x.status) + '</span> ' +
+        'linha ' + x.linha + ' · ' + esc(x.nome || '(sem nome)') + ' · ' + esc(x.telefone || '') +
+        ' <span style="color:#667781">— ' + esc(x.motivo || '') + '</span></div>';
+    }).join('') + '</div>';
+    if ((d.detalhes || []).length > detalhes.length || d.detalhesOmitidos)
+      html += '<div style="color:#667781;font-size:13px;margin-top:6px">Mostrando os primeiros ' + detalhes.length + ' detalhes.</div>';
+  }
+  caixa.innerHTML = html;
+  caixa.style.display = 'block';
+}
+async function importarContatosCsv(input) {
+  const arq = input.files && input.files[0];
+  input.value = '';
+  if (!arq || importandoContatos) return;
+  const caixa = document.getElementById('relatorioImportacao');
+  const btn = document.getElementById('btnImportarContatos');
+  importandoContatos = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Importando...'; }
+  if (caixa) { caixa.style.display = 'block'; caixa.innerHTML = '<div class="relatorioResumo">Importando ' + esc(arq.name) + '... (nenhuma mensagem será enviada)</div>'; }
+  try {
+    const texto = arq.text ? await arq.text() : await new Promise(function(resolve, reject) {
+      const leitor = new FileReader();
+      leitor.onload = function() { resolve(String(leitor.result || '')); };
+      leitor.onerror = reject;
+      leitor.readAsText(arq);
+    });
+    const r = await fetch('/api/contatos/importar', { method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: texto });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao importar');
+    mostrarRelatorioImportacao(d);
+    contatosPlataforma = null;
+    await carregarContatosPlataforma();
+    carregarLista();
+  } catch (e) {
+    if (caixa) caixa.innerHTML = '<div class="relatorioResumo" style="color:#b3261e">⚠️ Não consegui importar: ' + esc(e.message) + '</div>';
+  } finally {
+    importandoContatos = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Importar CSV'; }
+  }
+}
+/* ===== ETAPA 5: relatorios (tela) =====
+   Busca /api/relatorios (servidor calcula das mensagens/campanhas) e
+   /api/qualidade (rota existente) em paralelo. Sem dado = "sem dados",
+   nunca zero inventado para media/modelo/campanha/qualidade. */
+let periodoRelatorio = '7d', relatorioSeq = 0;
+function trocarPeriodoRelatorio(periodo) {
+  periodoRelatorio = periodo;
+  renderizarRelatorios();
+}
+function fmtDuracaoRelatorio(ms) {
+  if (ms === null || ms === undefined) return 'sem dados';
+  const seg = Math.round(ms / 1000);
+  if (seg < 60) return seg + ' s';
+  const min = Math.floor(seg / 60);
+  if (min < 60) return min + ' min';
+  const horas = Math.floor(min / 60), restoMin = min % 60;
+  if (horas < 24) return horas + ' h' + (restoMin ? ' ' + String(restoMin).padStart(2, '0') + ' min' : '');
+  const dias = Math.floor(horas / 24), restoHoras = horas % 24;
+  return dias + (dias === 1 ? ' dia' : ' dias') + (restoHoras ? ' e ' + restoHoras + ' h' : '');
+}
+function fmtDataRelatorio(ts) {
+  if (!ts) return 'sem dados';
+  try {
+    return new Date(ts).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo',
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch (e) { return new Date(ts).toLocaleString('pt-BR'); }
+}
+function cartaoRelatorio(valor, rotulo, detalhe) {
+  const semDados = valor === 'sem dados';
+  return '<div class="numeroCartao"><div class="valor' + (semDados ? ' semDados' : '') + '">' +
+    esc(valor) + '</div><div class="rotulo">' + esc(rotulo) + '</div>' +
+    (detalhe ? '<div class="detalhe">' + esc(detalhe) + '</div>' : '') + '</div>';
+}
+async function carregarQualidadeRelatorio() {
+  const caixa = document.getElementById('relatorioQualidade');
+  if (!caixa) return;
+  try {
+    const r = await fetch('/api/qualidade', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao buscar qualidade');
+    const nomes = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+    const nome = nomes[d.qualidade];
+    caixa.innerHTML = '<div class="qualidadeRelatorio">' +
+      (nome ? esc(nome) : 'sem dados') + '</div>' +
+      '<div class="qualidadeDetalhe">' +
+      (d.numero ? 'Número ' + esc(d.numero) : 'Número não informado pela Meta') +
+      (d.limite ? ' · limite de mensagens: ' + esc(d.limite) : '') +
+      (nome ? '' : ' · a Meta não informou a qualidade agora') + '</div>';
+  } catch (e) {
+    caixa.innerHTML = '<div class="relatorioSemDados">Qualidade: <b>sem dados</b> agora ' +
+      '(não consegui confirmar com a Meta). Toca em Atualizar daqui a pouco.</div>';
+  }
+}
+async function renderizarRelatorios() {
+  const grade = document.getElementById('gradeRelatorios');
+  if (!grade) return;
+  ['hoje', '7d', '30d'].forEach(function(p) {
+    const b = document.getElementById('btnPeriodo' + (p === 'hoje' ? 'Hoje' : p));
+    if (b) b.classList.toggle('ativo', p === periodoRelatorio);
+  });
+  const link = document.getElementById('linkExportarRelatorio');
+  if (link) link.href = '/api/relatorios/exportar.csv?periodo=' + periodoRelatorio;
+  const seq = ++relatorioSeq;
+  carregarQualidadeRelatorio();
+  try {
+    const r = await fetch('/api/relatorios?periodo=' + periodoRelatorio, { cache: 'no-store' });
+    if (r.status === 401) { location.href = '/login'; return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.erro || 'resposta invalida');
+    if (seq !== relatorioSeq) return; // trocou de periodo no meio
+    const resumo = d.resumo, base = d.base;
+    const textoPeriodo = document.getElementById('relatorioPeriodoTexto');
+    if (textoPeriodo) textoPeriodo.textContent =
+      d.periodo.rotulo + ' · de ' + fmtDataRelatorio(d.periodo.inicio) +
+      ' até agora (horário de Brasília). Base: ' + base.conversas + ' conversa(s), ' +
+      base.mensagens + ' mensagem(ns) registrada(s)' +
+      (base.primeiraMensagemEm ? ' desde ' + fmtDataRelatorio(base.primeiraMensagemEm) : '') +
+      (base.semBanco ? '. Sem banco de dados agora: só vale o que está na memória do servidor.' : '.');
+    if (!base.mensagens) {
+      grade.innerHTML = '<div class="relatorioSemDados">Sem dados: ainda não há nenhuma ' +
+        'mensagem registrada no painel para calcular o relatório.</div>';
+    } else {
+      grade.innerHTML =
+        cartaoRelatorio(resumo.conversasNovas, 'Conversas novas',
+          resumo.novasIniciadasCliente + ' começaram pelo cliente · ' +
+          resumo.novasIniciadasPainel + ' pelo painel') +
+        cartaoRelatorio(resumo.conversasRespondidas, 'Conversas respondidas',
+          resumo.percentualRespondidas === null
+            ? 'sem dados: nenhum cliente chamou no período'
+            : resumo.percentualRespondidas + '% das ' + resumo.conversasComCliente +
+              ' conversa(s) com mensagem do cliente') +
+        cartaoRelatorio(resumo.aguardandoAgora, 'Aguardando resposta agora',
+          resumo.esperaMaisAntigaMs === null ? 'ninguém esperando'
+            : 'espera mais antiga: ' + fmtDuracaoRelatorio(resumo.esperaMaisAntigaMs)) +
+        cartaoRelatorio(fmtDuracaoRelatorio(resumo.tempoMedioPrimeiraRespostaMs),
+          'Tempo médio de primeira resposta',
+          resumo.primeirasRespostas
+            ? 'mediana ' + fmtDuracaoRelatorio(resumo.tempoMedianoPrimeiraRespostaMs) +
+              ' · ' + resumo.primeirasRespostas + ' conversa(s) medida(s)'
+            : 'nenhuma conversa nova respondida no período') +
+        cartaoRelatorio(resumo.mensagensRecebidas, 'Mensagens recebidas', '') +
+        cartaoRelatorio(resumo.mensagensEnviadas, 'Mensagens enviadas',
+          resumo.mensagensFalhas ? resumo.mensagensFalhas + ' falha(s)' : 'sem falhas');
+    }
+    const caixaAguardando = document.getElementById('relatorioAguardando');
+    if (caixaAguardando) {
+      caixaAguardando.innerHTML = d.aguardandoLista.length
+        ? d.aguardandoLista.map(function(a) {
+            const tel = String(a.telefone || '').replace(/\\D/g, '');
+            return '<button class="linhaAguardando" onclick="abrirContatoPlataforma(\\'' + tel + '\\')">' +
+              '<span><span class="contatoNome">' + esc(a.nome) + '</span>' +
+              '<div class="contatoNumero">' + esc(formatarTelefoneFicha(a.telefone)) +
+              ' · desde ' + esc(fmtDataRelatorio(a.desde)) + '</div></span>' +
+              '<span class="esperaAguardando">esperando há ' +
+              esc(fmtDuracaoRelatorio(a.esperaMs)) + '</span></button>';
+          }).join('') +
+          (resumo.aguardandoAgora > d.aguardandoLista.length
+            ? '<p class="roboDica">Mostrando as ' + d.aguardandoLista.length +
+              ' mais antigas de ' + resumo.aguardandoAgora + ' aguardando.</p>' : '')
+        : '<div class="relatorioSemDados">Ninguém aguardando resposta agora. 🎉</div>';
+    }
+    const caixaDia = document.getElementById('relatorioPorDia');
+    if (caixaDia) {
+      caixaDia.innerHTML = '<table class="tabelaRelatorio"><thead><tr>' +
+        '<th>Dia</th><th class="num">Novas</th><th class="num">Respondidas</th>' +
+        '<th class="num">Recebidas</th><th class="num">Enviadas</th></tr></thead><tbody>' +
+        d.porDia.slice().reverse().map(function(dia) {
+          return '<tr><td>' + esc(dia.rotulo) + '</td><td class="num">' + dia.novas +
+            '</td><td class="num">' + dia.respondidas + '</td><td class="num">' +
+            dia.recebidas + '</td><td class="num">' + dia.enviadas + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+    const caixaOperadores = document.getElementById('relatorioOperadores');
+    if (caixaOperadores) {
+      caixaOperadores.innerHTML = '<table class="tabelaRelatorio"><thead><tr>' +
+        '<th>Operador</th><th class="num">Mensagens</th><th class="num">Conversas</th>' +
+        '<th class="num">Respondidas</th><th class="num">1ª resposta (média)</th>' +
+        '<th class="num">Modelos</th><th class="num">Falhas</th></tr></thead><tbody>' +
+        d.porOperador.map(function(op) {
+          return '<tr><td><b>' + esc(op.operador) + '</b>' +
+            (op.historicas ? '<div class="modeloDetalhe">inclui ' + op.historicas +
+              ' antiga(s) sem registro</div>' : '') + '</td>' +
+            '<td class="num">' + op.mensagens + '</td><td class="num">' + op.conversas +
+            '</td><td class="num">' + (op.respondidas === null ? 'não conta' : op.respondidas) +
+            '</td><td class="num">' + esc(fmtDuracaoRelatorio(op.tempoMedioPrimeiraRespostaMs)) +
+            '</td><td class="num">' + op.modelos + '</td><td class="num">' + op.falhas +
+            '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+    const caixaModelos = document.getElementById('relatorioModelos');
+    if (caixaModelos) {
+      if (!d.modelos.length) {
+        caixaModelos.innerHTML = '<div class="relatorioSemDados">Sem dados: nenhum modelo ' +
+          'foi enviado neste período.</div>';
+      } else {
+        const maior = d.modelos[0].total || 1;
+        caixaModelos.innerHTML = d.modelos.map(function(m) {
+          const partes = [];
+          if (m.individual) partes.push(m.individual + ' individual(is)');
+          if (m.campanha) partes.push(m.campanha + ' por campanha');
+          if (m.robo) partes.push(m.robo + ' pelo robô');
+          if (m.falhas) partes.push(m.falhas + ' falha(s)');
+          return '<div class="linhaModelo"><div style="min-width:0">' +
+            '<div class="modeloNome">' + esc(m.modelo) + '</div>' +
+            '<div class="modeloDetalhe">' + esc(partes.join(' · ')) + '</div></div>' +
+            '<div class="barraModeloFundo"><div class="barraModelo" style="width:' +
+            Math.max(4, Math.round(m.total / maior * 100)) + '%"></div></div>' +
+            '<div class="modeloTotal">' + m.total + '</div></div>';
+        }).join('') +
+        (d.modelosTotalTipos > d.modelos.length
+          ? '<p class="roboDica">Mostrando os ' + d.modelos.length + ' mais usados de ' +
+            d.modelosTotalTipos + ' modelo(s) (' + d.modelosTotalEnvios + ' envio(s) no período).</p>'
+          : '');
+      }
+    }
+    const caixaCampanhas = document.getElementById('relatorioCampanhas');
+    if (caixaCampanhas) {
+      caixaCampanhas.innerHTML = d.campanhasRecentes.length
+        ? d.campanhasRecentes.map(function(c) {
+            const rel = c.relatorio;
+            return '<div class="linhaModelo"><div style="min-width:0;flex:1">' +
+              '<div class="modeloNome">' + esc(c.nome || '(sem nome)') + '</div>' +
+              '<div class="modeloDetalhe">' + esc(rotuloStatusCampanha(c)) +
+              ' · modelo ' + esc(c.modelo) +
+              (c.criadaEm ? ' · criada em ' + esc(fmtDataRelatorio(c.criadaEm)) : '') +
+              '</div><div class="modeloDetalhe">' + rel.total + ' destinatário(s) · ' +
+              rel.enviados + ' enviado(s) · ' + rel.entregues + ' entregue(s) · ' +
+              rel.lidos + ' lido(s) · ' + rel.respondidos + ' respondido(s) · ' +
+              rel.falhas + ' falha(s)</div></div></div>';
+          }).join('')
+        : '<div class="relatorioSemDados">Sem dados: nenhuma campanha foi criada ainda.</div>';
+    }
+  } catch (e) {
+    if (seq !== relatorioSeq) return;
+    grade.innerHTML = '<div class="relatorioSemDados">Não consegui carregar o relatório: ' +
+      esc(e.message) + '. Toca em Atualizar para tentar de novo.</div>';
+  }
+}
+/* ===== ETAPA 3: robo de atendimento (tela Configuracoes + ficha) =====
+   O robo nasce DESLIGADO: esta tela so mostra/edita a config; nada e
+   enviado automaticamente ate o Guaraci marcar "Ligar o robo" e salvar. */
+let roboConfigAtual = null, roboRegrasEdit = [], roboSuja = false, roboSalvando = false;
+let roboEstadoConversa = null, roboEstadoTel = '', roboEstadoTs = 0;
+function roboDigitou() {
+  roboSuja = true;
+  const f = document.getElementById('roboFeedback');
+  if (f) { f.textContent = '✏️ Alterações não salvas — toca em Salvar configuração do robô.'; f.className = 'fichaFeedback aviso'; }
+}
+function pintarAvisoRobo(ligado, dentroHorario) {
+  const aviso = document.getElementById('roboAviso');
+  if (!aviso) return;
+  if (ligado) {
+    aviso.className = 'roboAviso ligado';
+    aviso.textContent = '🟢 Robô LIGADO — ele responde automaticamente quem chamar' +
+      (dentroHorario === false ? ' (agora está fora do horário: manda a mensagem de fora de horário).' : '.');
+  } else {
+    aviso.className = 'roboAviso desligado';
+    aviso.textContent = '⏸️ Robô DESLIGADO — nenhuma mensagem automática está sendo enviada. Edita os textos e liga aqui quando quiser.';
+  }
+}
+function renderizarRegrasRobo() {
+  const caixa = document.getElementById('roboRegras');
+  if (!caixa) return;
+  if (!roboRegrasEdit.length) {
+    caixa.innerHTML = '<p class="roboDica">Nenhuma regra ainda. Ex.: palavra "preço" → resposta com os valores.</p>';
+    return;
+  }
+  caixa.innerHTML = roboRegrasEdit.map(function(r, i) {
+    return '<div class="roboRegra">' +
+      '<input class="campoRobo" maxlength="60" placeholder="Palavra-chave" value="' + esc(r.palavra) + '" oninput="roboRegrasEdit[' + i + '].palavra=this.value;roboDigitou()">' +
+      '<textarea class="campoRobo" rows="2" maxlength="1000" placeholder="Resposta automática" oninput="roboRegrasEdit[' + i + '].resposta=this.value;roboDigitou()">' + esc(r.resposta) + '</textarea>' +
+      '<button onclick="removerRegraRobo(' + i + ')">Apagar</button></div>';
+  }).join('');
+}
+function adicionarRegraRobo() { roboRegrasEdit.push({ palavra: '', resposta: '' }); roboDigitou(); renderizarRegrasRobo(); }
+function removerRegraRobo(i) { roboRegrasEdit.splice(i, 1); roboDigitou(); renderizarRegrasRobo(); }
+function preencherRoboConfig(cfg) {
+  roboConfigAtual = cfg;
+  const por = function(id, v) { const el = document.getElementById(id); if (el) el.value = v == null ? '' : v; };
+  const ligado = document.getElementById('roboLigado');
+  if (ligado) ligado.checked = cfg.ligado === true;
+  por('roboBoasVindas', cfg.boasVindas);
+  por('roboMenuTexto', cfg.menuTexto);
+  por('roboTransferencia', cfg.transferencia);
+  por('roboForaHorario', cfg.foraHorario);
+  (cfg.opcoes || []).slice(0, 3).forEach(function(o, i) {
+    por('roboOpTitulo' + i, o.titulo);
+    if (i < 2) por('roboOpResposta' + i, o.resposta);
+  });
+  const horario = cfg.horario || { dias: [], inicio: '08:00', fim: '18:00' };
+  for (let d = 0; d <= 6; d++) {
+    const el = document.getElementById('roboDia' + d);
+    if (el) el.checked = (horario.dias || []).indexOf(d) !== -1;
+  }
+  por('roboInicio', horario.inicio);
+  por('roboFim', horario.fim);
+  roboRegrasEdit = (cfg.regras || []).map(function(r) { return { palavra: r.palavra, resposta: r.resposta }; });
+  renderizarRegrasRobo();
+}
+async function carregarRoboConfig() {
+  if (roboSuja && roboConfigAtual) return; // nao perde edicao nao salva
+  try {
+    const r = await fetch('/api/robo/config', { cache: 'no-store' });
+    const d = await r.json();
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao carregar');
+    preencherRoboConfig(d.config);
+    pintarAvisoRobo(d.config.ligado === true, d.dentroHorario);
+    const f = document.getElementById('roboFeedback');
+    if (f && d.semBanco) { f.textContent = '⚠️ Sem banco agora: se salvar, vale até o servidor reiniciar (e o robô volta desligado).'; f.className = 'fichaFeedback aviso'; }
+  } catch (e) {
+    const f = document.getElementById('roboFeedback');
+    if (f) { f.textContent = '⚠️ Não consegui carregar a configuração do robô: ' + e.message; f.className = 'fichaFeedback erro'; }
+  }
+}
+async function salvarRoboConfig() {
+  if (roboSalvando) return;
+  const val = function(id) { const el = document.getElementById(id); return el ? el.value : ''; };
+  const ligadoEl = document.getElementById('roboLigado');
+  const ligado = !!(ligadoEl && ligadoEl.checked);
+  const estavaLigado = !!(roboConfigAtual && roboConfigAtual.ligado);
+  if (ligado && !estavaLigado &&
+      !confirm('Ligar o robô agora?\\n\\nEle vai responder AUTOMATICAMENTE quem chamar no WhatsApp: boas-vindas, menu, fora de horário e palavras-chave, com os textos desta tela.\\n\\nDá pra desligar aqui a qualquer momento.'))
+    return;
+  const dias = [];
+  for (let d = 0; d <= 6; d++) { const el = document.getElementById('roboDia' + d); if (el && el.checked) dias.push(d); }
+  const corpo = {
+    ligado: ligado,
+    boasVindas: val('roboBoasVindas'),
+    menuTexto: val('roboMenuTexto'),
+    opcoes: [
+      { id: 'comprar', titulo: val('roboOpTitulo0'), resposta: val('roboOpResposta0') },
+      { id: 'visita', titulo: val('roboOpTitulo1'), resposta: val('roboOpResposta1') },
+      { id: 'corretor', titulo: val('roboOpTitulo2'), resposta: '' }
+    ],
+    transferencia: val('roboTransferencia'),
+    foraHorario: val('roboForaHorario'),
+    horario: { dias: dias, inicio: val('roboInicio') || '08:00', fim: val('roboFim') || '18:00' },
+    regras: roboRegrasEdit.filter(function(r) { return r.palavra.trim() && r.resposta.trim(); })
+  };
+  roboSalvando = true;
+  const btn = document.getElementById('btnSalvarRobo');
+  if (btn) { btn.disabled = true; btn.textContent = 'Salvando...'; }
+  try {
+    const r = await fetch('/api/robo/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao salvar');
+    roboSuja = false;
+    preencherRoboConfig(d.config);
+    pintarAvisoRobo(d.config.ligado === true);
+    const f = document.getElementById('roboFeedback');
+    if (f) {
+      f.textContent = (d.config.ligado ? '🟢 Robô ligado e configuração salva.' : '⏸️ Configuração salva. Robô continua DESLIGADO.') +
+        (d.semBanco ? ' (sem banco: vale até o servidor reiniciar)' : '');
+      f.className = 'fichaFeedback ok';
+    }
+    roboEstadoTs = 0; atualizarRoboFicha(true);
+  } catch (e) {
+    const f = document.getElementById('roboFeedback');
+    if (f) { f.textContent = '⚠️ Não salvou: ' + e.message + ' Os textos continuam aqui, tenta de novo.'; f.className = 'fichaFeedback erro'; }
+  } finally {
+    roboSalvando = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Salvar configuração do robô'; }
+  }
+}
+function pintarRoboFicha() {
+  const caixa = document.getElementById('roboFicha');
+  const btnTopo = document.getElementById('btnRoboConversa');
+  if (!atual || !roboEstadoConversa || roboEstadoTel !== atual) {
+    if (caixa) caixa.innerHTML = '';
+    if (btnTopo) btnTopo.style.display = 'none';
+    return;
+  }
+  const e = roboEstadoConversa;
+  let texto, rotuloBotao, classe = '';
+  if (!e.ligado) {
+    texto = '⏸️ Robô desligado no painel inteiro (Configurações).';
+    rotuloBotao = e.pausado ? 'Reativar robô nesta conversa' : 'Pausar robô nesta conversa';
+    classe = e.pausado ? ' reativar' : '';
+  } else if (e.pausado) {
+    texto = '⏸️ Robô pausado nesta conversa' + (e.motivo ? ' (' + e.motivo + ')' : '') + '. Ele não responde este cliente.';
+    rotuloBotao = '▶️ Reativar robô nesta conversa';
+    classe = ' reativar';
+  } else {
+    texto = '🤖 Robô ativo nesta conversa. Se você responder manualmente, ele pausa sozinho.';
+    rotuloBotao = '⏸️ Pausar robô nesta conversa';
+  }
+  if (caixa) caixa.innerHTML = '<div class="fichaRotulo">Robô de atendimento</div>' +
+    '<div class="roboFichaTexto">' + esc(texto) + '</div>' +
+    '<button class="btnRoboFicha' + classe + '" onclick="alternarRoboConversa()">' + esc(rotuloBotao) + '</button>';
+  if (btnTopo) {
+    btnTopo.style.display = '';
+    btnTopo.textContent = !e.ligado ? '🤖 Robô desligado' : (e.pausado ? '🤖 Pausado — reativar' : '🤖 Robô ativo');
+    btnTopo.title = texto;
+  }
+}
+async function atualizarRoboFicha(forcar) {
+  if (!atual) { roboEstadoConversa = null; roboEstadoTel = ''; pintarRoboFicha(); return; }
+  if (!forcar && roboEstadoTel === atual && Date.now() - roboEstadoTs < 10000) return;
+  const tel = atual;
+  roboEstadoTs = Date.now();
+  try {
+    const r = await fetch('/api/robo/conversa/' + encodeURIComponent(tel), { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || d.erro) return;
+    if (atual !== tel) return;
+    roboEstadoConversa = d; roboEstadoTel = tel;
+    pintarRoboFicha();
+  } catch (e) {}
+}
+async function alternarRoboConversa() {
+  if (!atual || !roboEstadoConversa) return;
+  const tel = atual, pausar = !roboEstadoConversa.pausado;
+  try {
+    const r = await fetch('/api/robo/conversa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telefone: tel, pausado: pausar }) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    roboEstadoConversa = d; roboEstadoTel = tel; roboEstadoTs = Date.now();
+    pintarRoboFicha();
+  } catch (e) { alert('Não consegui ' + (pausar ? 'pausar' : 'reativar') + ' o robô: ' + e.message); }
+}
+/* ===== ETAPA 4: campanhas (tela) =====
+   Reaproveita o fluxo de modelos do disparo (campos, previa, Escolher
+   foto/media id) com prefixo proprio (varCampanha), pra nao misturar
+   com o modal de disparo. Criar exige confirmacao com o total exato de
+   destinatarios; o servidor confere esse total de novo. */
+let campanhaTotalPublico = null;
+let campanhaDescricaoPublico = '';
+let campanhaExcluidosPublico = null;
+let campanhaContagemTimer = null;
+let campanhaCriando = false;
+let campanhasFalhasAbertas = {};
+function alternarListaModelosCampanha() {
+  document.getElementById('listaModelosCampanha').classList.toggle('aberta');
+}
+function mostrarPreviaCampanha(i) {
+  const m = modelosLista[i]; if (!m) return;
+  const c = document.getElementById('previaModeloCampanha');
+  const valores = modeloCampanhaObj && modeloCampanhaObj.nome === m.nome ? coletarValoresModelo('varCampanha') : {};
+  c.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(textoPreviaModelo(m, valores));
+  c.style.display = 'block';
+}
+function escolherModeloCampanha(i) {
+  const m = modelosLista[i]; if (!m) return;
+  modeloCampanhaEscolhido = m.nome; modeloCampanhaObj = m;
+  document.getElementById('modeloCampanhaBtn').textContent = m.nome + ' ▾';
+  document.getElementById('listaModelosCampanha').classList.remove('aberta');
+  renderizarVariaveisCampanha(); mostrarPreviaCampanha(i);
+}
+function renderizarVariaveisCampanha() {
+  const caixa = document.getElementById('variaveisModeloCampanha'); if (!caixa) return;
+  if (!modeloCampanhaObj) { caixa.style.display = 'none'; caixa.innerHTML = ''; return; }
+  caixa.innerHTML = camposVariaveisHtml(modeloCampanhaObj, 'varCampanha', true);
+  caixa.style.display = 'block'; atualizarPreviaCampanha();
+}
+function atualizarPreviaCampanha() {
+  if (!modeloCampanhaObj) return;
+  const valores = coletarValoresModelo('varCampanha');
+  const el = document.getElementById('varCampanhaPrevia');
+  if (el) el.textContent = textoPreviaModelo(modeloCampanhaObj, valores);
+  const caixa = document.getElementById('previaModeloCampanha');
+  if (caixa && caixa.style.display !== 'none')
+    caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(modeloCampanhaObj.nome) + '</div>' +
+      esc(textoPreviaModelo(modeloCampanhaObj, valores));
+}
+function valorPublicoCampanha() {
+  const tipo = document.getElementById('campanhaPublicoTipo').value;
+  if (tipo === 'etiqueta') return document.getElementById('campanhaPublicoEtiqueta').value;
+  if (tipo === 'interesse') return document.getElementById('campanhaPublicoInteresse').value.trim();
+  return '';
+}
+function mudouPublicoCampanha() {
+  const tipo = document.getElementById('campanhaPublicoTipo').value;
+  document.getElementById('campanhaPublicoEtiquetaCaixa').style.display = tipo === 'etiqueta' ? '' : 'none';
+  document.getElementById('campanhaPublicoInteresseCaixa').style.display = tipo === 'interesse' ? '' : 'none';
+  atualizarContagemCampanha();
+}
+function mudouQuandoCampanha() {
+  const agendar = document.getElementById('campanhaAgendar').checked;
+  const campo = document.getElementById('campanhaQuandoData');
+  campo.style.display = agendar ? '' : 'none';
+  if (agendar && !campo.value) {
+    const daquiUmaHora = new Date(Date.now() + 60 * 60 * 1000);
+    const partes = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo',
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(daquiUmaHora);
+    const p = {};
+    partes.forEach(function(x) { p[x.type] = x.value; });
+    campo.value = p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute;
+  }
+}
+function atualizarContagemCampanha() {
+  if (campanhaContagemTimer) clearTimeout(campanhaContagemTimer);
+  campanhaContagemTimer = setTimeout(async function() {
+    const caixa = document.getElementById('campanhaContagem');
+    if (!caixa) return;
+    const tipo = document.getElementById('campanhaPublicoTipo').value;
+    const valor = valorPublicoCampanha();
+    if (tipo === 'interesse' && !valor) {
+      campanhaTotalPublico = null;
+      caixa.innerHTML = 'Escreve o interesse pra ver quantos contatos entram.';
+      return;
+    }
+    caixa.textContent = 'Contando o público...';
+    try {
+      const r = await fetch('/api/campanhas/publico?tipo=' + encodeURIComponent(tipo) +
+        '&valor=' + encodeURIComponent(valor), { cache: 'no-store' });
+      const d = await r.json();
+      if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao contar');
+      campanhaTotalPublico = d.total;
+      campanhaDescricaoPublico = d.descricao;
+      campanhaExcluidosPublico = d.excluidos;
+      const ex = d.excluidos || {};
+      const fora = [];
+      if (ex.optout) fora.push(ex.optout + ' descadastrado(s)');
+      if (ex.listaNegra) fora.push(ex.listaNegra + ' na lista negra');
+      if (ex.invalidos) fora.push(ex.invalidos + ' com número inválido');
+      caixa.innerHTML = '<b>' + d.total + '</b> destinatário(s) — ' + esc(d.descricao) +
+        (fora.length ? '<br><span style="color:#667781;font-size:13.5px">Fora da campanha: ' + esc(fora.join(', ')) + '.</span>' : '') +
+        (d.amostra && d.amostra.length
+          ? '<br><span style="color:#667781;font-size:13.5px">Ex.: ' +
+            esc(d.amostra.slice(0, 5).map(function(a) { return a.nome || a.telefone; }).join(', ')) + '</span>' : '');
+    } catch (e) {
+      campanhaTotalPublico = null;
+      caixa.textContent = 'Não consegui contar o público: ' + e.message;
+    }
+  }, 350);
+}
+async function carregarOpcoesCampanha() {
+  try {
+    const r = await fetch('/api/campanhas/opcoes', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    const sel = document.getElementById('campanhaPublicoEtiqueta');
+    const atualSel = sel.value;
+    sel.innerHTML = (d.etiquetas || []).map(function(e) {
+      return '<option value="' + e.indice + '">' + esc(e.nome) + ' (' + e.total + ' contatos)</option>';
+    }).join('');
+    if (atualSel !== '') sel.value = atualSel;
+    document.getElementById('campanhaInteresses').innerHTML = (d.interesses || []).map(function(i) {
+      return '<option value="' + esc(i.interesse) + '">';
+    }).join('');
+  } catch (e) { /* contagem abaixo mostra o erro se persistir */ }
+}
+async function criarCampanha() {
+  if (campanhaCriando) return;
+  const feedback = document.getElementById('campanhaFeedback');
+  const mostrarErro = function(msg) { feedback.textContent = '⚠️ ' + msg; feedback.className = 'fichaFeedback erro'; };
+  if (!modeloCampanhaEscolhido) return mostrarErro('Escolhe o modelo aprovado primeiro.');
+  if (modeloCampanhaObj && modeloCampanhaObj.naoSuportado) return mostrarErro(modeloCampanhaObj.naoSuportado);
+  if (subindoMidiaModelo) return mostrarErro('Espera a foto terminar de subir e tenta de novo.');
+  const valores = coletarValoresModelo('varCampanha');
+  if (modeloCampanhaObj) {
+    const faltando = faltandoModelo(modeloCampanhaObj, valores);
+    if (faltando.length) {
+      renderizarVariaveisCampanha();
+      return mostrarErro('Falta preencher: ' + faltando.map(function(v) { return v.rotulo; }).join(', ') + '.');
+    }
+  }
+  if (campanhaTotalPublico === null) {
+    atualizarContagemCampanha();
+    return mostrarErro('Espera a contagem do público terminar e tenta de novo.');
+  }
+  if (!campanhaTotalPublico)
+    return mostrarErro('Ninguém vai receber com esse público. Troca a etiqueta/interesse ou confere os descadastrados.');
+  const agendar = document.getElementById('campanhaAgendar').checked;
+  const quando = agendar ? document.getElementById('campanhaQuandoData').value : '';
+  if (agendar && !quando) return mostrarErro('Escolhe a data e a hora do agendamento.');
+  const ex = campanhaExcluidosPublico || {};
+  const foraTotal = (ex.optout || 0) + (ex.listaNegra || 0) + (ex.invalidos || 0);
+  const confirmado = confirm(
+    'Criar a campanha com o modelo "' + modeloCampanhaEscolhido + '" para ' +
+    campanhaTotalPublico + ' destinatário(s)?\\n\\nPúblico: ' + campanhaDescricaoPublico +
+    (foraTotal ? '\\nFora: ' + foraTotal + ' (descadastrados, lista negra ou número inválido)' : '') +
+    '\\nQuando: ' + (agendar ? 'agendada para ' + quando.replace('T', ' às ') + ' (horário de Brasília)' : 'enviar agora, em lotes com pausa entre as mensagens') +
+    '\\n\\nQuem responder SAIR sai das próximas campanhas.');
+  if (!confirmado) return;
+  campanhaCriando = true;
+  const btn = document.getElementById('btnCriarCampanha');
+  btn.disabled = true; btn.textContent = 'Criando...';
+  try {
+    const r = await fetch('/api/campanhas', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nome: document.getElementById('campanhaNome').value.trim(),
+        modelo: modeloCampanhaEscolhido,
+        idioma: modeloCampanhaObj ? modeloCampanhaObj.idioma : undefined,
+        variaveis: valores,
+        publicoTipo: document.getElementById('campanhaPublicoTipo').value,
+        publicoValor: valorPublicoCampanha(),
+        agendarPara: agendar ? quando : null,
+        confirmadoTotal: campanhaTotalPublico
+      }) });
+    const d = await r.json();
+    if (!r.ok || d.erro) {
+      if (d.totalAtual !== undefined) atualizarContagemCampanha();
+      throw new Error(d.erro || 'erro ao criar');
+    }
+    feedback.textContent = d.campanha.status === 'agendada'
+      ? '🗓️ Campanha agendada para ' + formatarDataCampanha(d.campanha.agendadaPara) + ' com ' + d.campanha.relatorio.total + ' destinatário(s).'
+      : '📣 Campanha criada e enviando para ' + d.campanha.relatorio.total + ' destinatário(s), em lotes. Acompanhe o progresso aqui embaixo.';
+    feedback.className = 'fichaFeedback ok';
+    document.getElementById('campanhaNome').value = '';
+    carregarListaCampanhas();
+  } catch (e) { mostrarErro('Não criou: ' + e.message); }
+  finally { campanhaCriando = false; btn.disabled = false; btn.textContent = 'Criar campanha'; }
+}
+function formatarDataCampanha(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo',
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch (e) { return new Date(ts).toLocaleString('pt-BR'); }
+}
+function formatarAtrasoCampanha(ms) {
+  if (!ms || ms < 60000) return 'menos de 1 minuto';
+  const minutos = Math.round(ms / 60000);
+  if (minutos < 60) return minutos + ' minuto(s)';
+  const horas = Math.floor(minutos / 60), resto = minutos % 60;
+  if (horas < 24) return horas + 'h' + (resto ? String(resto).padStart(2, '0') : '');
+  return Math.floor(horas / 24) + ' dia(s) e ' + (horas % 24) + 'h';
+}
+function rotuloStatusCampanha(c) {
+  const mapa = { agendada: '🗓️ Agendada', enviando: '📣 Enviando', pausada: '⏸️ Pausada',
+    concluida: '✅ Concluída', cancelada: '🚫 Cancelada', atrasada: '⏰ Atrasada' };
+  return mapa[c.statusExibicao] || c.statusExibicao;
+}
+function renderizarCampanhas(lista, semBanco) {
+  const caixa = document.getElementById('listaCampanhas');
+  if (!caixa) return;
+  if (!lista.length) {
+    caixa.innerHTML = '<p>Nenhuma campanha ainda. Cria a primeira aqui em cima — nada é enviado sem você confirmar o total.</p>';
+    return;
+  }
+  caixa.innerHTML = (semBanco
+    ? '<p style="color:#8a5a00"><b>Sem banco de dados agora:</b> as campanhas ficam só na memória e somem se o servidor reiniciar.</p>' : '') +
+    lista.map(function(c) {
+      const r = c.relatorio;
+      const pct = r.total ? Math.round(r.processados / r.total * 100) : 0;
+      const numeros = [
+        ['Total', r.total], ['Enviados', r.enviados], ['Entregues', r.entregues],
+        ['Lidos', r.lidos], ['Respondidos', r.respondidos], ['Falhas', r.falhas],
+        ['Excluídos', r.excluidos], ['Pendentes', r.pendentes]
+      ].map(function(n) {
+        return '<div class="campanhaNumero"><div class="valor">' + n[1] + '</div><div class="rotulo">' + n[0] + '</div></div>';
+      }).join('');
+      let acoes = '';
+      if (c.status === 'enviando' || c.status === 'agendada')
+        acoes += '<button class="btnPausarCampanha" onclick="acaoCampanha(\\'' + c.id + '\\',\\'pausar\\')">⏸️ Pausar</button>';
+      if (c.status === 'pausada')
+        acoes += '<button class="btnRetomarCampanha" onclick="acaoCampanha(\\'' + c.id + '\\',\\'retomar\\')">▶️ Retomar</button>';
+      if (c.status === 'agendada' || c.status === 'enviando' || c.status === 'pausada')
+        acoes += '<button class="btnCancelarCampanha" onclick="acaoCampanha(\\'' + c.id + '\\',\\'cancelar\\')">Cancelar campanha</button>';
+      if (r.falhas)
+        acoes += '<button class="btnFalhasCampanha" onclick="alternarFalhasCampanha(\\'' + c.id + '\\')">Ver falhas (' + r.falhas + ')</button>';
+      const falhasHtml = r.falhas
+        ? '<div class="campanhaFalhas" id="falhas-' + c.id + '" style="' +
+          (campanhasFalhasAbertas[c.id] ? 'display:block' : '') + '">' +
+          (c.falhasAmostra || []).map(function(f) {
+            return '<div><b>' + esc(f.nome || f.telefone) + '</b> (' + esc(f.telefone) + '): ' + esc(f.erro || 'falhou') + '</div>';
+          }).join('') +
+          (r.falhas > (c.falhasAmostra || []).length
+            ? '<div>... e mais ' + (r.falhas - c.falhasAmostra.length) + ' falha(s).</div>' : '') + '</div>'
+        : '';
+      return '<div class="campanhaItem"><h3>' + esc(c.nome) +
+        '<span class="seloCampanha ' + esc(c.statusExibicao) + '">' + esc(rotuloStatusCampanha(c)) + '</span></h3>' +
+        '<div class="campanhaMeta">Modelo <b>' + esc(c.modelo) + '</b> · ' + esc(c.publicoDescricao || '') +
+        '<br>Criada em ' + formatarDataCampanha(c.criadaEm) + ' por ' + esc(c.criadaPor || 'Guaraci') +
+        (c.agendadaPara ? '<br>Agendada para ' + formatarDataCampanha(c.agendadaPara) + ' (horário de Brasília)' : '') +
+        (c.iniciadaEm ? '<br>Começou em ' + formatarDataCampanha(c.iniciadaEm) : '') +
+        (c.atrasada ? '<br><b style="color:#b3261e">⏰ Começou atrasada (' + formatarAtrasoCampanha(c.atrasoMs) + ' depois do horário) — o servidor estava dormindo ou desligado.</b>' : '') +
+        (c.concluidaEm && c.status === 'concluida' ? '<br>Terminou em ' + formatarDataCampanha(c.concluidaEm) : '') +
+        '</div>' +
+        (c.motivoPausa ? '<div class="campanhaPausaMotivo">⏸️ ' + esc(c.motivoPausa) + '</div>' : '') +
+        '<div class="barraCampanhaFundo"><div class="barraCampanha" style="width:' + pct + '%"></div></div>' +
+        '<div class="campanhaMeta">' + r.processados + ' de ' + r.total + ' processados (' + pct + '%)</div>' +
+        '<div class="campanhaNumeros">' + numeros + '</div>' +
+        (acoes ? '<div class="campanhaAcoes">' + acoes + '</div>' : '') + falhasHtml + '</div>';
+    }).join('');
+}
+let carregandoListaCampanhas = false;
+async function carregarListaCampanhas() {
+  if (carregandoListaCampanhas) return;
+  carregandoListaCampanhas = true;
+  try {
+    const r = await fetch('/api/campanhas', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    renderizarCampanhas(d.campanhas || [], d.semBanco);
+  } catch (e) {
+    const caixa = document.getElementById('listaCampanhas');
+    if (caixa && !caixa.querySelector('.campanhaItem'))
+      caixa.innerHTML = '<p>Não consegui carregar as campanhas: ' + esc(e.message) + '</p>';
+  } finally { carregandoListaCampanhas = false; }
+}
+async function acaoCampanha(id, acao) {
+  if (acao === 'cancelar' && !confirm('Cancelar essa campanha? Quem ainda não recebeu não recebe mais. Quem já recebeu, já era.')) return;
+  try {
+    const r = await fetch('/api/campanhas/' + encodeURIComponent(id) + '/' + acao,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    carregarListaCampanhas();
+  } catch (e) { alert('Não consegui ' + acao + ' a campanha: ' + e.message); }
+}
+function alternarFalhasCampanha(id) {
+  campanhasFalhasAbertas[id] = !campanhasFalhasAbertas[id];
+  const el = document.getElementById('falhas-' + id);
+  if (el) el.style.display = campanhasFalhasAbertas[id] ? 'block' : 'none';
+}
+async function carregarOptoutCampanha() {
+  const caixa = document.getElementById('listaOptout');
+  if (!caixa) return;
+  try {
+    const r = await fetch('/api/campanhas/optout', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    const lista = d.descadastrados || [];
+    caixa.innerHTML = lista.length ? lista.map(function(o) {
+      return '<div class="linhaOptout"><div><b>' + esc(formatarTelefoneFicha(o.telefone)) + '</b>' +
+        '<div class="motivo">' + esc(o.motivo || '') + (o.origem ? ' · ' + esc(o.origem) : '') +
+        (o.ts ? ' · ' + formatarDataCampanha(o.ts) : '') + '</div></div>' +
+        '<button class="btnRemoverOptout" onclick="removerOptoutCampanha(\\'' + o.telefone + '\\')">Tirar do descadastro</button></div>';
+    }).join('') : '<p>Ninguém descadastrado. Quem responder SAIR ou PARAR entra aqui sozinho.</p>';
+  } catch (e) { caixa.innerHTML = '<p>Não consegui carregar os descadastrados: ' + esc(e.message) + '</p>'; }
+}
+async function adicionarOptoutCampanha() {
+  const campo = document.getElementById('optoutTelefone');
+  const telefone = campo.value.trim();
+  if (!telefone) return alert('Escreve o telefone com DDD primeiro.');
+  try {
+    const r = await fetch('/api/campanhas/optout', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telefone: telefone }) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    campo.value = '';
+    carregarOptoutCampanha(); atualizarContagemCampanha();
+  } catch (e) { alert('Não consegui descadastrar: ' + e.message); }
+}
+async function removerOptoutCampanha(telefone) {
+  if (!confirm('Tirar ' + formatarTelefoneFicha(telefone) + ' do descadastro? Essa pessoa volta a poder receber campanhas.')) return;
+  try {
+    const r = await fetch('/api/campanhas/optout/remover', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ telefone: telefone }) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    carregarOptoutCampanha(); atualizarContagemCampanha();
+  } catch (e) { alert('Não consegui tirar do descadastro: ' + e.message); }
+}
+function carregarCampanhasTela() {
+  carregarOpcoesCampanha().then(atualizarContagemCampanha);
+  carregarListaCampanhas();
+  carregarOptoutCampanha();
+  if (!modeloCampanhaEscolhido) carregarModelos();
+}
+setInterval(function() {
+  if (document.hidden || document.body.dataset.tela !== 'campanhas') return;
+  carregarListaCampanhas();
+}, 3000);
+(function iniciarPlataforma() {
+  const temTel = new URLSearchParams(window.location.search).get('tel');
+  mostrarTela(temTel ? 'atendimento' : telaDoHash());
+  atualizarFichaCliente(true);
+  atualizarBadgeMenu();
+  setInterval(function() {
+    if (document.hidden) return;
+    atualizarFichaCliente(false);
+    atualizarRoboFicha(false);
+    atualizarBadgeMenu();
+  }, 1500);
+})();
+
 </script></body></html>`));
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
