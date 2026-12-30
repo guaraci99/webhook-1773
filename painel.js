@@ -1,5 +1,23 @@
 const express = require('express');
 const app = express();
+// Versao da pagina: muda a cada deploy importante. O cliente compara com
+// /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
+// segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
+const VERSAO_PAINEL = '2026-12-30-status-fix-1';
+app.disable('etag');
+// HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
+// aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
+app.use((req, res, next) => {
+  const paginaHtml = ['/', '/funil', '/lista-negra', '/disparos', '/login'].includes(req.path);
+  const dadosConversa = req.path === '/api/versao' || req.path.startsWith('/api/conversas');
+  if (req.method === 'GET' && (paginaHtml || dadosConversa)) {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+  }
+  next();
+});
+app.get('/api/versao', (req, res) => res.json({ versao: VERSAO_PAINEL }));
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false }));
 
@@ -697,10 +715,25 @@ app.get('/sw.js', (req, res) => {
   res.set('Cache-Control', 'no-cache');
   res.set('Service-Worker-Allowed', '/');
   res.type('application/javascript').send(`
+// versao: ${VERSAO_PAINEL}
 self.addEventListener('install', function (event) { self.skipWaiting(); });
-self.addEventListener('activate', function (event) { event.waitUntil(self.clients.claim()); });
-// Sem cache: tudo passa direto pra rede (painel/API sempre atualizados e autenticados).
-self.addEventListener('fetch', function (event) { event.respondWith(fetch(event.request)); });
+self.addEventListener('activate', function (event) {
+  event.waitUntil(
+    (self.caches ? caches.keys().then(function (nomes) {
+      return Promise.all(nomes.map(function (n) { return caches.delete(n); }));
+    }).catch(function () {}) : Promise.resolve())
+    .then(function () { return self.clients.claim(); })
+  );
+});
+// Sem cache: GET sempre da rede com no-store (HTML/API nunca vem de cache,
+// senao o app instalado mostra a tela antiga depois de um deploy).
+self.addEventListener('fetch', function (event) {
+  if (event.request.method === 'GET') {
+    event.respondWith(fetch(event.request, { cache: 'no-store' }));
+  } else {
+    event.respondWith(fetch(event.request));
+  }
+});
 // Notificacao push de mensagem nova de cliente.
 self.addEventListener('push', function (event) {
   var dados = {};
@@ -2861,13 +2894,25 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11px;color:#667781;margin-top:3px;line-height:1.1}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}`;
-const JS_BALAO = `function horaBalao(m){
-  const t=Number(m.ts);if(!t)return '';
+const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#d9fdd3;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}`;
+const JS_BALAO = `function tsBalao(m){
+  const candidatos=[m.ts,m.criado_em,m.created_at,m.data,m.hora,m.statusTs];
+  for(let i=0;i<candidatos.length;i++){
+    const v=candidatos[i];if(v===undefined||v===null||v==='')continue;
+    let t=Number(v);
+    if(!isNaN(t)&&t>0){if(t<10000000000)t=t*1000;return t}
+    t=Date.parse(String(v));if(!isNaN(t)&&t>0)return t;
+  }
+  return 0;
+}
+function horaBalao(m){
+  const t=tsBalao(m);if(!t)return '';
   try{return new Date(t).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'})}catch(e){return ''}
 }
 function ticksBalao(m){
-  if(m.de!=='eu'||!m.status)return '';
+  if(m.de!=='eu')return '';
+  if(!m.status&&m.wamid)m=Object.assign({},m,{status:'sent'});
+  if(!m.status)return '';
   if(m.status==='failed')return '<span class="ticks ticksFalha" title="'+esc(m.erroStatus||'Não entregou')+'">⚠️</span>';
   if(m.status==='read')return '<span class="ticks ticksLido" title="Lido">✓✓</span>';
   if(m.status==='delivered')return '<span class="ticks" title="Entregue">✓✓</span>';
@@ -2889,7 +2934,27 @@ function conteudoBalao(m){
   if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto)+rodape;
   if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
   return cab+esc(m.texto)+rodape;
-}`;
+}
+// Se o servidor ja tem versao nova, recarrega a pagina (app instalado no
+// iPhone segura a tela antiga em memoria). Trava anti-loop de 30s.
+(function(){
+  var minhaVersao='${VERSAO_PAINEL}';
+  function verificarVersao(){
+    if(document.hidden)return;
+    fetch('/api/versao',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+      if(!d||!d.versao||d.versao===minhaVersao)return;
+      var ultimo=0;try{ultimo=Number(sessionStorage.getItem('recarregouVersao')||0)}catch(e){}
+      if(Date.now()-ultimo<30000)return;
+      try{sessionStorage.setItem('recarregouVersao',String(Date.now()))}catch(e){}
+      location.reload();
+    }).catch(function(){});
+  }
+  setInterval(verificarVersao,60000);
+  document.addEventListener('visibilitychange',verificarVersao);
+  window.addEventListener('pageshow',verificarVersao);
+  window.addEventListener('focus',verificarVersao);
+  setTimeout(verificarVersao,3000);
+})();`;
 app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;background:#eae6df;color:#111b21}
@@ -2939,7 +3004,7 @@ if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){cacheMapaFunil=d.mapa||
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='';
 async function carregarFunil(){if(arrastandoTel)return;await carregarEtiquetasBancoFunil();
-const lista=await(await fetch('/api/conversas')).json(),nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
+const lista=await(await fetch('/api/conversas',{cache:'no-store'})).json(),nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
 const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#ccc'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
 document.getElementById('quadro').innerHTML=colunas.map(function(col){
@@ -2958,7 +3023,7 @@ localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
 fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})}).catch(function(){});
 arrastandoTel='';carregarFunil()})});}
 ${JS_BALAO}
-async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual)).json();
+async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
 const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')}).join(',');
 if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
@@ -3462,7 +3527,7 @@ fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('E
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
 async function carregarLista(){montarFiltroSub10();
-const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista)}
+const lista=await(await fetch('/api/conversas',{cache:'no-store'})).json();listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista)}
 function desenharLista(lista){
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
@@ -3502,7 +3567,7 @@ atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
 async function abrir(tel,marcar){atual=tel;if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;
-const c=await(await fetch('/api/conversas/'+tel)).json();
+const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
 document.getElementById('titulo').textContent=c.nome+' ('+c.telefone+')';
 const foto=document.getElementById('fotoTopo');foto.textContent=(c.nome||'?').trim().charAt(0).toUpperCase();foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
@@ -3569,7 +3634,7 @@ relogio=setInterval(function(){const s=Math.floor((Date.now()-inicioGravacao)/10
 function pintarSelect(id){const sel=document.getElementById(id);if(!sel)return;
 if(sel.value!==''&&!isNaN(Number(sel.value))){const i=Number(sel.value);sel.style.background=CORES[i];sel.style.color=i===2?'#333':'#fff';sel.style.fontWeight='bold'}
 else{sel.style.background='';sel.style.color='';sel.style.fontWeight=''}}
-async function montarDestino(){const nomes=nomesEtiquetas(),lista=await(await fetch('/api/conversas')).json(),sel=document.getElementById('destinoDisparo'),valor=sel.value||'manual';
+async function montarDestino(){const nomes=nomesEtiquetas(),lista=await(await fetch('/api/conversas',{cache:'no-store'})).json(),sel=document.getElementById('destinoDisparo'),valor=sel.value||'manual';
 sel.innerHTML='<option value="manual">Números colados / lista salva</option>'+nomes.map(function(n,i){
 const q=lista.filter(function(c){return cacheMapa[c.telefone]===i}).length;
 return '<option value="'+i+'" style="background:'+CORES[i]+';color:'+(i===2?'#333':'#fff')+';font-weight:bold">🏷️ '+esc(n)+' ('+q+' conversas)</option>'}).join('');
@@ -3612,7 +3677,7 @@ const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisp
 let numeros=[],paraQuem='';
 if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];
 paraQuem=numeros.length+' números';if(!numeros.length)return alert('Cola pelo menos um número válido')}
-else{const idx=Number(destino),lista=await(await fetch('/api/conversas')).json();
+else{const idx=Number(destino),lista=await(await fetch('/api/conversas',{cache:'no-store'})).json();
 numeros=lista.filter(function(c){return cacheMapa[c.telefone]===idx}).map(function(c){return c.telefone});
 paraQuem=numeros.length+' conversas da etiqueta "'+nomesEtiquetas()[idx]+'"';
 if(!numeros.length)return alert('Ninguém tá com essa etiqueta ainda. Abre uma conversa e etiqueta ela primeiro.')}
