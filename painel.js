@@ -169,7 +169,7 @@ const SCRIPT_TUDO = '<script>' +
 'var d=document.createElement("div");d.className="nomeSalvoTopo";' +
 'd.style.cssText="font-weight:bold;color:#075e54";d.textContent=mapa[tel];el.prepend(d);}});' +
 '}catch(e){}}' +
-'setInterval(mostrarNomesSalvos,3000);mostrarNomesSalvos();' +
+'setInterval(function(){if(!document.hidden)mostrarNomesSalvos()},5000);mostrarNomesSalvos();' +
 'function criarCampoNomeManual(){' +
 'if(document.getElementById("nomeManual1"))return;' +
 'var numeros=document.getElementById("numeros");if(!numeros)return;' +
@@ -177,7 +177,7 @@ const SCRIPT_TUDO = '<script>' +
 'campo.placeholder="Nome manual {{1}} (se o número não tiver nome)";' +
 'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box";' +
 'numeros.parentNode.insertBefore(campo,numeros);}' +
-'setInterval(criarCampoNomeManual,1000);criarCampoNomeManual();' +
+'setInterval(criarCampoNomeManual,2500);criarCampoNomeManual();' +
 'var fetchOriginalTudo=window.fetch;' +
 'window.fetch=function(url,opcoes){try{' +
 'if(String(url).includes("/api/disparo/enviar")&&opcoes&&opcoes.body){' +
@@ -210,7 +210,7 @@ const SCRIPT_CAMPO_NOME = '<script>' +
 'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:2px solid #00a884;border-radius:8px";' +
 'if(campo.parentNode!==caixa.parentNode||campo.nextSibling!==caixa)' +
 'caixa.parentNode.insertBefore(campo,caixa);}' +
-'setInterval(porCampoNomeNoModelo,1000);porCampoNomeNoModelo();' +
+'setInterval(porCampoNomeNoModelo,2500);porCampoNomeNoModelo();' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -305,7 +305,7 @@ const SCRIPT_MENU4 = '<script>(function(){' +
 'if(coluna===document.body)document.body.prepend(barra);else coluna.prepend(barra);' +
 'if(location.search.includes("disparo=1")&&window.abrirDisparo)setTimeout(abrirDisparo,500);' +
 '}' +
-'setInterval(criar,1000);criar();' +
+'setInterval(criar,2500);criar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && ['/', '/disparos', '/lista-negra'].includes(req.path)) {
@@ -331,7 +331,7 @@ const SCRIPT_4_NO_MENU = '<script>(function(){' +
 'if(b.textContent.trim().endsWith("Disparo")&&!b.textContent.includes("Resgate")&&!menu.contains(b)){' +
 'b.style.width="100%";b.style.gridColumn="1/3";menu.appendChild(b);}});' +
 '}' +
-'setInterval(arrumar,500);arrumar();' +
+'setInterval(arrumar,2500);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -359,7 +359,7 @@ const SCRIPT_8_MENU_TOPO = '<script>(function(){' +
 'if(b){b.style.width="100%";b.style.display="block";b.style.margin="4px 0";topo.appendChild(b);}});' +
 'topo.style.minWidth="240px";' +
 '}' +
-'setInterval(arrumar,500);arrumar();' +
+'setInterval(arrumar,2500);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -420,7 +420,7 @@ const SCRIPT_TIRA_LARANJA = '<script>(function(){' +
 'document.querySelectorAll("button").forEach(function(b){' +
 'if(b.textContent.includes("📣")&&b.textContent.includes("Disparo"))b.remove();});' +
 '}' +
-'setInterval(tirar,300);tirar();' +
+'setInterval(tirar,2000);tirar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -576,7 +576,7 @@ const SCRIPT_MENU_LISTA_NEGRA = '<script>' +
 'b.onclick=function(){location.href="/lista-negra"};' +
 'var coluna=document.getElementById("coluna");' +
 'if(coluna)coluna.prepend(b);else document.body.prepend(b);}' +
-'setInterval(porListaNegraNoMenu,1000);porListaNegraNoMenu();' +
+'setInterval(porListaNegraNoMenu,2500);porListaNegraNoMenu();' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -668,7 +668,7 @@ const SCRIPT_SINO = `<script>
       });
     }
   }
-  setInterval(atualizarSino, 1000);
+  setInterval(atualizarSino, 2000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -862,8 +862,9 @@ const SCRIPT_ALERTA2MIN = `<script>
       cron.style.color = seg >= 120 ? '#c62828' : '#e65100';
     });
   }
-  new MutationObserver(pintar).observe(document.body, { childList: true, subtree: true });
-  setInterval(pintar, 1000);
+  var pintando=false;
+  new MutationObserver(function(){if(pintando||document.hidden)return;pintando=true;try{pintar()}finally{pintando=false}}).observe(document.body, { childList: true, subtree: true });
+  setInterval(function(){if(!document.hidden)pintar()}, 1000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -966,8 +967,9 @@ const SCRIPT_FECHADA = `<script>
     var ph = travada ? '🔒 Conversa fechada. Reabre pra responder' : 'Digite a mensagem';
     if (texto && texto.placeholder !== ph) texto.placeholder = ph;
   }
-  new MutationObserver(aplicar).observe(document.body, { childList: true, subtree: true });
-  setInterval(aplicar, 1000);
+  var aplicando=false;
+  new MutationObserver(function(){if(aplicando||document.hidden)return;aplicando=true;try{aplicar()}finally{aplicando=false}}).observe(document.body, { childList: true, subtree: true });
+  setInterval(function(){if(!document.hidden)aplicar()}, 2000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -1042,7 +1044,7 @@ const SCRIPT_LEITURA = `<script>
     });
     } catch (e) {}
   }
-  setInterval(verificar, 3000);
+  setInterval(function(){if(!document.hidden)verificar()}, 3000);
   verificar();
 })();
 <\/script>`;
@@ -1184,8 +1186,8 @@ const SCRIPT_ATRIBUIR = `<script>
   carregarAtribuidas().then(function() {
     if (typeof carregarLista === 'function') carregarLista();
   });
-  setInterval(atualizarBotao, 1000);
-  setInterval(carregarAtribuidas, 10000);
+  setInterval(atualizarBotao, 2500);
+  setInterval(function(){if(!document.hidden)carregarAtribuidas()}, 10000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -1347,14 +1349,30 @@ app.get('/api/midia/:id', async (req, res) => {
     res.send(Buffer.from(await arquivo.arrayBuffer()));
   } catch (e) { res.status(400).send(e.message); }
 });
+let cacheConversas = { ts: 0, json: '', gz: null };
 app.get('/api/conversas', (req, res) => {
-  const lista = [...conversas.values()].map(c => {
-    const u = [...c.mensagens].reverse().find(m => m.de === 'cliente');
-    const eu = [...c.mensagens].reverse().find(m => m.de === 'eu');
-    return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs: u ? u.ts : null, operador: eu ? (eu.operador || 'Guaraci Mariano') : null };
-  });
-  lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
-  res.json(lista);
+  const agora = Date.now();
+  if (agora - cacheConversas.ts > 1500) {
+    const lista = [...conversas.values()].map(c => {
+      let ultimaClienteTs = null, operador = null;
+      for (let i = c.mensagens.length - 1; i >= 0 && (ultimaClienteTs === null || operador === null); i--) {
+        const m = c.mensagens[i];
+        if (ultimaClienteTs === null && m.de === 'cliente') ultimaClienteTs = m.ts;
+        if (operador === null && m.de === 'eu') operador = m.operador || 'Guaraci Mariano';
+      }
+      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs, operador };
+    });
+    lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
+    cacheConversas = { ts: agora, json: JSON.stringify(lista), gz: null };
+  }
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  res.set('Vary', 'Accept-Encoding');
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    if (!cacheConversas.gz) cacheConversas.gz = require('zlib').gzipSync(cacheConversas.json);
+    res.set('Content-Encoding', 'gzip');
+    return res.send(cacheConversas.gz);
+  }
+  res.send(cacheConversas.json);
 });
 app.get('/api/conversas/:telefone', (req, res) => res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] }));
 async function enviarWhats(payload) {
@@ -1561,7 +1579,7 @@ document.getElementById('modalChat').addEventListener('click',function(e){if(e.t
 async function enviarFunil(){const texto=document.getElementById('textoFunil').value.trim();if(!chatAtual||!texto)return;
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})})).json();
 if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
-carregarFunil();setInterval(function(){carregarFunil();carregarChatFunil()},5000);
+carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Corretor Guaraci Mariano — Painel WhatsApp</title><style>
 *{box-sizing:border-box}
@@ -1849,8 +1867,11 @@ cacheNomes=CORES.map(function(_,i){return document.getElementById('camposEtiquet
 cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Mario Lopes '+(i+1))});
 backupEtiquetasLocal();postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub});
 fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('Etiquetas salvas!')}
+let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
+function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
 async function carregarLista(){montarFiltroSub10();
-const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;atualizarBotoesFechadas();
+const lista=await(await fetch('/api/conversas')).json();listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista)}
+function desenharLista(lista){
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
 const filtrada=lista.filter(function(c){
@@ -1863,7 +1884,14 @@ if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(fi
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
-const itens=filtrada.map(function(c){const idx=cacheMapa[c.telefone];
+const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+filtroOperador+'|'+verArquivadas+'|'+verFechadas;
+if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
+totalFiltrada=filtrada.length;
+const visiveis=filtrada.slice(0,limiteLista);
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de:'')+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+if(assinatura===assinaturaLista){atualizarPrazos();return}
+assinaturaLista=assinatura;
+const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
 let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[idx]+'">'+esc(nomes[idx])+'</span>':'';
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
@@ -1875,7 +1903,9 @@ relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"><
 return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="sirene">🚨</div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas';
-document.getElementById('lista').innerHTML=(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtrandoEtiqueta?'':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'));
+const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
+elLista.innerHTML=(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtrandoEtiqueta?'':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':'');
+elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
@@ -1887,9 +1917,11 @@ atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0);
-if(a!==assinaturaAtual){assinaturaAtual=a;document.getElementById('msgs').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
-const b=document.getElementById('msgs');b.scrollTop=b.scrollHeight}
-montarSelectConversa()}
+if(a!==assinaturaAtual){const b=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=b.scrollHeight-b.scrollTop-b.clientHeight<120,rolagem=b.scrollTop;
+assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
+b.scrollTop=(trocaConversa||estavaNoFim)?b.scrollHeight:rolagem}
+const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
+if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}}
 async function enviar(){const telefone=document.getElementById('telefone').value.trim(),texto=document.getElementById('texto').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!texto)return alert('Digite a mensagem');
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})})).json();
@@ -1994,7 +2026,9 @@ function atualizarRelogio(){const a=new Date();
 document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
 atualizarPrazos();verificarSirene()}
 atualizarRelogio();setInterval(atualizarRelogio,1000);
-setInterval(function(){carregarLista();if(atual)abrir(atual,false)},3000);
+setInterval(function(){if(document.hidden)return;carregarLista();if(atual)abrir(atual,false)},3000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
+document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 </script></body></html>`));
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
