@@ -544,12 +544,46 @@ app.get('/icon-512.png', (req, res) => {
 app.get('/sw.js', (req, res) => {
   res.set('Cache-Control', 'no-cache');
   res.set('Service-Worker-Allowed', '/');
-  res.type('application/javascript').send([
-    "self.addEventListener('install', function (event) { self.skipWaiting(); });",
-    "self.addEventListener('activate', function (event) { event.waitUntil(self.clients.claim()); });",
-    "// Sem cache: tudo passa direto pra rede (painel/API sempre atualizados e autenticados).",
-    "self.addEventListener('fetch', function (event) { event.respondWith(fetch(event.request)); });"
-  ].join('\n'));
+  res.type('application/javascript').send(`
+self.addEventListener('install', function (event) { self.skipWaiting(); });
+self.addEventListener('activate', function (event) { event.waitUntil(self.clients.claim()); });
+// Sem cache: tudo passa direto pra rede (painel/API sempre atualizados e autenticados).
+self.addEventListener('fetch', function (event) { event.respondWith(fetch(event.request)); });
+// Notificacao push de mensagem nova de cliente.
+self.addEventListener('push', function (event) {
+  var dados = {};
+  try { dados = event.data ? event.data.json() : {}; } catch (e) { dados = { body: event.data ? event.data.text() : '' }; }
+  var titulo = dados.title || 'Painel Guaraci';
+  var opcoes = {
+    body: dados.body || 'Mensagem nova no painel',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: dados.tag || 'painel',
+    renotify: true,
+    requireInteraction: true,
+    vibrate: [300, 100, 300, 100, 500],
+    timestamp: Date.now(),
+    data: { url: dados.url || '/', telefone: dados.telefone || '' }
+  };
+  event.waitUntil(self.registration.showNotification(titulo, opcoes));
+});
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (janelas) {
+      for (var i = 0; i < janelas.length; i++) {
+        var j = janelas[i];
+        if (j.url.indexOf(self.location.origin) === 0 && 'focus' in j) {
+          if ('navigate' in j) { try { j.navigate(url); } catch (e) {} }
+          return j.focus();
+        }
+      }
+      return self.clients.openWindow(url);
+    })
+  );
+});
+`);
 });
 // ===== FIM PWA =====
 // ===== TUDO: ERROS + NOME/TEMPLATE + NOME MANUAL =====
@@ -1815,6 +1849,202 @@ async function carregarBanco() {
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
 }
 carregarBanco();
+
+// ===== NOTIFICACOES PUSH (Web Push, sem dependencia nova) =====
+// Avisa no celular quando chega mensagem de cliente. Chaves VAPID: usa
+// VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY (base64url) se existirem; senao gera
+// uma vez e guarda na tabela push_config do Postgres (sobrevive a deploy).
+// Sem banco, gera em memoria: inscricoes caem no restart e o painel
+// reinscreve sozinho ao abrir (se a permissao ja estiver concedida).
+// Notifica TODOS os operadores inscritos (Guaraci e Enzo).
+const pushSubsMemoria = new Map();
+const pushDedup = new Map();
+let pushVapid = null;
+let pushProntoPromise = null;
+function b64urlParaBuffer(v) { return Buffer.from(String(v).replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
+function bufferParaB64url(b) { return Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function montarVapid(publicaB64, privadaB64) {
+  try {
+    const pub = b64urlParaBuffer(publicaB64), priv = b64urlParaBuffer(privadaB64);
+    if (pub.length !== 65 || pub[0] !== 4 || priv.length !== 32) return null;
+    return { publicaB64: bufferParaB64url(pub), privadaB64: bufferParaB64url(priv), publicaBytes: pub };
+  } catch (e) { return null; }
+}
+function gerarVapid() {
+  const par = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwkPub = par.publicKey.export({ format: 'jwk' });
+  const jwkPriv = par.privateKey.export({ format: 'jwk' });
+  const pub = Buffer.concat([Buffer.from([4]), b64urlParaBuffer(jwkPub.x), b64urlParaBuffer(jwkPub.y)]);
+  return montarVapid(bufferParaB64url(pub), jwkPriv.d);
+}
+async function garantirPush() {
+  if (pushVapid) return pushVapid;
+  if (pushProntoPromise) return pushProntoPromise;
+  pushProntoPromise = (async () => {
+    if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
+      pushVapid = montarVapid(process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
+      if (!pushVapid) console.log('push: VAPID_PUBLIC_KEY/PRIVATE_KEY invalidas, gerando novas');
+    }
+    if (banco) {
+      try {
+        await banco.query('CREATE TABLE IF NOT EXISTS push_config (chave TEXT PRIMARY KEY, valor TEXT)');
+        await banco.query('CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT, operador TEXT, criado_em BIGINT)');
+        if (!pushVapid) {
+          const r = await banco.query("SELECT chave, valor FROM push_config WHERE chave IN ('vapid_publica','vapid_privada')");
+          const mapa = {}; for (const l of r.rows) mapa[l.chave] = l.valor;
+          if (mapa.vapid_publica && mapa.vapid_privada) pushVapid = montarVapid(mapa.vapid_publica, mapa.vapid_privada);
+        }
+        if (!pushVapid) {
+          pushVapid = gerarVapid();
+          await banco.query("INSERT INTO push_config (chave, valor) VALUES ('vapid_publica',$1),('vapid_privada',$2) ON CONFLICT (chave) DO UPDATE SET valor=EXCLUDED.valor", [pushVapid.publicaB64, pushVapid.privadaB64]);
+          console.log('push: chaves VAPID geradas e salvas no banco');
+        }
+        const s = await banco.query('SELECT endpoint, p256dh, auth, operador FROM push_subs');
+        for (const l of s.rows) pushSubsMemoria.set(l.endpoint, { endpoint: l.endpoint, p256dh: l.p256dh, auth: l.auth, operador: l.operador });
+      } catch (e) { console.log('push: erro acessando banco', e.message); }
+    }
+    if (!pushVapid) { pushVapid = gerarVapid(); console.log('push: chaves VAPID em memoria (sem banco, inscricoes caem no restart)'); }
+    return pushVapid;
+  })();
+  pushProntoPromise.catch(() => { pushProntoPromise = null; });
+  return pushProntoPromise;
+}
+function jwtVapid(endpoint) {
+  const cab = bufferParaB64url(Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+  const corpo = bufferParaB64url(Buffer.from(JSON.stringify({
+    aud: new URL(endpoint).origin,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: process.env.VAPID_SUBJECT || 'https://painel-1773.onrender.com'
+  })));
+  const dados = cab + '.' + corpo;
+  const pub = pushVapid.publicaBytes;
+  const chave = crypto.createPrivateKey({ key: { kty: 'EC', crv: 'P-256', x: bufferParaB64url(pub.subarray(1, 33)), y: bufferParaB64url(pub.subarray(33, 65)), d: pushVapid.privadaB64 }, format: 'jwk' });
+  const assinatura = crypto.sign('sha256', Buffer.from(dados), { key: chave, dsaEncoding: 'ieee-p1363' });
+  return dados + '.' + bufferParaB64url(assinatura);
+}
+// Criptografia do payload conforme RFC 8291 (aes128gcm).
+function criptografarPush(texto, sub) {
+  const uaPublica = b64urlParaBuffer(sub.p256dh);
+  const auth = b64urlParaBuffer(sub.auth);
+  const ecdh = crypto.createECDH('prime256v1');
+  const asPublica = ecdh.generateKeys();
+  const segredo = ecdh.computeSecret(uaPublica);
+  const infoChave = Buffer.concat([Buffer.from('WebPush: info\0', 'utf8'), uaPublica, asPublica]);
+  const ikm = Buffer.from(crypto.hkdfSync('sha256', segredo, auth, infoChave, 32));
+  const salt = crypto.randomBytes(16);
+  const cek = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0', 'utf8'), 16));
+  const nonce = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'utf8'), 12));
+  const claro = Buffer.concat([Buffer.from(texto, 'utf8'), Buffer.from([2])]);
+  const cifra = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const cifrado = Buffer.concat([cifra.update(claro), cifra.final(), cifra.getAuthTag()]);
+  const cabecalho = Buffer.alloc(21);
+  salt.copy(cabecalho, 0); cabecalho.writeUInt32BE(4096, 16); cabecalho[20] = asPublica.length;
+  return Buffer.concat([cabecalho, asPublica, cifrado]);
+}
+async function removerInscricaoPush(endpoint) {
+  pushSubsMemoria.delete(endpoint);
+  if (banco) { try { await banco.query('DELETE FROM push_subs WHERE endpoint=$1', [endpoint]); } catch (e) {} }
+}
+async function enviarPushPara(sub, payload) {
+  await garantirPush();
+  const corpo = criptografarPush(JSON.stringify(payload), sub);
+  const topic = bufferParaB64url(crypto.createHash('sha256').update(String(payload.tag || 'painel')).digest()).slice(0, 32);
+  const r = await fetch(sub.endpoint, {
+    method: 'POST',
+    headers: {
+      'Authorization': 'vapid t=' + jwtVapid(sub.endpoint) + ', k=' + pushVapid.publicaB64,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      'TTL': '43200',
+      'Urgency': 'high',
+      'Topic': topic
+    },
+    body: corpo,
+    signal: AbortSignal.timeout(10000)
+  });
+  if (r.status === 404 || r.status === 410) { await removerInscricaoPush(sub.endpoint); return false; }
+  if (!r.ok) throw new Error('push HTTP ' + r.status);
+  return true;
+}
+async function enviarPushOperadores(payload, operadorFiltro) {
+  await garantirPush();
+  const subs = [...pushSubsMemoria.values()].filter(s => !operadorFiltro || s.operador === operadorFiltro);
+  let enviados = 0;
+  await Promise.all(subs.map(async s => {
+    try { if (await enviarPushPara(s, payload)) enviados++; }
+    catch (e) { console.log('push: erro enviando', e.message); }
+  }));
+  return { total: subs.length, enviados };
+}
+function previaPush(tipo, texto) {
+  if (tipo === 'audio') return '🎤 Áudio recebido';
+  if (tipo === 'image') return texto && !texto.startsWith('📷') ? '📷 ' + texto : '📷 Foto recebida';
+  if (tipo === 'video') return texto && !texto.startsWith('🎥') ? '🎥 ' + texto : '🎥 Vídeo recebido';
+  if (tipo === 'document') return texto || '📄 Documento recebido';
+  if (tipo === 'sticker') return 'Figurinha recebida';
+  if (tipo === 'location') return '📍 Localização recebida';
+  const t = String(texto || 'Mensagem nova').trim();
+  return t.length > 120 ? t.slice(0, 117) + '...' : t;
+}
+async function notificarPushCliente(m) {
+  try {
+    const agora = Date.now();
+    const chave = m.id ? 'id:' + m.id : m.telefone + ':' + Math.floor(agora / 10000) + ':' + String(m.texto || '').slice(0, 40);
+    if (pushDedup.has(chave)) return;
+    pushDedup.set(chave, agora);
+    if (pushDedup.size > 500) for (const [k, t] of pushDedup) if (agora - t > 10 * 60 * 1000) pushDedup.delete(k);
+    const nome = String(m.nome || '').trim();
+    await enviarPushOperadores({
+      title: '💬 ' + (nome && nome !== m.telefone ? nome : m.telefone),
+      body: previaPush(m.tipo, m.texto),
+      tag: 'conversa-' + m.telefone,
+      telefone: m.telefone,
+      url: '/?tel=' + encodeURIComponent(m.telefone)
+    }, null);
+  } catch (e) { console.log('push: erro notificando', e.message); }
+}
+app.get('/api/push/chave-publica', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'Sem login' });
+  try { const v = await garantirPush(); res.json({ chavePublica: v.publicaB64 }); }
+  catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/push/inscrever', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'Sem login' });
+  try {
+    await garantirPush();
+    const sub = req.body || {};
+    const endpoint = String(sub.endpoint || '');
+    const p256dh = String((sub.keys || {}).p256dh || '');
+    const auth = String((sub.keys || {}).auth || '');
+    const u = new URL(endpoint);
+    const local = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    if ((u.protocol !== 'https:' && !local) || b64urlParaBuffer(p256dh).length !== 65 || b64urlParaBuffer(auth).length < 16)
+      return res.status(400).json({ erro: 'Inscricao invalida' });
+    pushSubsMemoria.set(endpoint, { endpoint, p256dh, auth, operador });
+    if (banco) await banco.query('INSERT INTO push_subs (endpoint, p256dh, auth, operador, criado_em) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (endpoint) DO UPDATE SET p256dh=$2, auth=$3, operador=$4', [endpoint, p256dh, auth, operador, Date.now()]);
+    res.json({ ok: true, operador });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/push/desinscrever', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'Sem login' });
+  try { await garantirPush(); await removerInscricaoPush(String((req.body || {}).endpoint || '')); res.json({ ok: true }); }
+  catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/push/teste', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'Sem login' });
+  try {
+    const r = await enviarPushOperadores({
+      title: '🔔 Painel Guaraci',
+      body: 'Notificação de teste — está funcionando!',
+      tag: 'teste-' + Date.now(),
+      url: '/'
+    }, operador);
+    res.json({ ok: true, enviados: r.enviados, total: r.total });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+// ===== FIM PUSH =====
 app.get('/api/etiquetas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [] });
   try {
@@ -1886,6 +2116,7 @@ app.post('/webhook', (req, res) => {
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
       conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Date.now() });
+      notificarPushCliente({ id: msg.id, telefone: msg.from, nome: contato?.profile?.name || conversa.nome, texto, tipo: msg.type });
     }
   } catch (e) { console.log('erro no webhook', e.message); }
 });
@@ -2223,6 +2454,8 @@ button:disabled{opacity:.5;cursor:default}
 /* ===== Aplicativo no celular (PWA) ===== */
 #btnVoltarMobile{display:none;align-items:center;justify-content:center;width:40px;height:40px;padding:0;border-radius:50%;background:transparent;color:#008069;font-size:24px;line-height:1;flex-shrink:0}
 #btnInstalarApp{display:none;width:100%;box-sizing:border-box;margin-top:10px;background:#008069;border-radius:10px;padding:11px 14px;font-size:14px;text-align:center}
+#btnNotificacoes{width:100%;box-sizing:border-box;margin-top:8px;background:#fff;color:#008069;border:1px solid #008069;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:bold;text-align:center;cursor:pointer}
+#btnTestarNotificacao{display:none;width:100%;box-sizing:border-box;margin-top:6px;background:#e7f6f0;color:#008069;border:0;border-radius:10px;padding:9px 14px;font-size:13px;text-align:center;cursor:pointer}
 @media(max-width:768px){
 html,body{height:100%;height:100dvh;overscroll-behavior:none}
 body{position:relative;overflow:hidden}
@@ -2256,6 +2489,8 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 <button id="btnInstalarApp" onclick="instalarApp()">📲 Instalar aplicativo</button>
+<button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
+<button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
 </div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnOpTodos" onclick="alternarFiltroOperador('todos')" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">👥 Todos</button><button id="btnOpGuaraci" onclick="alternarFiltroOperador('Guaraci Mariano')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Guaraci</button><button id="btnOpEnzo" onclick="alternarFiltroOperador('Enzo')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Enzo</button></div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
@@ -2618,6 +2853,77 @@ window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();pro
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
 async function instalarApp(){if(!promptInstalarApp)return;promptInstalarApp.prompt();try{await promptInstalarApp.userChoice}catch(e){}promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'}
 if('serviceWorker' in navigator&&window.isSecureContext){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){})})}
+
+/* ===== Notificações push ===== */
+function pushSuportado(){return 'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window}
+function appInstalado(){return window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true}
+function ehIOS(){return /iphone|ipad|ipod/i.test(navigator.userAgent)}
+function chaveParaBytes(b64){const p='='.repeat((4-b64.length%4)%4);const b=(b64+p).replace(/-/g,'+').replace(/_/g,'/');const r=atob(b);const a=new Uint8Array(r.length);for(let i=0;i<r.length;i++)a[i]=r.charCodeAt(i);return a}
+async function registroSW(){return navigator.serviceWorker.register('/sw.js',{scope:'/'})}
+async function inscricaoAtual(){if(!pushSuportado())return null;const reg=await navigator.serviceWorker.getRegistration('/');if(!reg)return null;return reg.pushManager.getSubscription()}
+async function atualizarBotaoNotificacoes(){
+  const b=document.getElementById('btnNotificacoes'),t=document.getElementById('btnTestarNotificacao');
+  if(!b)return;
+  if(!pushSuportado()){b.textContent='🔔 Notificações: instale o app primeiro';if(t)t.style.display='none';return}
+  if(Notification.permission==='denied'){b.textContent='🔔 Notificações bloqueadas';if(t)t.style.display='none';return}
+  const sub=await inscricaoAtual().catch(function(){return null});
+  if(Notification.permission==='granted'&&sub){b.textContent='🔔 Notificações ativadas (tocar p/ desativar)';if(t)t.style.display='block'}
+  else{b.textContent='🔔 Ativar notificações';if(t)t.style.display='none'}
+}
+async function salvarInscricao(sub){
+  const r=await fetch('/api/push/inscrever',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sub)});
+  if(!r.ok)throw new Error('servidor recusou a inscrição');
+}
+async function alternarNotificacoes(){
+  try{
+    if(!pushSuportado()){
+      alert(ehIOS()&&!appInstalado()
+        ?'No iPhone, a notificação só funciona com o painel instalado: toque em Compartilhar → Adicionar à Tela de Início, abra pelo ícone Painel Guaraci e ative aqui.'
+        :'Este navegador não suporta notificações push. Use o aplicativo instalado ou o Chrome.');
+      return;
+    }
+    if(Notification.permission==='denied'){
+      alert('As notificações estão bloqueadas para o painel. Libere nas configurações do celular (Notificações → Painel Guaraci) e tente de novo.');
+      return;
+    }
+    const atual=await inscricaoAtual();
+    if(Notification.permission==='granted'&&atual){
+      await fetch('/api/push/desinscrever',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:atual.endpoint})}).catch(function(){});
+      await atual.unsubscribe();
+      await atualizarBotaoNotificacoes();
+      alert('Notificações desativadas neste aparelho.');
+      return;
+    }
+    const permissao=await Notification.requestPermission();
+    if(permissao!=='granted'){await atualizarBotaoNotificacoes();return}
+    const reg=await registroSW();
+    await navigator.serviceWorker.ready;
+    const resp=await fetch('/api/push/chave-publica');
+    const dados=await resp.json();
+    if(!dados.chavePublica)throw new Error('sem chave do servidor');
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:chaveParaBytes(dados.chavePublica)});
+    await salvarInscricao(sub.toJSON());
+    await atualizarBotaoNotificacoes();
+    await testarNotificacao();
+  }catch(e){alert('Não consegui ativar as notificações: '+e.message)}
+}
+async function testarNotificacao(){
+  try{
+    const r=await fetch('/api/push/teste',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const d=await r.json();
+    if(!d.enviados)alert('Nenhum aparelho inscrito para o seu login ainda. Ative as notificações primeiro.');
+  }catch(e){alert('Erro no teste: '+e.message)}
+}
+window.addEventListener('load',async function(){
+  atualizarBotaoNotificacoes();
+  try{
+    if(pushSuportado()&&Notification.permission==='granted'){
+      const sub=await inscricaoAtual();
+      if(sub)await salvarInscricao(sub.toJSON());
+    }
+  }catch(e){}
+});
 </script></body></html>`));
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('servidor de memória rodando na porta', PORT));
