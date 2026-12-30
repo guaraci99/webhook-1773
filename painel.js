@@ -939,9 +939,15 @@ function analisarModelo(m) {
     } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
       const tipo = formato.toLowerCase();
       const nomeTipo = tipo === 'image' ? 'imagem' : tipo === 'video' ? 'vídeo' : 'documento';
+      // A midia do cabecalho e escolhida do aparelho (upload -> media id da
+      // Meta); colar link e so alternativa. A imagem de exemplo aprovada
+      // (example.header_handle) NAO e usada automaticamente: e um handle
+      // interno da Meta, nao uma URL publica, e o corretor precisa ver e
+      // escolher a foto que vai para o cliente.
       variaveis.push({
         chave: 'header:midia', componente: 'header', token: 'midia', tipo: tipo,
-        rotulo: 'Link da ' + nomeTipo + ' do cabeçalho', exemplo: ''
+        rotulo: (tipo === 'image' ? 'Foto' : tipo === 'video' ? 'Vídeo' : 'Documento') + ' do cabeçalho',
+        exemplo: ''
       });
     } else if (formato === 'LOCATION') {
       naoSuportado = 'Esse modelo tem localização no cabeçalho, que o painel ainda não sabe enviar. Usa outro modelo ou envia pelo Gerenciador da Meta.';
@@ -1071,8 +1077,13 @@ function montarComponentesModelo(info, valores) {
       const tipo = formato.toLowerCase();
       const valor = String(valores['header:midia'] || '').trim();
       if (valor) {
-        const midia = /^https?:\/\//i.test(valor) ? { link: valor } : { id: valor };
-        if (tipo === 'document' && midia.link) midia.filename = valor.split('/').pop().split('?')[0] || 'documento.pdf';
+        // 'id:123' = foto escolhida do aparelho e ja subida pra Meta;
+        // 'https://...' = link colado; outro texto = id cru (compatibilidade).
+        const midia = /^https?:\/\//i.test(valor) ? { link: valor }
+          : { id: valor.replace(/^id:/i, '') };
+        if (tipo === 'document')
+          midia.filename = String(valores['header:midia:nome'] || '').trim() ||
+            (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
         components.push({ type: 'header', parameters: [{ type: tipo, [tipo]: midia }] });
       }
     }
@@ -1116,6 +1127,43 @@ function erroEnvioModelo(e) {
   if (achado && ERROS_META_AMIGAVEIS[Number(achado[1])]) return traduzirErroMeta(Number(achado[1]), msg);
   return msg || 'Erro ao enviar o modelo. Tenta de novo.';
 }
+// Upload da foto/video/documento do cabecalho do modelo: o painel manda o
+// arquivo cru (mesmo padrao de /api/arquivo), o servidor sobe pra Meta e
+// devolve o media id, que o envio do modelo usa no parametro do cabecalho.
+// No disparo, o upload e feito uma vez e o id e reutilizado pra todos.
+const MIDIA_MODELO = {
+  image:    { mimes: ['image/jpeg', 'image/png'], limite: 5 * 1024 * 1024,
+              rotulo: 'foto', formatos: 'JPG ou PNG', limiteTexto: '5 MB' },
+  video:    { mimes: ['video/mp4', 'video/3gpp'], limite: 16 * 1024 * 1024,
+              rotulo: 'vídeo', formatos: 'MP4 ou 3GPP', limiteTexto: '16 MB' },
+  document: { mimes: ['application/pdf', 'application/msword',
+                      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                      'application/vnd.ms-excel',
+                      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                      'application/vnd.ms-powerpoint',
+                      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                      'text/plain'],
+              limite: 100 * 1024 * 1024,
+              rotulo: 'documento', formatos: 'PDF, Word, Excel, PowerPoint ou TXT', limiteTexto: '100 MB' }
+};
+app.post('/api/modelo/midia', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'Sem login' });
+  const tipo = String(req.query.tipo || 'image').toLowerCase();
+  const regra = MIDIA_MODELO[tipo];
+  if (!regra) return res.status(400).json({ erro: 'Tipo de mídia do modelo não reconhecido.' });
+  const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  const nome = String(req.query.nome || ('modelo.' + (tipo === 'image' ? 'jpg' : tipo === 'video' ? 'mp4' : 'pdf'))).slice(0, 120);
+  if (!req.body || !req.body.length)
+    return res.status(400).json({ erro: 'Nenhum arquivo chegou. Escolhe a ' + regra.rotulo + ' de novo.' });
+  if (!regra.mimes.includes(mime))
+    return res.status(400).json({ erro: 'Esse arquivo não serve como ' + regra.rotulo + ' do modelo. Escolhe um arquivo ' + regra.formatos + '.' });
+  if (req.body.length > regra.limite)
+    return res.status(400).json({ erro: 'A ' + regra.rotulo + ' passou de ' + regra.limiteTexto + ', que é o limite da Meta. Escolhe uma menor.' });
+  try {
+    const id = await subirMidia(req.body, mime, nome);
+    res.json({ ok: true, id: id, tipo: tipo, nome: nome });
+  } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
+});
 app.post('/api/modelo/previa', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
   const tel = String(req.body.telefone || '').replace(/\D/g, '');
@@ -2620,8 +2668,13 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
   form.append('messaging_product', 'whatsapp'); form.append('type', tipoMime);
   form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
   const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form });
-  const dados = await up.json();
-  if (!up.ok) throw new Error(dados.error?.message || 'erro ao subir o arquivo');
+  const dados = await up.json().catch(() => ({}));
+  if (!up.ok) {
+    const e = dados.error || {};
+    const erro = new Error(traduzirErroMeta(e.code, e.message || 'erro ao subir o arquivo'));
+    erro.codigoMeta = e.code;
+    throw erro;
+  }
   return dados.id;
 }
 app.post('/api/enviar', async (req, res) => {
@@ -2847,13 +2900,26 @@ button{padding:10px 16px;border:0;border-radius:8px;background:#00a884;color:#ff
 .listaModelosBox button,#listaModelosDisparo button{width:100%;box-sizing:border-box}#listaModelosDisparo{margin-top:6px}
 .previaModelo{display:none;position:absolute;right:280px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;box-shadow:0 6px 20px rgba(11,20,26,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
 #previaModeloDisparo{display:none;background:#d9fdd3;color:#111b21;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
-.caixaVariaveisModelo{display:none;background:#f0f2f5;border-top:1px solid #e9edef;padding:10px 14px;max-height:40vh;overflow:auto}
+.caixaVariaveisModelo{display:none;flex:0 0 auto;position:relative;z-index:5;background:#fff;border-top:2px solid #00a884;box-shadow:0 -4px 14px rgba(11,20,26,.12);padding:12px 14px;max-height:45vh;max-height:45dvh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#msgs{min-height:0}
+.campoMidiaModelo{border:1px dashed #00a884;border-radius:12px;padding:12px;background:#f0f2f5}
+.caixaVariaveisModelo label.btnEscolherMidia,#variaveisModeloDisparo label.btnEscolherMidia{display:inline-block;color:#fff;margin:0}
+.btnEscolherMidia{display:inline-block;background:#008069;color:#fff;font-weight:700;border-radius:999px;padding:12px 18px;font-size:15px;cursor:pointer}
+.previaMidiaModelo{margin-top:10px}
+.previaMidiaModelo img,.previaMidiaModelo video{max-width:min(280px,100%);max-height:220px;border-radius:10px;display:block}
+.statusMidiaModelo{font-size:13px;color:#3b4a54;margin-top:8px}
+.acoesMidiaModelo{display:none;gap:8px;margin-top:10px}
+.acoesMidiaModelo button{flex:1;border-radius:999px;padding:10px 12px;font-size:13.5px}
+.btnRemoverMidia{background:#e53935}
+.linkMidiaModelo{margin-top:10px;font-size:13px;color:#667781}
+.linkMidiaModelo summary{cursor:pointer}
+.linkMidiaModelo input{margin-top:8px}
 .caixaVariaveisModelo .tituloVariaveis{font-weight:700;font-size:13px;color:#008069;margin-bottom:8px}
 .caixaVariaveisModelo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
 .caixaVariaveisModelo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
 .caixaVariaveisModelo input:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
 .previaVariaveis{background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;padding:12px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
-#variaveisModeloDisparo{display:none;margin-top:10px;background:#f0f2f5;border:1px solid #e9edef;border-radius:12px;padding:12px}
+#variaveisModeloDisparo{display:none;margin-top:10px;background:#fff;border:2px solid #00a884;border-radius:12px;padding:12px}
 #variaveisModeloDisparo .tituloVariaveis{font-weight:700;font-size:13px;color:#008069;margin-bottom:8px}
 #variaveisModeloDisparo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
 #variaveisModeloDisparo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
@@ -3057,7 +3123,15 @@ function coletarValoresModelo(prefixo){const valores={};
 document.querySelectorAll('input[data-modelo-campo="'+prefixo+'"]').forEach(function(campo){
 valores[campo.getAttribute('data-chave')]=campo.value.trim()});return valores}
 function faltandoModelo(m,valores){return (m.variaveis||[]).filter(function(v){return !String(valores[v.chave]||'').trim()})}
+const midiaModeloEscolhida={varModelo:null,varDisparo:null};
+let subindoMidiaModelo=false;
+function midiaDoModelo(m){return (m.variaveis||[]).find(function(v){return v.chave==='header:midia'})}
+function acceptMidiaModelo(tipo){return tipo==='image'?'image/jpeg,image/png':tipo==='video'?'video/mp4,video/3gpp':'.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf'}
+function rotuloMidiaModelo(tipo){return tipo==='image'?'📷 Escolher foto':tipo==='video'?'🎥 Escolher vídeo':'📄 Escolher documento'}
+function limiteMidiaModelo(tipo){return tipo==='image'?5*1024*1024:tipo==='video'?16*1024*1024:100*1024*1024}
 function camposVariaveisHtml(m,prefixo,disparo){const vars=m.variaveis||[];
+const estadoMidia=midiaModeloEscolhida[prefixo];
+if(estadoMidia&&estadoMidia.modelo!==m.nome)midiaModeloEscolhida[prefixo]=null;
 let html='<div class="tituloVariaveis">📋 Modelo: '+esc(m.nome)+'</div>';
 if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSuportado)+'</div>';
 else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
@@ -3065,12 +3139,87 @@ vars.forEach(function(v,i){const primeiroTexto=v.componente==='body'&&vars.findI
 let valor='',dica=v.exemplo?'Ex.: '+v.exemplo:'Preenche aqui';
 if(primeiroTexto&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
 else if(primeiroTexto){valor=nomeClienteAtual()}
-if(v.tipo==='image'||v.tipo==='video'||v.tipo==='document')dica='Cola o link https:// da mídia';
+if(v.tipo==='image'||v.tipo==='video'||v.tipo==='document'){
+const est=midiaModeloEscolhida[prefixo];
+const valorMidia=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
+html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
+'<input type="hidden" id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'" value="'+esc(valorMidia)+'">'+
+'<input type="hidden" data-modelo-campo="'+prefixo+'" data-chave="header:midia:nome" value="'+esc(est?est.nome||'':'')+'">'+
+'<input type="file" id="'+prefixo+'ArquivoMidia" accept="'+acceptMidiaModelo(v.tipo)+'" style="display:none" onchange="selecionarMidiaModelo(this,\''+prefixo+'\',\''+v.tipo+'\')">'+
+'<label class="btnEscolherMidia" for="'+prefixo+'ArquivoMidia">'+rotuloMidiaModelo(v.tipo)+'</label>'+
+'<div class="previaMidiaModelo" id="'+prefixo+'PreviaMidia">'+(est&&est.url?(v.tipo==='image'?'<img src="'+est.url+'" alt="Foto escolhida">':v.tipo==='video'?'<video controls src="'+est.url+'"></video>':'📄 '+esc(est.nome||'Documento escolhido')):'')+'</div>'+
+'<div class="statusMidiaModelo" id="'+prefixo+'StatusMidia">'+(est&&est.id?'✅ '+(v.tipo==='image'?'Foto':v.tipo==='video'?'Vídeo':'Documento')+' pronto pra enviar':est&&est.link?'✅ Link da mídia preenchido':'Toca no botão e escolhe do seu aparelho')+'</div>'+
+'<div class="acoesMidiaModelo" id="'+prefixo+'AcoesMidia" style="'+(est&&(est.id||est.link)?'display:flex':'')+'">'+
+'<button type="button" onclick="document.getElementById(\''+prefixo+'ArquivoMidia\').click()">Trocar</button>'+
+'<button type="button" class="btnRemoverMidia" onclick="removerMidiaModelo(\''+prefixo+'\')">Remover</button></div>'+
+'<details class="linkMidiaModelo"><summary>ou colar o link da mídia</summary>'+
+'<input id="'+prefixo+'LinkMidia" placeholder="https://..." value="'+esc(est&&est.link?est.link:'')+'" oninput="linkMidiaModelo(\''+prefixo+'\',this.value)"></details>'+
+'</div>';return}
 html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
 '<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
 (primeiroTexto&&!disparo?' data-auto-nome="1"':'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
 ' oninput="'+(disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
 html+='<div class="previaVariaveis" id="'+prefixo+'Previa"></div>';return html}
+function atualizarCaixaMidia(prefixo){
+const est=midiaModeloEscolhida[prefixo];
+const oculto=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-chave="header:midia"]');
+const ocultoNome=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-chave="header:midia:nome"]');
+if(oculto)oculto.value=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
+if(ocultoNome)ocultoNome.value=est?est.nome||'':'';
+const acoes=document.getElementById(prefixo+'AcoesMidia');
+if(acoes)acoes.style.display=est&&(est.id||est.link)?'flex':'none';
+if(prefixo==='varModelo')atualizarPreviaModelo();else atualizarPreviaDisparo()}
+async function selecionarMidiaModelo(input,prefixo,tipo){
+const arq=input.files&&input.files[0];input.value='';if(!arq)return;
+const nomeTipo=tipo==='image'?'foto':tipo==='video'?'vídeo':'documento';
+const mimes=tipo==='image'?['image/jpeg','image/png']:tipo==='video'?['video/mp4','video/3gpp']:null;
+if(mimes&&arq.type&&!mimes.includes(arq.type))
+return alert('Esse arquivo não serve como '+nomeTipo+' do modelo. Escolhe '+(tipo==='image'?'uma foto JPG ou PNG':'um vídeo MP4')+'.');
+if(arq.size>limiteMidiaModelo(tipo))
+return alert('A '+nomeTipo+' passou de '+(tipo==='image'?'5 MB':tipo==='video'?'16 MB':'100 MB')+', que é o limite da Meta. Escolhe uma menor.');
+const modelo=prefixo==='varModelo'?modeloObj:modeloDisparoObj;
+const anterior=midiaModeloEscolhida[prefixo];
+if(anterior&&anterior.url)URL.revokeObjectURL(anterior.url);
+const url=URL.createObjectURL(arq);
+midiaModeloEscolhida[prefixo]={modelo:modelo?modelo.nome:'',id:'',link:'',nome:arq.name,url:url,tipo:tipo};
+const previa=document.getElementById(prefixo+'PreviaMidia');
+if(previa)previa.innerHTML=tipo==='image'?'<img src="'+url+'" alt="Foto escolhida">':tipo==='video'?'<video controls src="'+url+'"></video>':'📄 '+esc(arq.name);
+const status=document.getElementById(prefixo+'StatusMidia');
+if(status)status.textContent='⏳ Subindo a '+nomeTipo+'...';
+const link=document.getElementById(prefixo+'LinkMidia');if(link)link.value='';
+atualizarCaixaMidia(prefixo);
+subindoMidiaModelo=true;
+try{
+const d=await(await fetch('/api/modelo/midia?tipo='+tipo+'&nome='+encodeURIComponent(arq.name),
+{method:'POST',headers:{'Content-Type':arq.type||'application/octet-stream'},body:arq})).json();
+if(d.erro)throw new Error(d.erro);
+midiaModeloEscolhida[prefixo].id=d.id;
+if(status)status.textContent='✅ '+(tipo==='image'?'Foto':tipo==='video'?'Vídeo':'Documento')+' pronto pra enviar';
+}catch(e){
+midiaModeloEscolhida[prefixo]=null;URL.revokeObjectURL(url);
+if(previa)previa.innerHTML='';
+if(status)status.textContent='Toca no botão e escolhe do seu aparelho';
+alert('Não consegui subir a '+nomeTipo+': '+e.message);
+}
+subindoMidiaModelo=false;atualizarCaixaMidia(prefixo)}
+function removerMidiaModelo(prefixo){
+const est=midiaModeloEscolhida[prefixo];
+if(est&&est.url)URL.revokeObjectURL(est.url);
+midiaModeloEscolhida[prefixo]=null;
+const previa=document.getElementById(prefixo+'PreviaMidia');if(previa)previa.innerHTML='';
+const status=document.getElementById(prefixo+'StatusMidia');
+if(status)status.textContent='Toca no botão e escolhe do seu aparelho';
+const link=document.getElementById(prefixo+'LinkMidia');if(link)link.value='';
+atualizarCaixaMidia(prefixo)}
+function linkMidiaModelo(prefixo,valor){
+const modelo=prefixo==='varModelo'?modeloObj:modeloDisparoObj;
+const est=midiaModeloEscolhida[prefixo];
+if(est&&est.url)URL.revokeObjectURL(est.url);
+midiaModeloEscolhida[prefixo]=valor.trim()?{modelo:modelo?modelo.nome:'',id:'',link:valor.trim(),nome:'',url:'',tipo:''}:null;
+const previa=document.getElementById(prefixo+'PreviaMidia');if(previa)previa.innerHTML='';
+const status=document.getElementById(prefixo+'StatusMidia');
+if(status)status.textContent=valor.trim()?'✅ Link da mídia preenchido':'Toca no botão e escolhe do seu aparelho';
+atualizarCaixaMidia(prefixo)}
 function atualizarPreviaModelo(){if(!modeloObj)return;const el=document.getElementById('varModeloPrevia');
 if(el)el.textContent=textoPreviaModelo(modeloObj,coletarValoresModelo('varModelo'))}
 function atualizarPreviaDisparo(){if(!modeloDisparoObj)return;const valores=coletarValoresModelo('varDisparo');
@@ -3080,10 +3229,12 @@ const caixa=document.getElementById('previaModeloDisparo');
 if(caixa&&caixa.style.display!=='none')caixa.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(modeloDisparoObj.nome)+'</div>'+esc(textoPreviaModelo(modeloDisparoObj,valores))}
 function renderizarVariaveisModelo(){const caixa=document.getElementById('caixaVariaveisModelo');if(!caixa)return;
 if(!modeloObj){caixa.style.display='none';caixa.innerHTML='';return}
-caixa.innerHTML=camposVariaveisHtml(modeloObj,'varModelo',false);caixa.style.display='block';atualizarPreviaModelo()}
+caixa.innerHTML=camposVariaveisHtml(modeloObj,'varModelo',false);caixa.style.display='block';atualizarPreviaModelo();
+caixa.scrollTop=0;if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 function renderizarVariaveisDisparo(){const caixa=document.getElementById('variaveisModeloDisparo');if(!caixa)return;
 if(!modeloDisparoObj){caixa.style.display='none';caixa.innerHTML='';return}
-caixa.innerHTML=camposVariaveisHtml(modeloDisparoObj,'varDisparo',true);caixa.style.display='block';atualizarPreviaDisparo()}
+caixa.innerHTML=camposVariaveisHtml(modeloDisparoObj,'varDisparo',true);caixa.style.display='block';atualizarPreviaDisparo();
+if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');
 const valores=modeloObj&&modeloObj.nome===m.nome?coletarValoresModelo('varModelo'):{};
 c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(textoPreviaModelo(m,valores));c.style.display='block'}
@@ -3235,9 +3386,11 @@ if(d.erro)return alert(d.erro);document.getElementById('texto').value='';abrir(t
 async function enviarModelo(){const telefone=document.getElementById('telefone').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!modeloEscolhido)return alert('Escolhe o modelo');
 if(modeloObj&&modeloObj.naoSuportado)return alert(modeloObj.naoSuportado);
+if(subindoMidiaModelo)return alert('Espera a foto terminar de subir e envia de novo.');
 const valores=coletarValoresModelo('varModelo');
 if(modeloObj){const faltando=faltandoModelo(modeloObj,valores);
-if(faltando.length)return alert('Falta preencher: '+faltando.map(function(v){return v.rotulo}).join(', '))}
+if(faltando.length){renderizarVariaveisModelo();
+return alert('Falta preencher: '+faltando.map(function(v){return v.rotulo}).join(', ')+'. O campo está logo acima da caixa de digitar.')}}
 const btn=document.getElementById('btnEnviarModelo');btn.disabled=true;btn.textContent='Enviando...';
 try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido,idioma:modeloObj?modeloObj.idioma:undefined,variaveis:valores})})).json();
@@ -3313,9 +3466,11 @@ function limparNumero(n){let d=n.replace(/\\D/g,'');if(d.length===10||d.length==
 const esperar=ms=>new Promise(r=>setTimeout(r,ms));
 async function disparar(){if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
 if(modeloDisparoObj&&modeloDisparoObj.naoSuportado)return alert(modeloDisparoObj.naoSuportado);
+if(subindoMidiaModelo)return alert('Espera a foto terminar de subir e dispara de novo.');
 const valoresDisparo=coletarValoresModelo('varDisparo');
 if(modeloDisparoObj){const faltandoD=faltandoModelo(modeloDisparoObj,valoresDisparo);
-if(faltandoD.length)return alert('Falta preencher: '+faltandoD.map(function(v){return v.rotulo}).join(', '))}
+if(faltandoD.length){renderizarVariaveisDisparo();
+return alert('Falta preencher: '+faltandoD.map(function(v){return v.rotulo}).join(', ')+'. O campo está no formulário do disparo.')}}
 const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
 let numeros=[],paraQuem='';
 if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];
