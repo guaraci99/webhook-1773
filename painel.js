@@ -1281,7 +1281,7 @@ const SCRIPT_TUDO = '<script>' +
 'document.body.appendChild(el);}' +
 'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
 '"<br><button onclick=\\"fetch(\'/api/erros-meta/limpar\',{method:\'POST\'}).then(function(){document.getElementById(\'bannerErro\').remove()})\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
-'tels.forEach(function(t){var chave=t+d.atuais[t].ts;if(!somErroTocado[chave]){somErroTocado[chave]=1;try{var ctx=new (window.AudioContext||window.webkitAudioContext)();var o=ctx.createOscillator();o.frequency.value=220;o.connect(ctx.destination);o.start();o.stop(ctx.currentTime+0.4);}catch(e){}}});' +
+'/* som de erro desativado a pedido do Guaraci */' +
 '}}catch(e){}},3000);' +
 'async function mostrarNomesSalvos(){try{' +
 'var mapa=await(await fetch("/api/nomes-salvos")).json();' +
@@ -1871,7 +1871,7 @@ const SCRIPT_TIMER = `<script>
   document.head.appendChild(estiloTimer);
   var alertados = {};
   function som2Horas() {
-    try {
+    return; try {
       if (typeof audioCtx === 'undefined' || !audioCtx || audioCtx.state !== 'running') return;
       var t = audioCtx.currentTime;
       [440, 440, 660].forEach(function(freq, i) {
@@ -5781,10 +5781,8 @@ el.textContent='🚨 Qualidade do número: '+(mapa[d.qualidade]||d.qualidade);
 if(el)el.textContent='🚨 Qualidade do número: não consegui buscar, tentando de novo...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},30000);
 }}
-function tocarSirene(){if(!audioCtx||audioCtx.state!=='running')return;const t0=audioCtx.currentTime,osc=audioCtx.createOscillator(),g=audioCtx.createGain();
-osc.type='sine';g.gain.value=0.25;osc.connect(g);g.connect(audioCtx.destination);
-for(let i=0;i<6;i++)osc.frequency.setValueAtTime(i%2?700:1200,t0+i*0.5);osc.start(t0);osc.stop(t0+3)}
-function testarSirene(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();audioCtx.resume().then(tocarSirene)}
+function tocarSirene(){/* sirene desativada a pedido do Guaraci em 30/12/2026 */return}
+function testarSirene(){alert('Sirene desativada. O painel nao toca mais esse som.')} 
 function verificarSirene(){const arq=arquivadasConversas();
 const tarefaVencida=Object.values(cacheFechadas).some(function(f){return f.fechada&&f.tarefa&&f.quando&&f.quando<=Date.now()});
 const atrasada=tarefaVencida||listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000});
