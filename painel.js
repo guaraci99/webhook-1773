@@ -851,31 +851,342 @@ app.post('/api/nome-salvo', async (req, res) => {
     res.json({ ok:true, nome:arrumarPrimeiroNome(nome) });
   } catch (e) { res.status(400).json({ erro:e.message }); }
 });
+// ===== MODELOS (templates) COM VARIAVEIS CERTAS =====
+// Antes o painel mandava sempre 2 variaveis fixas no corpo (nome + texto da
+// Mooca), sem olhar o modelo escolhido: qualquer modelo com 0, 1, 3+
+// variaveis (ou variavel no cabecalho/botao) voltava o erro 132000 da Meta.
+// Agora o servidor le a estrutura aprovada do modelo, monta os components
+// exatos e valida o preenchimento antes de chamar a Meta.
+const PRODUTO_PADRAO_MODELO = 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada';
+const ERROS_META_AMIGAVEIS = {
+  100: 'A Meta recusou algum dado do envio. Confere o modelo e as variáveis e tenta de novo.',
+  190: 'O acesso à Meta expirou ou foi revogado. Precisa gerar um token novo no painel da Meta.',
+  368: 'A conta foi bloqueada temporariamente pela Meta por suspeita de spam. Espera um pouco antes de enviar de novo.',
+  130429: 'Limite de velocidade da Meta atingido. Espera alguns minutos e manda mais devagar.',
+  130472: 'A Meta limitou esse envio de marketing para esse número agora. Tenta outro modelo ou espera um pouco.',
+  131000: 'Erro interno da Meta. Tenta de novo em alguns minutos.',
+  131005: 'Sem permissão para esse envio. Confere o token e as permissões da conta na Meta.',
+  131008: 'Faltou algum dado obrigatório do modelo. Confere as variáveis e tenta de novo.',
+  131009: 'Alguma variável do modelo está em formato inválido. Confere o preenchimento.',
+  131016: 'A Meta está indisponível no momento. Tenta de novo em alguns minutos.',
+  131021: 'Não dá para mandar mensagem para o próprio número da empresa.',
+  131026: 'Esse número não tem WhatsApp ou está inválido. Confere o número do cliente.',
+  131031: 'A conta está restrita pela Meta (fatura, bloqueio ou qualidade). Confere a conta no Gerenciador da Meta.',
+  131042: 'Problema de cobrança na conta da Meta. Confere a forma de pagamento/fatura.',
+  131045: 'O registro do número na Meta está com problema.',
+  131047: 'Passou da janela de 24 horas: mensagem comum não vai mais, só modelo aprovado. Escolhe um modelo e envia.',
+  131049: 'A Meta limitou mensagens de marketing para esse número por enquanto. Espera ou usa modelo de utilidade.',
+  131051: 'Esse tipo de mensagem não é suportado pela Meta.',
+  131052: 'A Meta não conseguiu baixar a mídia enviada.',
+  131053: 'A Meta não conseguiu subir a mídia enviada.',
+  131056: 'Muitas mensagens para o mesmo número em pouco tempo. Espera um pouco.',
+  131057: 'A conta está em manutenção na Meta. Tenta mais tarde.',
+  132000: 'As variáveis preenchidas não batem com o que esse modelo pede. Confere os campos do modelo e tenta de novo.',
+  132001: 'Esse modelo não existe, não está aprovado ou o idioma está errado. Atualiza a lista de modelos e escolhe de novo.',
+  132005: 'O texto montado ficou longo demais para esse modelo. Encurta as variáveis.',
+  132007: 'Esse modelo violou alguma regra da Meta e não pode ser enviado assim.',
+  132012: 'Alguma variável está em formato errado para esse modelo (ex.: data, valor ou link). Confere o preenchimento.',
+  132015: 'Esse modelo está pausado pela Meta por qualidade baixa. Usa outro modelo.',
+  132016: 'Esse modelo foi desativado pela Meta. Usa outro modelo.',
+  133010: 'O número não está registrado na Meta.',
+  135000: 'Erro genérico da Meta. Tenta de novo em alguns minutos.'
+};
+function traduzirErroMeta(codigo, mensagemOriginal) {
+  const cod = Number(codigo) || 0;
+  const amigavel = ERROS_META_AMIGAVEIS[cod] || TRADUCAO_ERRO[cod];
+  if (amigavel) return amigavel + (cod ? ' (código ' + cod + ' da Meta)' : '');
+  const original = String(mensagemOriginal || '').trim();
+  return 'A Meta recusou o envio' + (cod ? ' (código ' + cod + ' da Meta)' : '') +
+    (original ? '. Detalhe da Meta: ' + original : '. Tenta de novo em alguns minutos.');
+}
+function tokensVariaveis(texto) {
+  const achados = [];
+  const re = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+  let m;
+  while ((m = re.exec(String(texto || ''))) !== null) if (!achados.includes(m[1])) achados.push(m[1]);
+  if (achados.every(t => /^\d+$/.test(t))) {
+    // Posicional: a Meta espera {{1}}..{{N}}; se faltar um numero no meio,
+    // mesmo assim manda todos ate o maior, na ordem.
+    const maior = achados.length ? Math.max(...achados.map(Number)) : 0;
+    return Array.from({ length: maior }, (_, i) => String(i + 1));
+  }
+  return achados;
+}
+function exemploVariavel(componente, token, indice) {
+  const ex = (componente && componente.example) || {};
+  const nomeados = ex.body_text_named_params || ex.header_text_named_params || [];
+  const achado = nomeados.find(p => String(p.param_name) === String(token));
+  if (achado) return String(achado.example || '');
+  if (Array.isArray(ex.body_text) && Array.isArray(ex.body_text[0])) return String(ex.body_text[0][indice] || '');
+  if (Array.isArray(ex.header_text)) return String(ex.header_text[indice] || '');
+  return '';
+}
+function analisarModelo(m) {
+  const componentes = Array.isArray(m.components) ? m.components : [];
+  const cab = componentes.find(c => c.type === 'HEADER');
+  const corpo = componentes.find(c => c.type === 'BODY');
+  const rodape = componentes.find(c => c.type === 'FOOTER');
+  const botoesComp = componentes.find(c => c.type === 'BUTTONS');
+  const variaveis = [];
+  let naoSuportado = '';
+  if (cab) {
+    const formato = String(cab.format || 'TEXT').toUpperCase();
+    if (formato === 'TEXT') {
+      tokensVariaveis(cab.text).forEach((token, i) => variaveis.push({
+        chave: 'header:' + token, componente: 'header', token: token, tipo: 'text',
+        rotulo: 'Cabeçalho {{' + token + '}}', exemplo: exemploVariavel(cab, token, i)
+      }));
+    } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+      const tipo = formato.toLowerCase();
+      const nomeTipo = tipo === 'image' ? 'imagem' : tipo === 'video' ? 'vídeo' : 'documento';
+      variaveis.push({
+        chave: 'header:midia', componente: 'header', token: 'midia', tipo: tipo,
+        rotulo: 'Link da ' + nomeTipo + ' do cabeçalho', exemplo: ''
+      });
+    } else if (formato === 'LOCATION') {
+      naoSuportado = 'Esse modelo tem localização no cabeçalho, que o painel ainda não sabe enviar. Usa outro modelo ou envia pelo Gerenciador da Meta.';
+    }
+  }
+  if (corpo) tokensVariaveis(corpo.text).forEach((token, i) => variaveis.push({
+    chave: 'body:' + token, componente: 'body', token: token, tipo: 'text',
+    rotulo: 'Texto {{' + token + '}}', exemplo: exemploVariavel(corpo, token, i)
+  }));
+  const botoes = (botoesComp && botoesComp.buttons) || [];
+  botoes.forEach((b, i) => {
+    const tipoBotao = String(b.type || '').toUpperCase();
+    if (tipoBotao === 'URL') {
+      tokensVariaveis(b.url).forEach(token => variaveis.push({
+        chave: 'button:' + i + ':' + token, componente: 'button', token: token, tipo: 'text',
+        indiceBotao: i, rotulo: 'Botão "' + (b.text || 'link') + '" — parte variável do link {{' + token + '}}',
+        exemplo: Array.isArray(b.example) ? String(b.example[0] || '') : ''
+      }));
+    } else if (tipoBotao === 'COPY_CODE') {
+      variaveis.push({
+        chave: 'button:' + i + ':codigo', componente: 'button', token: 'codigo', tipo: 'coupon_code',
+        indiceBotao: i, rotulo: 'Botão "' + (b.text || 'copiar código') + '" — código do cupom', exemplo: ''
+      });
+    } else if (tipoBotao === 'OTP' || tipoBotao === 'FLOW') {
+      naoSuportado = 'Esse modelo tem botão de ' + (tipoBotao === 'OTP' ? 'código de verificação' : 'fluxo') +
+        ', que o painel ainda não sabe enviar. Usa outro modelo.';
+    }
+  });
+  let texto = '';
+  if (cab && cab.text) texto += cab.text + '\n\n';
+  if (corpo && corpo.text) texto += corpo.text;
+  if (rodape && rodape.text) texto += '\n\n' + rodape.text;
+  if (botoes.length) texto += '\n\n' + botoes.map(b => '[ ' + (b.text || '') + ' ]').join('  ');
+  return {
+    nome: m.name, idioma: m.language, categoria: m.category, status: m.status,
+    texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado
+  };
+}
+let cacheModelos = { ts: 0, lista: [] };
+async function buscarModelosMeta(forcar) {
+  if (!forcar && cacheModelos.lista.length && Date.now() - cacheModelos.ts < 60000) return cacheModelos.lista;
+  if (!process.env.WABA_ID) throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
+  let url = 'https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
+    '/message_templates?fields=name,language,status,category,components&limit=100';
+  const todos = [];
+  for (let pagina = 0; pagina < 5 && url; pagina++) {
+    const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const dados = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const e = dados.error || {};
+      const erro = new Error(traduzirErroMeta(e.code, e.message));
+      erro.codigoMeta = e.code;
+      throw erro;
+    }
+    todos.push(...(dados.data || []));
+    const proxima = dados.paging && dados.paging.next;
+    url = proxima && String(proxima).startsWith('https://graph.facebook.com/') ? proxima : '';
+  }
+  cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo) };
+  return cacheModelos.lista;
+}
+function acharModelo(lista, nome, idioma) {
+  const candidatos = (lista || []).filter(m => m.nome === nome);
+  if (!candidatos.length) return null;
+  if (idioma) {
+    const exato = candidatos.find(m => m.idioma === idioma);
+    if (exato) return exato;
+  }
+  return candidatos.find(m => m.status === 'APPROVED' && m.idioma === 'pt_BR') ||
+    candidatos.find(m => m.status === 'APPROVED') ||
+    candidatos.find(m => m.idioma === 'pt_BR') || candidatos[0];
+}
+function normalizarValoresModelo(corpoReq, info, nome, produto) {
+  const bruto = corpoReq.variaveis != null ? corpoReq.variaveis
+    : (corpoReq.parametros != null ? corpoReq.parametros : corpoReq.valores);
+  const explicito = bruto != null && typeof bruto === 'object';
+  const valores = {};
+  if (Array.isArray(bruto)) {
+    const tokensCorpo = info.variaveis.filter(v => v.componente === 'body');
+    bruto.forEach((v, i) => { if (tokensCorpo[i]) valores[tokensCorpo[i].chave] = String(v == null ? '' : v); });
+  } else if (explicito) {
+    for (const [chave, v] of Object.entries(bruto)) valores[chave] = String(v == null ? '' : v);
+  }
+  // Compatibilidade com o formato antigo {telefone, modelo, nome?, produto?}:
+  // {{1}} do texto continua sendo o nome do cliente e, num modelo de 2
+  // variaveis sem preenchimento explicito, {{2}} continua o produto padrao.
+  const tokensCorpo = info.variaveis.filter(v => v.componente === 'body');
+  if (tokensCorpo.length && valores[tokensCorpo[0].chave] === undefined) valores[tokensCorpo[0].chave] = nome;
+  if (!explicito && tokensCorpo.length === 2 && valores[tokensCorpo[1].chave] === undefined)
+    valores[tokensCorpo[1].chave] = produto;
+  for (const chave of Object.keys(valores)) {
+    valores[chave] = valores[chave].trim()
+      .replace(/\{\{\s*nome\s*\}\}/gi, nome)
+      .replace(/\{\{\s*produto\s*\}\}/gi, produto);
+  }
+  return valores;
+}
+function parametroTextoModelo(token, valor) {
+  const p = { type: 'text', text: valor };
+  if (!/^\d+$/.test(String(token))) p.parameter_name = String(token);
+  return p;
+}
+function substituirVariaveis(texto, valores, prefixo) {
+  return String(texto || '').replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (inteiro, token) => {
+    const v = valores[prefixo + ':' + token];
+    return v ? v : inteiro;
+  });
+}
+function montarComponentesModelo(info, valores) {
+  if (info.naoSuportado) {
+    const erro = new Error(info.naoSuportado);
+    erro.status = 400;
+    throw erro;
+  }
+  const faltando = info.variaveis.filter(v => !String(valores[v.chave] || '').trim());
+  const components = [];
+  const cab = info.componentes.find(c => c.type === 'HEADER');
+  if (cab) {
+    const formato = String(cab.format || 'TEXT').toUpperCase();
+    if (formato === 'TEXT') {
+      const tokens = tokensVariaveis(cab.text);
+      if (tokens.length) components.push({
+        type: 'header',
+        parameters: tokens.map(t => parametroTextoModelo(t, String(valores['header:' + t] || '').trim()))
+      });
+    } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+      const tipo = formato.toLowerCase();
+      const valor = String(valores['header:midia'] || '').trim();
+      if (valor) {
+        const midia = /^https?:\/\//i.test(valor) ? { link: valor } : { id: valor };
+        if (tipo === 'document' && midia.link) midia.filename = valor.split('/').pop().split('?')[0] || 'documento.pdf';
+        components.push({ type: 'header', parameters: [{ type: tipo, [tipo]: midia }] });
+      }
+    }
+  }
+  const corpo = info.componentes.find(c => c.type === 'BODY');
+  if (corpo) {
+    const tokens = tokensVariaveis(corpo.text);
+    if (tokens.length) components.push({
+      type: 'body',
+      parameters: tokens.map(t => parametroTextoModelo(t, String(valores['body:' + t] || '').trim()))
+    });
+  }
+  const botoesComp = info.componentes.find(c => c.type === 'BUTTONS');
+  ((botoesComp && botoesComp.buttons) || []).forEach((b, i) => {
+    const tipoBotao = String(b.type || '').toUpperCase();
+    if (tipoBotao === 'URL') {
+      const tokens = tokensVariaveis(b.url);
+      if (tokens.length) components.push({
+        type: 'button', sub_type: 'url', index: String(i),
+        parameters: tokens.map(t => ({ type: 'text', text: String(valores['button:' + i + ':' + t] || '').trim() }))
+      });
+    } else if (tipoBotao === 'COPY_CODE') {
+      const valor = String(valores['button:' + i + ':codigo'] || '').trim();
+      if (valor) components.push({
+        type: 'button', sub_type: 'copy_code', index: String(i),
+        parameters: [{ type: 'coupon_code', coupon_code: valor }]
+      });
+    }
+  });
+  let textoFinal = '';
+  if (cab && cab.text) textoFinal += substituirVariaveis(cab.text, valores, 'header') + '\n\n';
+  if (corpo && corpo.text) textoFinal += substituirVariaveis(corpo.text, valores, 'body');
+  const rodape = info.componentes.find(c => c.type === 'FOOTER');
+  if (rodape && rodape.text) textoFinal += '\n\n' + rodape.text;
+  return { components: components, faltando: faltando, textoFinal: textoFinal.trim() };
+}
+function erroEnvioModelo(e) {
+  if (e && e.codigoMeta) return traduzirErroMeta(e.codigoMeta, e.message);
+  const msg = String((e && e.message) || e || '');
+  const achado = msg.match(/\(#(\d+)\)/) || msg.match(/^(\d{3,6})\b/);
+  if (achado && ERROS_META_AMIGAVEIS[Number(achado[1])]) return traduzirErroMeta(Number(achado[1]), msg);
+  return msg || 'Erro ao enviar o modelo. Tenta de novo.';
+}
 app.post('/api/modelo/previa', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
   const tel = String(req.body.telefone || '').replace(/\D/g, '');
   const nome = await resolverNome(tel, req.body.nome, req.body.nomeLista);
-  const produto = String(req.body.produto || 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada').trim();
-  res.json({ nome:nome, produto:produto, variaveis:[nome, produto], previa:'Olá ' + nome + ', ' + produto });
+  const produto = String(req.body.produto || PRODUTO_PADRAO_MODELO).trim();
+  if (req.body.modelo) {
+    try {
+      const info = acharModelo(await buscarModelosMeta(false), req.body.modelo, req.body.idioma);
+      if (info) {
+        const valores = normalizarValoresModelo(req.body, info, nome, produto);
+        const montado = montarComponentesModelo(info, valores);
+        return res.json({
+          nome: nome, produto: produto, modelo: info.nome, idioma: info.idioma,
+          variaveis: info.variaveis, valores: valores,
+          faltando: montado.faltando.map(v => v.rotulo),
+          previa: montado.textoFinal || info.texto
+        });
+      }
+    } catch (e) {
+      return res.status(e.status || 400).json({ erro: erroEnvioModelo(e) });
+    }
+  }
+  res.json({ nome: nome, produto: produto, variaveis: [nome, produto], previa: 'Olá ' + nome + ', ' + produto });
 });
 app.post('/api/modelo', async (req, res) => {
   const operador = operadorDoPedido(req);
-  if (!operador) return res.status(401).json({ erro:'Sem login' });
+  if (!operador) return res.status(401).json({ erro: 'Sem login' });
   const tel = String(req.body.telefone || '').replace(/\D/g, '');
+  const nomeModelo = String(req.body.modelo || '').trim();
+  if (!tel) return res.status(400).json({ erro: 'Faltou o telefone do cliente.' });
+  if (!nomeModelo) return res.status(400).json({ erro: 'Escolhe o modelo primeiro.' });
   try {
     if (banco && operador !== 'Guaraci Mariano') {
       const at = (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [tel])).rows[0];
-      if (!at || at.operador !== operador) return res.status(403).json({ erro:'Sem permissao para enviar nesta conversa' });
+      if (!at || at.operador !== operador) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });
     }
     const nome = await resolverNome(tel, req.body.nome, req.body.nomeLista);
-    const produto = String(req.body.produto || 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada').trim();
-    const vars = produto ? [nome, produto] : [nome];
-    await enviarWhats({ messaging_product:'whatsapp', to:tel, type:'template',
-      template:{ name:req.body.modelo, language:{code:'pt_BR'},
-        components:[{ type:'body', parameters:vars.map(v => ({ type:'text', text:v })) }] } });
-    pegarConversa(tel).mensagens.push({ de:'eu', texto:'[modelo: ' + req.body.modelo + '] Ola ' + nome, ts:Date.now(), operador:operador });
-    res.json({ ok:true, nome:nome });
-  } catch (e) { res.status(400).json({ erro:e.message }); }
+    const produto = String(req.body.produto || PRODUTO_PADRAO_MODELO).trim();
+    let idioma = String(req.body.idioma || 'pt_BR');
+    let components = null;
+    let textoFinal = '';
+    if (Array.isArray(req.body.components)) {
+      // Compatibilidade avancada: components prontos sao enviados como vieram.
+      components = req.body.components;
+    } else {
+      const info = acharModelo(await buscarModelosMeta(false), nomeModelo, req.body.idioma);
+      if (!info) return res.status(400).json({
+        erro: 'Não achei o modelo "' + nomeModelo + '" na conta da Meta. Atualiza a lista de modelos e escolhe de novo. (código 132001 da Meta)'
+      });
+      if (info.status && info.status !== 'APPROVED') return res.status(400).json({
+        erro: 'O modelo "' + nomeModelo + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.'
+      });
+      idioma = info.idioma || idioma;
+      const valores = normalizarValoresModelo(req.body, info, nome, produto);
+      const montado = montarComponentesModelo(info, valores);
+      if (montado.faltando.length) return res.status(400).json({
+        erro: 'Falta preencher: ' + montado.faltando.map(v => v.rotulo).join(', ') + '. Preenche os campos do modelo e envia de novo.',
+        faltando: montado.faltando.map(v => v.chave)
+      });
+      components = montado.components;
+      textoFinal = montado.textoFinal;
+    }
+    const template = { name: nomeModelo, language: { code: idioma } };
+    if (components && components.length) template.components = components;
+    await enviarWhats({ messaging_product: 'whatsapp', to: tel, type: 'template', template: template });
+    pegarConversa(tel).mensagens.push({
+      de: 'eu', texto: '[modelo: ' + nomeModelo + ']' + (textoFinal ? ' ' + textoFinal : ' Ola ' + nome),
+      ts: Date.now(), operador: operador
+    });
+    res.json({ ok: true, nome: nome, idioma: idioma, previa: textoFinal });
+  } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
 const SCRIPT_TUDO = '<script>' +
 'var somErroTocado={};' +
@@ -2295,8 +2606,14 @@ app.get('/api/conversas', (req, res) => {
 app.get('/api/conversas/:telefone', (req, res) => res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] }));
 async function enviarWhats(payload) {
   const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-  const dados = await r.json();
-  if (!r.ok) throw new Error(dados.error?.message || 'erro ao enviar');
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = dados.error || {};
+    const erro = new Error(traduzirErroMeta(e.code, e.message));
+    erro.codigoMeta = e.code;
+    throw erro;
+  }
+  return dados;
 }
 async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
@@ -2313,26 +2630,6 @@ const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE te
 if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador)) return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });  try { await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
     c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ erro: e.message }); }
-});
-app.post('/api/modelo', async (req, res) => {
-  const at = banco ? (await banco.query('SELECT operador FROM atribuicoes WHERE telefone=$1', [req.body.telefone])).rows[0] : null;
-  if (req.operador !== 'Guaraci Mariano' && (!at || at.operador !== req.operador))
-    return res.status(403).json({ erro: 'Sem permissao para enviar nesta conversa' });
-  try {
-    await enviarWhats({
-      messaging_product: 'whatsapp',
-      to: req.body.telefone,
-      type: 'template',
-      template: {
-        name: req.body.modelo,
-        language: { code: 'pt_BR' },
-        components: [{ type: 'body', parameters: [{ type: 'text', text: (pegarConversa(req.body.telefone).nome && !/^\d+$/.test(pegarConversa(req.body.telefone).nome) ? pegarConversa(req.body.telefone).nome.split(' ')[0] + '.' : 'tudo bem?') }, { type: 'text', text: 'Apartamentos na Rua da Mooca com 1 e 2 dorms, com R$ 500,00 Reais de entrada' }] }]      }
-    });
-    pegarConversa(req.body.telefone).mensagens.push({ de: 'eu', texto: '[modelo: ' + req.body.modelo + ']', ts: Date.now(), operador: req.operador });
-    res.json({ ok: true });
-  } catch (e) {
-    res.status(400).json({ erro: e.message });
-  }
 });
 app.get('/api/fechadas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {} });
@@ -2362,23 +2659,8 @@ app.get('/api/qualidade', async (req, res) => {
 });
 app.get('/api/modelos', async (req, res) => {
   try {
-    if (!process.env.WABA_ID) throw new Error('sem WABA_ID no Render');
-    const r = await fetch('https://graph.facebook.com/v21.0/' + process.env.WABA_ID + '/message_templates?fields=name,language,status,category,components&limit=100', { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-    const dados = await r.json();
-    if (!r.ok) throw new Error(dados.error?.message || 'erro ao buscar modelos');
-    res.json((dados.data || []).map(m => {
-      const cab = (m.components || []).find(c => c.type === 'HEADER');
-      const corpo = (m.components || []).find(c => c.type === 'BODY');
-      const rodape = (m.components || []).find(c => c.type === 'FOOTER');
-      const botoes = (m.components || []).find(c => c.type === 'BUTTONS');
-      let texto = '';
-      if (cab && cab.text) texto += cab.text + '\n\n';
-      if (corpo && corpo.text) texto += corpo.text;
-      if (rodape && rodape.text) texto += '\n\n' + rodape.text;
-      if (botoes && botoes.buttons) texto += '\n\n' + botoes.buttons.map(b => '[ ' + b.text + ' ]').join('  ');
-      return { nome: m.name, idioma: m.language, categoria: m.category, status: m.status, texto };
-    }));
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    res.json(await buscarModelosMeta(true));
+  } catch (e) { res.status(400).json({ erro: erroEnvioModelo(e) }); }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
@@ -2565,6 +2847,16 @@ button{padding:10px 16px;border:0;border-radius:8px;background:#00a884;color:#ff
 .listaModelosBox button,#listaModelosDisparo button{width:100%;box-sizing:border-box}#listaModelosDisparo{margin-top:6px}
 .previaModelo{display:none;position:absolute;right:280px;bottom:0;width:320px;max-width:80vw;background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;box-shadow:0 6px 20px rgba(11,20,26,.25);padding:14px;z-index:26;white-space:pre-wrap;font-size:14px;line-height:1.45}
 #previaModeloDisparo{display:none;background:#d9fdd3;color:#111b21;border-radius:10px;padding:14px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
+.caixaVariaveisModelo{display:none;background:#f0f2f5;border-top:1px solid #e9edef;padding:10px 14px;max-height:40vh;overflow:auto}
+.caixaVariaveisModelo .tituloVariaveis{font-weight:700;font-size:13px;color:#008069;margin-bottom:8px}
+.caixaVariaveisModelo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
+.caixaVariaveisModelo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
+.caixaVariaveisModelo input:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
+.previaVariaveis{background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;padding:12px;margin-top:10px;white-space:pre-wrap;font-size:14px;line-height:1.45}
+#variaveisModeloDisparo{display:none;margin-top:10px;background:#f0f2f5;border:1px solid #e9edef;border-radius:12px;padding:12px}
+#variaveisModeloDisparo .tituloVariaveis{font-weight:700;font-size:13px;color:#008069;margin-bottom:8px}
+#variaveisModeloDisparo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
+#variaveisModeloDisparo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
 .previaTitulo{font-weight:700;font-size:12px;color:#008069;margin-bottom:8px}
 .opcaoEtiqueta{background:#fff;color:#111b21;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center;border-radius:8px;font-weight:500}
 .opcaoEtiqueta:hover{background:#f5f6f6}
@@ -2647,6 +2939,7 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
 </span></span></div>
 <div id="msgs"></div>
+<div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
 <div id="rodape">
 <input type="hidden" id="telefone"><input id="texto" placeholder="Digite a mensagem">
 <button onclick="enviar()">Enviar</button>
@@ -2654,7 +2947,7 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
 <button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
 <span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
-<button onclick="enviarModelo()">Enviar modelo</button>
+<button id="btnEnviarModelo" onclick="enviarModelo()">Enviar modelo</button>
 </div></div>
 <div id="modalFechar" class="modal"><div class="caixa"><h2>🔒 Fechar conversa</h2>
 <p>Quer deixar uma próxima tarefa agendada pra essa conversa? É opcional.</p>
@@ -2676,14 +2969,14 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <label>Números, um por linha (pode colar da planilha)</label><textarea id="numeros" placeholder="11999999999&#10;5511988888888&#10;21977777777"></textarea>
 <label>Ou escolher arquivo CSV da planilha</label><input type="file" id="arquivo" accept=".csv,.txt" onchange="lerArquivo(this)">
 <label>Salvar esses números como lista</label><div class="linhaLista"><input id="nomeLista" placeholder="ex: Clientes julho"><button onclick="salvarLista()">💾 Salvar lista</button></div></div>
-<label>Modelo aprovado</label><span id="caixaModeloDisparo"><button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button><span id="listaModelosDisparo" class="listaEtiquetas"></span><div id="previaModeloDisparo"></div></span>
+<label>Modelo aprovado</label><span id="caixaModeloDisparo"><button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button><span id="listaModelosDisparo" class="listaEtiquetas"></span><div id="previaModeloDisparo"></div></span><div id="variaveisModeloDisparo"></div>
 <div id="barraFundo"><div id="barra"></div></div><div id="progresso"></div>
 <div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button><button id="btnDisparar" onclick="disparar()">Disparar</button></div></div></div>
 <script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
 <script>
 const OPERADOR='${req.operador}';
 let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',filtroOperador='todos',audioCtx=null,ultimaSirene=0;
-let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='';
+let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloObj=null,modeloDisparoObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function semAcento(s){return String(s).normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase()}
@@ -2745,18 +3038,74 @@ function alternarListaFiltro(){document.getElementById('listaFiltroSub10').class
 function alternarListaFiltroSub10(){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.toggle('aberta')}
 function alternarListaModelos(){document.getElementById('listaModelos').classList.toggle('aberta');if(!document.getElementById('listaModelos').classList.contains('aberta'))esconderPrevia()}
 function alternarListaModelosDisparo(){document.getElementById('listaModelosDisparo').classList.toggle('aberta')}
-function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(m.texto||'(sem texto)');c.style.display='block'}
+function nomeClienteAtual(){const c=listaAtual.find(function(x){return x.telefone===atual});
+const bruto=c&&c.nome&&!/^\\d+$/.test(c.nome.trim())?c.nome.trim():'';
+if(!bruto)return 'tudo bem';const primeiro=bruto.split(/\\s+/)[0].replace(/[^\\p{L}'-]/gu,'');
+return primeiro?primeiro.charAt(0).toUpperCase()+primeiro.slice(1).toLowerCase():'tudo bem'}
+function substituirTextoModelo(texto,valores,prefixo){return String(texto||'').replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g,function(inteiro,token){
+const v=valores[prefixo+':'+token];return v?v:inteiro})}
+function textoPreviaModelo(m,valores){if(!m)return '';valores=valores||{};
+const comps=m.componentes||[];let saida='';
+const cab=comps.find(function(c){return c.type==='HEADER'}),corpo=comps.find(function(c){return c.type==='BODY'}),
+rodape=comps.find(function(c){return c.type==='FOOTER'}),botoes=comps.find(function(c){return c.type==='BUTTONS'});
+if(cab&&cab.text)saida+=substituirTextoModelo(cab.text,valores,'header')+'\\n\\n';
+if(corpo&&corpo.text)saida+=substituirTextoModelo(corpo.text,valores,'body');
+if(rodape&&rodape.text)saida+='\\n\\n'+rodape.text;
+if(botoes&&botoes.buttons)saida+='\\n\\n'+botoes.buttons.map(function(b){return '[ '+(b.text||'')+' ]'}).join('  ');
+return saida.trim()||m.texto||'(sem texto)'}
+function coletarValoresModelo(prefixo){const valores={};
+document.querySelectorAll('input[data-modelo-campo="'+prefixo+'"]').forEach(function(campo){
+valores[campo.getAttribute('data-chave')]=campo.value.trim()});return valores}
+function faltandoModelo(m,valores){return (m.variaveis||[]).filter(function(v){return !String(valores[v.chave]||'').trim()})}
+function camposVariaveisHtml(m,prefixo,disparo){const vars=m.variaveis||[];
+let html='<div class="tituloVariaveis">📋 Modelo: '+esc(m.nome)+'</div>';
+if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSuportado)+'</div>';
+else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
+vars.forEach(function(v,i){const primeiroTexto=v.componente==='body'&&vars.findIndex(function(x){return x.componente==='body'})===i;
+let valor='',dica=v.exemplo?'Ex.: '+v.exemplo:'Preenche aqui';
+if(primeiroTexto&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
+else if(primeiroTexto){valor=nomeClienteAtual()}
+if(v.tipo==='image'||v.tipo==='video'||v.tipo==='document')dica='Cola o link https:// da mídia';
+html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
+'<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
+(primeiroTexto&&!disparo?' data-auto-nome="1"':'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
+' oninput="'+(disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
+html+='<div class="previaVariaveis" id="'+prefixo+'Previa"></div>';return html}
+function atualizarPreviaModelo(){if(!modeloObj)return;const el=document.getElementById('varModeloPrevia');
+if(el)el.textContent=textoPreviaModelo(modeloObj,coletarValoresModelo('varModelo'))}
+function atualizarPreviaDisparo(){if(!modeloDisparoObj)return;const valores=coletarValoresModelo('varDisparo');
+const el=document.getElementById('varDisparoPrevia');
+if(el)el.textContent=textoPreviaModelo(modeloDisparoObj,valores);
+const caixa=document.getElementById('previaModeloDisparo');
+if(caixa&&caixa.style.display!=='none')caixa.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(modeloDisparoObj.nome)+'</div>'+esc(textoPreviaModelo(modeloDisparoObj,valores))}
+function renderizarVariaveisModelo(){const caixa=document.getElementById('caixaVariaveisModelo');if(!caixa)return;
+if(!modeloObj){caixa.style.display='none';caixa.innerHTML='';return}
+caixa.innerHTML=camposVariaveisHtml(modeloObj,'varModelo',false);caixa.style.display='block';atualizarPreviaModelo()}
+function renderizarVariaveisDisparo(){const caixa=document.getElementById('variaveisModeloDisparo');if(!caixa)return;
+if(!modeloDisparoObj){caixa.style.display='none';caixa.innerHTML='';return}
+caixa.innerHTML=camposVariaveisHtml(modeloDisparoObj,'varDisparo',true);caixa.style.display='block';atualizarPreviaDisparo()}
+function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');
+const valores=modeloObj&&modeloObj.nome===m.nome?coletarValoresModelo('varModelo'):{};
+c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(textoPreviaModelo(m,valores));c.style.display='block'}
 function esconderPrevia(){document.getElementById('previaModelo').style.display='none'}
-function mostrarPreviaDisparo(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModeloDisparo');c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(m.texto||'(sem texto)');c.style.display='block'}
-function escolherModelo(i){const m=modelosLista[i];if(!m)return;modeloEscolhido=m.nome;document.getElementById('modeloBtn').textContent=m.nome+' ▾';document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
-function escolherModeloDisparo(i){const m=modelosLista[i];if(!m)return;modeloDisparoEscolhido=m.nome;document.getElementById('modeloDisparoBtn').textContent=m.nome+' ▾';document.getElementById('listaModelosDisparo').classList.remove('aberta');mostrarPreviaDisparo(i)}
+function mostrarPreviaDisparo(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModeloDisparo');
+const valores=modeloDisparoObj&&modeloDisparoObj.nome===m.nome?coletarValoresModelo('varDisparo'):{};
+c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(textoPreviaModelo(m,valores));c.style.display='block'}
+function escolherModelo(i){const m=modelosLista[i];if(!m)return;modeloEscolhido=m.nome;modeloObj=m;
+document.getElementById('modeloBtn').textContent=m.nome+' ▾';
+document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia();renderizarVariaveisModelo()}
+function escolherModeloDisparo(i){const m=modelosLista[i];if(!m)return;modeloDisparoEscolhido=m.nome;modeloDisparoObj=m;
+document.getElementById('modeloDisparoBtn').textContent=m.nome+' ▾';
+document.getElementById('listaModelosDisparo').classList.remove('aberta');renderizarVariaveisDisparo();mostrarPreviaDisparo(i)}
 function montarModelos(){
 document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Escolhe o modelo ▾';
 if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';}
 async function carregarModelos(){try{const r=await fetch('/api/modelos'),lista=await r.json();
-if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos()}
+if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos();
+if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
+if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}}
 catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message}}
 async function carregarQualidade(){try{const d=await(await fetch('/api/qualidade')).json(),el=document.getElementById('qualidadeNumero');
 if(d.erro){el.textContent='🚨 Qualidade: erro';return}
@@ -2876,15 +3225,25 @@ if(a!==assinaturaAtual){const b=document.getElementById('msgs'),trocaConversa=as
 assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
 b.scrollTop=(trocaConversa||estavaNoFim)?b.scrollHeight:rolagem}
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
-if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}}
+if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
+const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
+if(campoNomeModelo){campoNomeModelo.value=nomeClienteAtual();atualizarPreviaModelo()}}
 async function enviar(){const telefone=document.getElementById('telefone').value.trim(),texto=document.getElementById('texto').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!texto)return alert('Digite a mensagem');
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})})).json();
 if(d.erro)return alert(d.erro);document.getElementById('texto').value='';abrir(telefone);carregarLista()}
 async function enviarModelo(){const telefone=document.getElementById('telefone').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!modeloEscolhido)return alert('Escolhe o modelo');
-const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido})})).json();
-if(d.erro)return alert(d.erro);abrir(telefone);carregarLista()}
+if(modeloObj&&modeloObj.naoSuportado)return alert(modeloObj.naoSuportado);
+const valores=coletarValoresModelo('varModelo');
+if(modeloObj){const faltando=faltandoModelo(modeloObj,valores);
+if(faltando.length)return alert('Falta preencher: '+faltando.map(function(v){return v.rotulo}).join(', '))}
+const btn=document.getElementById('btnEnviarModelo');btn.disabled=true;btn.textContent='Enviando...';
+try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido,idioma:modeloObj?modeloObj.idioma:undefined,variaveis:valores})})).json();
+if(d.erro)alert(d.erro);else{abrir(telefone);carregarLista()}}
+catch(e){alert('Erro ao enviar o modelo: '+e.message)}
+btn.disabled=false;btn.textContent='Enviar modelo'}
 async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!arq)return;
 const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
 const legenda=document.getElementById('texto').value.trim();
@@ -2953,6 +3312,10 @@ localStorage.setItem('listasDisparo',JSON.stringify(listas));atualizarSelectList
 function limparNumero(n){let d=n.replace(/\\D/g,'');if(d.length===10||d.length===11)d='55'+d;return d}
 const esperar=ms=>new Promise(r=>setTimeout(r,ms));
 async function disparar(){if(!modeloDisparoEscolhido)return alert('Escolhe o modelo');
+if(modeloDisparoObj&&modeloDisparoObj.naoSuportado)return alert(modeloDisparoObj.naoSuportado);
+const valoresDisparo=coletarValoresModelo('varDisparo');
+if(modeloDisparoObj){const faltandoD=faltandoModelo(modeloDisparoObj,valoresDisparo);
+if(faltandoD.length)return alert('Falta preencher: '+faltandoD.map(function(v){return v.rotulo}).join(', '))}
 const modelo=modeloDisparoEscolhido,destino=document.getElementById('destinoDisparo').value;
 let numeros=[],paraQuem='';
 if(destino==='manual'){numeros=[...new Set(document.getElementById('numeros').value.split('\\n').map(limparNumero).filter(n=>n.length>=12&&n.length<=13))];
@@ -2967,7 +3330,7 @@ btn.disabled=true;document.getElementById('barraFundo').style.display='block';
 let ok=0;const falhas=[];
 for(let i=0;i<numeros.length;i++){prog.textContent='Enviando '+(i+1)+' de '+numeros.length+'... ('+ok+' enviados)';
 document.getElementById('barra').style.width=((i+1)/numeros.length*100)+'%';
-try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo})})).json();
+try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:numeros[i],modelo:modelo,idioma:modeloDisparoObj?modeloDisparoObj.idioma:undefined,variaveis:valoresDisparo})})).json();
 if(d.erro)falhas.push(numeros[i]+': '+d.erro);else ok++}catch(e){falhas.push(numeros[i]+': '+e.message)}
 if(i<numeros.length-1)await esperar(1000)}
 prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.length?'\\n\\n❌ Falharam '+falhas.length+':\\n'+falhas.slice(0,10).join('\\n'):'');
