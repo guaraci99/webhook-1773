@@ -2,308 +2,936 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<title>Corretor Guaraci Mariano</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Corretor Guaraci Mariano — Painel WhatsApp</title>
 <style>
-*{margin:0;padding:0;box-sizing:border-box;font-family:"Segoe UI",Arial,sans-serif}
-body{height:100vh;display:flex;background:#111b21;color:#111b21}
-.trilho{width:64px;background:#f0f2f5;border-right:1px solid #d9dee2;display:flex;flex-direction:column;align-items:center;padding:14px 0;gap:8px}
-.trilho button{width:42px;height:42px;border:0;border-radius:50%;background:none;font-size:20px;cursor:pointer}
-.trilho button.ativo{background:#d9fdd3}
-.trilho .fim{margin-top:auto}
-.avatar{width:40px;height:40px;border-radius:50%;background:#00a884;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0}
-.esquerda{width:400px;background:#fff;display:flex;flex-direction:column;border-right:1px solid #d9dee2}
-.topo{padding:16px 16px 8px;display:flex;align-items:center}
-.topo h1{font-size:22px;flex:1}
-.topo button{width:40px;height:40px;border:0;border-radius:50%;background:none;font-size:20px;cursor:pointer}
-.topo button:hover{background:#f0f2f5}
-.busca{padding:8px 14px}
-.busca input{width:100%;padding:11px 16px;border:0;border-radius:10px;background:#f0f2f5;font-size:14px;outline:none}
-.filtros{padding:4px 14px 10px;display:flex;gap:8px}
-.filtros button{border:0;background:#f0f2f5;color:#54656f;padding:7px 13px;border-radius:18px;cursor:pointer;font-size:13px}
-.filtros button.ativo{background:#d9fdd3;color:#008069;font-weight:600}
-#contatos{flex:1;overflow-y:auto}
-.contato{display:flex;gap:13px;padding:12px 16px;cursor:pointer;align-items:center}
-.contato:hover,.contato.sel{background:#f5f6f6}
-.contato .avatar{width:49px;height:49px;background:#dfe5e7;color:#54656f;font-size:19px}
-.info{flex:1;min-width:0;border-bottom:1px solid #f0f2f5;padding-bottom:12px}
-.linha1{display:flex;justify-content:space-between;align-items:baseline}
-.nome{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hora{font-size:12px;color:#667781}
-.hora.nova{color:#25d366;font-weight:700}
-.linha2{display:flex;justify-content:space-between;align-items:center;margin-top:3px}
-.previa{font-size:13.5px;color:#667781;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bolinha{background:#25d366;color:#fff;border-radius:50%;min-width:20px;height:20px;font-size:12px;display:inline-flex;align-items:center;justify-content:center;font-weight:700}
-.etiqueta2{font-size:11px;color:#008069;background:#d9fdd3;border-radius:10px;padding:2px 8px;margin-top:4px;display:inline-block}
-.direita{flex:1;display:flex;flex-direction:column;background:#efeae2;min-width:0}
-.vazio{flex:1;background:#f8f9fa;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:30px;border-bottom:6px solid #25d366}
-.vazio .icone{font-size:90px}
-.vazio h2{font-weight:300;font-size:32px;margin:22px 0 12px}
-.vazio p{color:#667781;font-size:14px;line-height:1.6;max-width:480px}
-.chat-topo{height:64px;background:#f0f2f5;display:none;align-items:center;padding:0 16px;gap:13px}
-.chat-topo .nome{font-size:16px}
-.chat-topo .sub{font-size:13px;color:#667781}
-.chat-topo .acoes{margin-left:auto;display:flex;gap:6px;align-items:center}
-.chat-topo button{border:0;background:none;font-size:19px;width:42px;height:42px;border-radius:50%;cursor:pointer}
-.chat-topo button:hover{background:#e2e6e9}
-.btn-modelo{background:#00a884!important;color:#fff;font-size:13px!important;font-weight:700;width:auto!important;border-radius:20px!important;padding:0 16px}
-.sel-etiqueta{border:1px solid #d9dee2;background:#fff;color:#111b21;border-radius:18px;padding:8px 10px;font-size:13px;cursor:pointer;outline:none}
+:root{
+  --verde:#008069; --verde-escuro:#075e54; --verde-vivo:#00a884; --verde-claro:#d9fdd3;
+  --fundo:#e9edef; --painel:#ffffff; --painel-2:#f0f2f5; --hover:#f5f6f6; --sel:#e7f6f0;
+  --texto:#111b21; --texto-2:#54656f; --texto-3:#8696a0; --borda:#e3e8ea;
+  --chat-bg:#efeae2; --balao-eu:#d9fdd3; --balao-cliente:#ffffff;
+  --aviso-bg:#fdf3c6; --aviso-texto:#6b5d1e; --erro-bg:#fdecec; --erro-texto:#8a2a2a;
+  --sombra:0 1px 2px rgba(11,20,26,.13); --sombra-lg:0 12px 32px rgba(11,20,26,.22);
+  --raio:12px;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --verde:#00a884; --verde-escuro:#0b3d35; --verde-vivo:#00a884; --verde-claro:#005c4b;
+    --fundo:#0b141a; --painel:#111b21; --painel-2:#202c33; --hover:#1d2a31; --sel:#17352e;
+    --texto:#e9edef; --texto-2:#aebac1; --texto-3:#8696a0; --borda:#222d34;
+    --chat-bg:#0b141a; --balao-eu:#005c4b; --balao-cliente:#202c33;
+    --aviso-bg:#3a3317; --aviso-texto:#f2df9e; --erro-bg:#3d1d1d; --erro-texto:#f3b3b3;
+    --sombra:0 1px 2px rgba(0,0,0,.4); --sombra-lg:0 12px 32px rgba(0,0,0,.55);
+  }
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%}
+body{
+  font-family:"Segoe UI",system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;
+  background:var(--fundo);color:var(--texto);height:100dvh;display:flex;overflow:hidden;
+  padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:36px}
+input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--verde-vivo);outline-offset:2px;border-radius:6px}
+svg.ic{width:21px;height:21px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-thumb{background:var(--texto-3);border-radius:3px;opacity:.6}
+
+/* ---------- coluna esquerda ---------- */
+.esquerda{width:404px;max-width:100%;background:var(--painel);display:flex;flex-direction:column;border-right:1px solid var(--borda);flex-shrink:0;min-height:0}
+.marca{background:var(--verde-escuro);color:#fff;padding:14px 16px 12px}
+.marca-linha{display:flex;align-items:center;gap:12px}
+.monograma{width:44px;height:44px;border-radius:50%;background:var(--verde-vivo);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;letter-spacing:.5px;flex-shrink:0;border:2px solid rgba(255,255,255,.35)}
+.marca h1{font-size:17px;font-weight:650;line-height:1.25}
+.marca .sub{font-size:12.5px;color:rgba(255,255,255,.78)}
+.conexao{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;background:rgba(255,255,255,.14);padding:6px 11px;border-radius:999px;white-space:nowrap}
+.ponto{width:9px;height:9px;border-radius:50%;background:#f5c542;flex-shrink:0}
+.conexao.online .ponto{background:#25d366;box-shadow:0 0 0 3px rgba(37,211,102,.25)}
+.conexao.offline .ponto{background:#f15c6d;box-shadow:0 0 0 3px rgba(241,92,109,.25)}
+.resumo{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.cartao{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:8px 10px;text-align:left;color:#fff;width:100%}
+.cartao b{display:block;font-size:19px;line-height:1.15;font-variant-numeric:tabular-nums}
+.cartao span{font-size:11px;color:rgba(255,255,255,.82);line-height:1.25;display:block}
+.cartao.destaque b{color:#7bf0a8}
+.ferramentas{padding:12px 14px 4px;display:flex;flex-direction:column;gap:10px}
+.busca{position:relative}
+.busca svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:18px;height:18px;color:var(--texto-3)}
+.busca input{width:100%;padding:11px 14px 11px 40px;border:1px solid transparent;border-radius:10px;background:var(--painel-2);font-size:14px;outline:none}
+.busca input:focus{border-color:var(--verde-vivo);background:var(--painel)}
+.filtros{display:flex;gap:7px;flex-wrap:wrap}
+.filtros button{background:var(--painel-2);color:var(--texto-2);padding:6px 12px;border-radius:999px;font-size:13px;font-weight:550;display:inline-flex;gap:6px;align-items:center}
+.filtros button .qtd{background:var(--borda);color:var(--texto-2);border-radius:999px;padding:0 7px;font-size:11.5px;font-weight:700;line-height:18px}
+.filtros button.ativo{background:var(--verde-claro);color:var(--verde)}
+@media (prefers-color-scheme:dark){.filtros button.ativo{color:#7bf0a8}}
+.filtros button.ativo .qtd{background:var(--verde-vivo);color:#fff}
+.btn-nova{display:flex;align-items:center;justify-content:center;gap:8px;background:var(--verde);color:#fff;font-weight:650;font-size:14.5px;border-radius:10px;padding:11px;width:100%}
+.btn-nova:hover{background:var(--verde-vivo)}
+#contatos{flex:1;overflow-y:auto;padding:6px 0 14px;min-height:0}
+.contato{display:flex;gap:12px;padding:11px 16px;width:100%;text-align:left;align-items:center;position:relative}
+.contato:hover{background:var(--hover)}
+.contato.sel{background:var(--sel)}
+.avatar{width:49px;height:49px;border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:650;font-size:17px;flex-shrink:0;letter-spacing:.3px}
+.info{flex:1;min-width:0;border-bottom:1px solid var(--borda);padding-bottom:11px}
+.contato:last-child .info{border-bottom:0}
+.linha1{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.nome{font-size:15.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hora{font-size:12px;color:var(--texto-3);white-space:nowrap}
+.hora.nova{color:#1eb85c;font-weight:700}
+.linha2{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px}
+.previa{font-size:13.5px;color:var(--texto-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.previa .checks{color:#53bdeb;font-size:12px}
+.selo-aguardando{background:#25d366;color:#06351c;border-radius:999px;font-size:11px;font-weight:750;padding:2px 8px;white-space:nowrap;flex-shrink:0}
+.linha3{display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap}
+.etiqueta{font-size:11px;font-weight:600;color:var(--verde);background:var(--verde-claro);border-radius:999px;padding:2px 8px}
+@media (prefers-color-scheme:dark){.etiqueta{color:#7bf0a8}}
+.janela{font-size:11px;color:var(--texto-3);display:inline-flex;align-items:center;gap:4px}
+.janela i{width:7px;height:7px;border-radius:50%;background:#b6c2c9;display:inline-block}
+.janela.aberta{color:#128c4a;font-weight:600}
+.janela.aberta i{background:#25d366}
+.fone{font-size:12px;color:var(--texto-3)}
+.vazio-lista{text-align:center;color:var(--texto-2);padding:44px 30px;font-size:14px;line-height:1.6}
+.vazio-lista .grande{width:64px;height:64px;margin:0 auto 14px;border-radius:50%;background:var(--painel-2);display:flex;align-items:center;justify-content:center;color:var(--texto-3)}
+.vazio-lista .grande svg{width:30px;height:30px}
+.vazio-lista b{color:var(--texto);font-size:15.5px;display:block;margin-bottom:4px}
+.vazio-lista button{margin-top:14px;background:var(--verde);color:#fff;font-weight:650;padding:9px 18px;border-radius:999px}
+
+/* ---------- coluna direita ---------- */
+.direita{flex:1;display:flex;flex-direction:column;background:var(--chat-bg);min-width:0;min-height:0;position:relative}
+.vazio{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px;border-bottom:6px solid var(--verde-vivo);background:var(--painel)}
+.vazio .monograma{width:88px;height:88px;font-size:30px;border:0;background:var(--verde-escuro)}
+.vazio h2{font-weight:350;font-size:30px;margin:24px 0 10px}
+.vazio p{color:var(--texto-2);font-size:14.5px;line-height:1.65;max-width:470px}
+.vazio .dicas{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:22px;max-width:560px}
+.vazio .dicas span{font-size:12.5px;color:var(--texto-2);background:var(--painel-2);border-radius:999px;padding:7px 13px}
+#chat{display:none;flex-direction:column;flex:1;min-height:0}
+.chat-topo{background:var(--painel-2);padding:9px 14px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--borda);flex-wrap:wrap}
+.btn-voltar{display:none;width:40px;height:40px;border-radius:50%;align-items:center;justify-content:center;color:var(--texto-2)}
+.btn-voltar:hover{background:var(--borda)}
+.chat-topo .avatar{width:42px;height:42px;font-size:15px}
+.chat-quem{flex:1;min-width:0}
+.chat-quem .nome{font-size:16px}
+.chat-quem .sub{font-size:12.5px;color:var(--texto-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat-acoes{margin-left:auto;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.campo-sel{display:flex;flex-direction:column;gap:2px}
+.campo-sel label{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--texto-3);padding-left:4px}
+.sel-etiqueta{border:1px solid var(--borda);background:var(--painel);border-radius:999px;padding:7px 10px;font-size:13px;cursor:pointer;outline:none;max-width:168px;min-height:36px}
 .sel-etiqueta:disabled{opacity:.45;cursor:not-allowed}
-#mensagens{flex:1;overflow-y:auto;padding:24px 9%;display:none}
-.balao{max-width:65%;padding:7px 9px 5px;border-radius:8px;margin-bottom:5px;font-size:14.5px;line-height:1.4;box-shadow:0 1px 1px rgba(0,0,0,.13);white-space:pre-wrap;word-break:break-word;position:relative}
-.balao.cliente{background:#fff;margin-right:auto;border-top-left-radius:0}
-.balao.eu{background:#d9fdd3;margin-left:auto;border-top-right-radius:0}
-.balao small{float:right;color:#667781;font-size:11px;margin:9px 0 0 12px}
-.data{text-align:center;margin:14px auto;background:#fff;color:#54656f;padding:6px 13px;border-radius:8px;font-size:12.5px;width:fit-content;box-shadow:0 1px 1px rgba(0,0,0,.1)}
-#aviso{margin:0 9% 8px;background:#fdf3c6;color:#54656f;padding:10px 14px;border-radius:8px;font-size:13px;text-align:center;display:none;box-shadow:0 1px 1px rgba(0,0,0,.1)}
-#aviso.expirado{background:#fde8e8;color:#842029}
-.escrever{background:#f0f2f5;padding:9px 14px;display:none;gap:8px;align-items:center}
-.escrever input{flex:1;padding:13px 16px;border:0;border-radius:10px;font-size:15px;outline:none}
-.escrever button{width:44px;height:44px;border:0;border-radius:50%;background:none;font-size:21px;cursor:pointer;flex-shrink:0}
-.escrever button:hover{background:#e2e6e9}
-#mic.gravando{background:#e53935}
-.nada{text-align:center;color:#667781;padding:34px;font-size:14px}
+.btn-modelo{background:var(--verde);color:#fff;font-size:13.5px;font-weight:650;border-radius:999px;padding:0 16px;display:inline-flex;align-items:center;gap:7px}
+.btn-modelo:hover{background:var(--verde-vivo)}
+.btn-modelo svg{width:16px;height:16px}
+.btn-icone{width:40px;height:40px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--texto-2);flex-shrink:0}
+.btn-icone:hover{background:var(--borda)}
+.btn-icone.favorito{color:#e8a13a}
+.btn-icone.favorito svg{fill:#e8a13a}
+#mensagens{flex:1;overflow-y:auto;padding:20px 7% 12px;min-height:0;
+  background-image:radial-gradient(rgba(84,101,111,.10) 1px,transparent 1px);background-size:22px 22px}
+.balao{max-width:min(65%,620px);width:fit-content;padding:7px 10px 5px;border-radius:9px;margin-bottom:5px;font-size:14.5px;line-height:1.45;box-shadow:var(--sombra);white-space:pre-wrap;word-break:break-word;position:relative}
+.balao.cliente{background:var(--balao-cliente);margin-right:auto;border-top-left-radius:0}
+.balao.eu{background:var(--balao-eu);margin-left:auto;border-top-right-radius:0}
+.balao.pendente{opacity:.65}
+.balao small{float:right;color:var(--texto-3);font-size:11px;margin:10px 0 0 14px;white-space:nowrap}
+.balao small .checks{color:#53bdeb}
+.data-sep{text-align:center;margin:16px auto 12px;background:var(--painel);color:var(--texto-2);padding:5px 13px;border-radius:8px;font-size:12.5px;font-weight:550;width:fit-content;box-shadow:var(--sombra)}
+.sem-msgs{text-align:center;color:var(--texto-2);background:var(--aviso-bg);padding:12px 18px;border-radius:10px;font-size:13.5px;max-width:460px;margin:26px auto;line-height:1.55}
+#aviso{margin:4px 7% 8px;padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:var(--sombra);background:var(--aviso-bg);color:var(--aviso-texto)}
+#aviso.expirado{background:var(--erro-bg);color:var(--erro-texto)}
+#aviso .barra{height:5px;border-radius:3px;background:rgba(0,0,0,.12);margin-top:8px;overflow:hidden}
+#aviso .barra i{display:block;height:100%;background:#25d366;border-radius:3px;transition:width .6s}
+#aviso.expirado .barra{display:none}
+#btn-descer{display:none;position:absolute;right:22px;bottom:150px;z-index:5;background:var(--verde);color:#fff;font-size:12.5px;font-weight:650;border-radius:999px;padding:8px 14px;box-shadow:var(--sombra-lg)}
+.respostas{display:flex;gap:7px;padding:8px 14px 0;overflow-x:auto;scrollbar-width:none;background:var(--painel-2)}
+.respostas::-webkit-scrollbar{display:none}
+.respostas button{flex-shrink:0;background:var(--painel);border:1px solid var(--borda);color:var(--texto-2);font-size:12.5px;font-weight:600;border-radius:999px;padding:6px 13px}
+.respostas button:hover{border-color:var(--verde-vivo);color:var(--verde)}
+.respostas button:disabled{opacity:.45;cursor:not-allowed}
+.escrever{background:var(--painel-2);padding:9px 12px;display:flex;gap:6px;align-items:flex-end;position:relative}
+.escrever textarea{flex:1;padding:12px 15px;border:0;border-radius:12px;font-size:15px;outline:none;background:var(--painel);resize:none;max-height:124px;line-height:1.4;min-height:46px}
+.escrever textarea:disabled{opacity:.55;cursor:not-allowed}
+.escrever .btn-icone{width:46px;height:46px}
+.btn-enviar{width:46px;height:46px;border-radius:50%;background:var(--verde-vivo);color:#fff;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:var(--sombra)}
+.btn-enviar:disabled{background:var(--texto-3);opacity:.5;cursor:not-allowed;box-shadow:none}
+.btn-enviar svg{width:20px;height:20px}
+#mic.gravando{background:#e53935;color:#fff;animation:pulso 1.1s infinite}
+@keyframes pulso{0%,100%{box-shadow:0 0 0 0 rgba(229,57,53,.45)}50%{box-shadow:0 0 0 9px rgba(229,57,53,0)}}
+#tempo-grav{display:none;align-items:center;gap:7px;color:#e53935;font-weight:700;font-size:13.5px;padding:0 4px 12px;font-variant-numeric:tabular-nums}
+#tempo-grav i{width:9px;height:9px;border-radius:50%;background:#e53935;animation:pulso 1.1s infinite}
+.btn-anexo[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+#emojis{display:none;position:absolute;left:10px;bottom:calc(100% + 6px);background:var(--painel);border:1px solid var(--borda);border-radius:14px;box-shadow:var(--sombra-lg);padding:10px;grid-template-columns:repeat(8,38px);gap:2px;z-index:20}
+#emojis.aberto{display:grid}
+#emojis button{font-size:21px;border-radius:8px;height:38px}
+#emojis button:hover{background:var(--painel-2)}
+
+/* ---------- modal e toasts ---------- */
+.fundo-modal{display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:50;align-items:center;justify-content:center;padding:18px}
+.fundo-modal.aberto{display:flex}
+.modal{background:var(--painel);border-radius:16px;box-shadow:var(--sombra-lg);width:100%;max-width:420px;padding:24px;max-height:92dvh;overflow-y:auto}
+.modal h3{font-size:19px;font-weight:650;margin-bottom:6px}
+.modal p{font-size:14px;color:var(--texto-2);line-height:1.6}
+.modal .campo{margin-top:16px}
+.modal label{display:block;font-size:13px;font-weight:650;margin-bottom:6px}
+.modal input{width:100%;padding:12px 14px;border:1.5px solid var(--borda);border-radius:10px;font-size:15px;outline:none;background:var(--painel)}
+.modal input:focus{border-color:var(--verde-vivo)}
+.modal .ajuda{font-size:12.5px;color:var(--texto-3);margin-top:5px}
+.modal .erro-campo{display:none;font-size:13px;color:#c62828;margin-top:6px;font-weight:600}
+.modal-acoes{display:flex;gap:10px;justify-content:flex-end;margin-top:24px}
+.btn-cancelar{padding:10px 18px;border-radius:999px;font-weight:650;color:var(--verde)}
+.btn-cancelar:hover{background:var(--painel-2)}
+.btn-confirmar{padding:10px 22px;border-radius:999px;font-weight:650;background:var(--verde);color:#fff}
+.btn-confirmar:hover{background:var(--verde-vivo)}
+.btn-confirmar:disabled{opacity:.55;cursor:wait}
+#toasts{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(22px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)));z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;width:min(92vw,480px);pointer-events:none}
+.toast{background:#1f2c34;color:#e9edef;font-size:14px;line-height:1.45;padding:12px 18px;border-radius:12px;box-shadow:var(--sombra-lg);text-align:center;animation:sobe .25s ease}
+.toast.erro{background:#7a2020}
+@keyframes sobe{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---------- celular ---------- */
+@media (max-width:820px){
+  .esquerda{width:100%;border-right:0}
+  .direita{position:fixed;inset:0;z-index:30;transform:translateX(100%);transition:transform .28s ease;visibility:hidden}
+  body.chat-aberto .direita{transform:none;visibility:visible}
+  .btn-voltar{display:inline-flex}
+  #mensagens{padding:16px 14px 10px}
+  #aviso{margin:4px 12px 8px}
+  .balao{max-width:85%}
+  .chat-acoes{order:3;width:100%;margin-left:0;display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}
+  .sel-etiqueta{max-width:none;width:100%}
+  .btn-modelo{grid-column:1/-1;justify-content:center;min-height:42px;font-size:14.5px}
+  #fav{grid-row:1;grid-column:3}
+  .vazio{display:none}
+  #emojis{grid-template-columns:repeat(6,42px)}
+  .marca h1{font-size:16px}
+}
 </style>
 </head>
 <body>
-<div class="trilho">
-<button class="ativo" title="Conversas">💬</button>
-<button title="Status">⭕</button>
-<button title="Canais">📢</button>
-<button title="Comunidades">👥</button>
-<div class="fim"></div>
-<button title="Configurações">⚙️</button>
-<div class="avatar">GM</div>
-</div>
 
-<section class="esquerda">
-<div class="topo">
-<h1>Conversas</h1>
-<button onclick="novoContato()" title="Nova conversa">✏️</button>
-<button title="Menu">⋮</button>
-</div>
-<div class="busca"><input id="busca" placeholder="Pesquisar ou começar uma nova conversa" oninput="desenharLista()"></div>
-<div class="filtros">
-<button class="ativo" onclick="trocarFiltro('todas',this)">Todas</button>
-<button onclick="trocarFiltro('naolidas',this)">Não lidas</button>
-<button onclick="trocarFiltro('favoritos',this)">Favoritos</button>
-<button onclick="trocarFiltro('grupos',this)">Grupos</button>
-</div>
-<div id="contatos"></div>
+<section class="esquerda" aria-label="Lista de conversas">
+  <header class="marca">
+    <div class="marca-linha">
+      <div class="monograma" aria-hidden="true">GM</div>
+      <div>
+        <h1>Corretor Guaraci Mariano</h1>
+        <div class="sub">Painel WhatsApp · API oficial</div>
+      </div>
+      <div class="conexao" id="conexao" role="status" aria-live="polite">
+        <span class="ponto"></span><span id="conexao-texto">Conectando…</span>
+      </div>
+    </div>
+    <div class="resumo">
+      <button class="cartao" type="button" onclick="trocarFiltro('todas')" title="Ver todas as conversas">
+        <b id="res-total">–</b><span>Conversas</span>
+      </button>
+      <button class="cartao destaque" type="button" onclick="trocarFiltro('aguardando')" title="Ver quem aguarda resposta">
+        <b id="res-aguardando">–</b><span>Aguardando resposta</span>
+      </button>
+      <button class="cartao" type="button" onclick="trocarFiltro('janela')" title="Ver janelas de 24h abertas">
+        <b id="res-janela">–</b><span>Janela de 24h aberta</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="ferramentas">
+    <div class="busca">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="busca" type="search" placeholder="Pesquisar nome, número ou etapa" aria-label="Pesquisar conversas" oninput="desenharLista()">
+    </div>
+    <div class="filtros" role="group" aria-label="Filtrar conversas" id="filtros"></div>
+    <button class="btn-nova" type="button" onclick="abrirNovaConversa()">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      Nova conversa
+    </button>
+  </div>
+
+  <div id="contatos" role="list"></div>
 </section>
 
-<section class="direita">
-<div class="vazio" id="vazio">
-<div class="icone">💬</div>
-<h2>Corretor Guaraci Mariano</h2>
-<p>Envie e receba mensagens sem precisar manter o celular conectado.<br>
-Selecione uma conversa na esquerda para começar.</p>
-</div>
+<section class="direita" aria-label="Conversa">
+  <div class="vazio" id="vazio">
+    <div class="monograma" aria-hidden="true">GM</div>
+    <h2>Corretor Guaraci Mariano</h2>
+    <p>Atenda seus leads pela API oficial do WhatsApp, sem precisar manter o celular conectado.<br>Selecione uma conversa à esquerda para começar.</p>
+    <div class="dicas">
+      <span>Quem aguarda resposta aparece em destaque</span>
+      <span>Janela de 24h indicada em cada conversa</span>
+      <span>Etapa e interesse organizam o funil</span>
+    </div>
+  </div>
 
-<div class="chat-topo" id="chat-topo">
-<div class="avatar" id="chat-avatar">?</div>
-<div>
-<div class="nome" id="chat-nome"></div>
-<div class="sub" id="chat-numero"></div>
-</div>
-<div class="acoes">
-<select id="grupo2" class="sel-etiqueta" onchange="salvarEtiqueta2(true)">
-<option value="">Sem grupo</option>
-</select>
-<select id="sub2" class="sel-etiqueta" onchange="salvarEtiqueta2(false)" disabled>
-<option value="">Sem sub</option>
-</select>
-<button class="btn-modelo" onclick="enviarModelo()">Enviar modelo</button>
-<button id="fav" onclick="favoritar()" title="Favoritar">☆</button>
-<button title="Buscar">🔍</button>
-<button title="Menu">⋮</button>
-</div>
-</div>
+  <div id="chat">
+    <div class="chat-topo">
+      <button class="btn-voltar" type="button" onclick="voltarLista()" aria-label="Voltar para a lista de conversas">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="avatar" id="chat-avatar" aria-hidden="true">?</div>
+      <div class="chat-quem">
+        <div class="nome" id="chat-nome"></div>
+        <div class="sub" id="chat-sub"></div>
+      </div>
+      <div class="chat-acoes">
+        <div class="campo-sel">
+          <label for="grupo2">Etapa</label>
+          <select id="grupo2" class="sel-etiqueta" onchange="salvarEtiqueta2(true)">
+            <option value="">Sem etapa</option>
+          </select>
+        </div>
+        <div class="campo-sel">
+          <label for="sub2">Interesse</label>
+          <select id="sub2" class="sel-etiqueta" onchange="salvarEtiqueta2(false)" disabled>
+            <option value="">Sem interesse</option>
+          </select>
+        </div>
+        <button class="btn-modelo" type="button" onclick="confirmarModelo()">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          Enviar modelo
+        </button>
+        <button class="btn-icone" id="fav" type="button" onclick="favoritar()" aria-label="Favoritar conversa" aria-pressed="false">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8Z"/></svg>
+        </button>
+      </div>
+    </div>
 
-<div id="mensagens"></div>
-<div id="aviso"></div>
-<div class="escrever" id="escrever">
-<button onclick="emoji()">😊</button>
-<button onclick="alert('Anexo é o próximo passo, junto com o áudio.')">📎</button>
-<input id="texto" placeholder="Digite uma mensagem" onkeydown="if(event.key==='Enter')enviar()">
-<button id="mic" onclick="gravar()">🎤</button>
-<button onclick="enviar()">➤</button>
-</div>
+    <div id="mensagens" aria-live="off"></div>
+    <button id="btn-descer" type="button" onclick="descerChat()">↓ Novas mensagens</button>
+    <div id="aviso" role="status"></div>
+
+    <div class="respostas" id="respostas" aria-label="Respostas rápidas"></div>
+
+    <div class="escrever">
+      <div id="emojis" role="group" aria-label="Emojis"></div>
+      <button class="btn-icone" type="button" onclick="alternarEmojis()" aria-label="Inserir emoji" aria-expanded="false" id="btn-emoji">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c.8 1.2 2 1.9 3.5 1.9s2.7-.7 3.5-1.9"/><circle cx="9" cy="9.5" r=".6" fill="currentColor"/><circle cx="15" cy="9.5" r=".6" fill="currentColor"/></svg>
+      </button>
+      <button class="btn-icone btn-anexo" type="button" aria-disabled="true" aria-label="Anexar arquivo (ainda não disponível)" title="Anexo ainda não disponível" onclick="toast('Anexo ainda não está disponível neste painel.')">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m21 12.5-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.8 1.8 0 0 1-2.6-2.6L14 9.2"/></svg>
+      </button>
+      <span id="tempo-grav"><i></i><span id="tempo-grav-num">0:00</span></span>
+      <textarea id="texto" rows="1" placeholder="Digite uma mensagem" aria-label="Digite uma mensagem"></textarea>
+      <button class="btn-icone" id="mic" type="button" onclick="gravar()" aria-label="Gravar áudio">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg>
+      </button>
+      <button class="btn-enviar" id="btn-enviar" type="button" onclick="enviar()" aria-label="Enviar mensagem" disabled>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      </button>
+    </div>
+  </div>
 </section>
+
+<!-- modal: nova conversa -->
+<div class="fundo-modal" id="modal-nova" role="dialog" aria-modal="true" aria-labelledby="modal-nova-titulo">
+  <div class="modal">
+    <h3 id="modal-nova-titulo">Nova conversa</h3>
+    <p>Cadastre o contato para iniciar o atendimento. Se o cliente ainda não respondeu, o primeiro contato precisa ser pelo modelo aprovado.</p>
+    <div class="campo">
+      <label for="nova-nome">Nome do contato</label>
+      <input id="nova-nome" type="text" placeholder="Ex.: Maria Silva" autocomplete="name">
+    </div>
+    <div class="campo">
+      <label for="nova-numero">WhatsApp com DDD</label>
+      <input id="nova-numero" type="tel" inputmode="tel" placeholder="Ex.: (11) 99999-8888" autocomplete="tel">
+      <div class="ajuda">Pode digitar com ou sem o 55 do Brasil — o painel completa sozinho.</div>
+      <div class="erro-campo" id="nova-erro" role="alert"></div>
+    </div>
+    <div class="modal-acoes">
+      <button class="btn-cancelar" type="button" onclick="fecharModal('modal-nova')">Cancelar</button>
+      <button class="btn-confirmar" type="button" onclick="criarContato()">Abrir conversa</button>
+    </div>
+  </div>
+</div>
+
+<!-- modal: confirmar modelo -->
+<div class="fundo-modal" id="modal-modelo" role="dialog" aria-modal="true" aria-labelledby="modal-modelo-titulo">
+  <div class="modal">
+    <h3 id="modal-modelo-titulo">Enviar modelo aprovado?</h3>
+    <p id="modal-modelo-texto"></p>
+    <div class="modal-acoes">
+      <button class="btn-cancelar" type="button" onclick="fecharModal('modal-modelo')">Cancelar</button>
+      <button class="btn-confirmar" type="button" id="btn-confirmar-modelo" onclick="enviarModelo()">Enviar modelo</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
 
 <script>
-let conversas={}, selecionado=null, filtro='todas';
-let locais=JSON.parse(localStorage.getItem('locais')||'{}');
-let favoritos=JSON.parse(localStorage.getItem('favoritos')||'[]');
-let etiquetas2=JSON.parse(localStorage.getItem('etiquetas2')||'{}');
+"use strict";
+/* Painel WhatsApp — Corretor Guaraci Mariano
+   Endpoints do servidor (não alterar):
+     GET  /conversas                  -> {numero:{nome,mensagens:[{de,texto,hora}]}}
+     POST /enviar        {para,texto}
+     POST /enviar-template {para}
+     POST /enviar-audio?para=NUMERO   corpo binário do áudio
+   localStorage: locais, favoritos, etiquetas2 (mesmas chaves de sempre) */
 
-// ===== SEGUNDO GRUPO DE ETIQUETAS: renomeie aqui depois =====
-const GRUPOS2=['Grupo 1','Grupo 2','Grupo 3','Grupo 4','Grupo 5','Grupo 6','Grupo 7','Grupo 8','Grupo 9','Grupo 10'];
-const SUBS2=['Sub 1','Sub 2','Sub 3','Sub 4','Sub 5','Sub 6','Sub 7','Sub 8','Sub 9','Sub 10'];
+let conversas = {}, selecionado = null, filtro = "todas";
+let online = null, ultimaSync = null, hashDados = "", qtdMsgsChat = 0;
+let pendentes = {}; // numero -> [{texto,hora}] aguardando confirmação do servidor
 
-function montarMenusEtiqueta2(){
-  const g=document.getElementById('grupo2'), s=document.getElementById('sub2');
-  GRUPOS2.forEach((nome,i)=>g.innerHTML+=`<option value="${i}">${nome}</option>`);
-  SUBS2.forEach((nome,i)=>s.innerHTML+=`<option value="${i}">${nome}</option>`);
+function lerLocal(chave, padrao){
+  try { const v = JSON.parse(localStorage.getItem(chave)); return v == null ? padrao : v; }
+  catch(e){ return padrao; }
 }
-function carregarEtiqueta2(){
-  const e=etiquetas2[selecionado]||{};
-  const g=document.getElementById('grupo2'), s=document.getElementById('sub2');
-  g.value=e.grupo??''; s.value=e.sub??'';
-  s.disabled=g.value==='';
+let locais = lerLocal("locais", {});
+let favoritos = lerLocal("favoritos", []);
+let etiquetas2 = lerLocal("etiquetas2", {});
+if (!Array.isArray(favoritos)) favoritos = [];
+
+/* Etapas do funil e interesses — a ordem preserva os índices já salvos */
+const GRUPOS2 = ["Novo lead","Em atendimento","Visita agendada","Proposta","Negociação","Financiamento","Fechado","Pós-venda","Perdido","Outro"];
+const SUBS2   = ["Casa","Apartamento","Terreno","Comercial","Investimento","Alto padrão","Lançamento","Usado","Na planta","Outro"];
+
+const RESPOSTAS = [
+  ["Saudação", "Olá! Tudo bem? Sou o Guaraci Mariano, corretor de imóveis. Vi seu interesse e já vou te atender por aqui."],
+  ["Agendar visita", "Podemos agendar uma visita ao imóvel? Me passa o melhor dia e horário pra você que eu confirmo na hora."],
+  ["Enviar opções", "Vou te enviar algumas opções que combinam com o que você procura. Se alguma chamar sua atenção, me avisa que agendamos a visita."],
+  ["Financiamento", "Você pretende financiar ou comprar à vista? Se for financiamento, posso te ajudar com a simulação e a documentação."],
+  ["Documentos", "Para darmos sequência, vou precisar dos seus documentos: RG, CPF, comprovante de renda e de residência. Pode enviar por aqui mesmo."],
+  ["Agradecer", "Muito obrigado pelo contato! Qualquer dúvida sobre o imóvel, é só me chamar por aqui."]
+];
+const EMOJIS = ["🙂","😀","😄","😉","😍","🤝","👍","👏","🙏","🔑","🏠","🏢","📍","📅","⏰","💰","📄","✅","❗","🎉","☀️","🌙","💬","📞"];
+
+const $ = id => document.getElementById(id);
+const escapar = s => String(s == null ? "" : s)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+  .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+const horaFmt = t => new Date(t).toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"});
+const ultima = c => c && c.mensagens && c.mensagens.length ? c.mensagens[c.mensagens.length-1] : null;
+const aguardando = c => { const u = ultima(c); return !!u && u.de === "cliente"; };
+
+function ultimaDoCliente(c){
+  if (!c || !c.mensagens) return null;
+  for (let i = c.mensagens.length - 1; i >= 0; i--)
+    if (c.mensagens[i].de === "cliente") return c.mensagens[i];
+  return null;
 }
-function salvarEtiqueta2(trocouGrupo){
-  if(!selecionado) return;
-  const g=document.getElementById('grupo2'), s=document.getElementById('sub2');
-  if(trocouGrupo) s.value='';
-  s.disabled=g.value==='';
-  if(g.value==='') delete etiquetas2[selecionado];
-  else etiquetas2[selecionado]={grupo:g.value,sub:s.value};
-  localStorage.setItem('etiquetas2',JSON.stringify(etiquetas2));
-  desenharLista();
+/* ms restantes da janela de 24h; null = cliente nunca respondeu */
+function janelaRestante(c){
+  const m = ultimaDoCliente(c);
+  if (!m) return null;
+  return 24*3600000 - (Date.now() - m.hora);
+}
+const janelaAberta = c => { const r = janelaRestante(c); return r !== null && r > 0; };
+
+function formatarFone(n){
+  const d = String(n).replace(/\D/g,"");
+  if (d.startsWith("55") && (d.length === 12 || d.length === 13)){
+    const ddd = d.slice(2,4), resto = d.slice(4);
+    const corte = resto.length === 9 ? 5 : 4;
+    return "+55 (" + ddd + ") " + resto.slice(0,corte) + "-" + resto.slice(corte);
+  }
+  return "+" + d;
+}
+function iniciais(nome, numero){
+  const partes = String(nome || "").trim().split(/\s+/).filter(Boolean);
+  if (partes.length >= 2) return (partes[0][0] + partes[partes.length-1][0]).toUpperCase();
+  if (partes.length === 1) return partes[0].slice(0,2).toUpperCase();
+  return String(numero).slice(-2);
+}
+const CORES = ["#00a884","#008069","#128c7e","#2a7f62","#3b7ea1","#6c5ce7","#b5651d","#a4133c","#4361ee","#5a7d2a","#7f5539","#0f766e"];
+function corAvatar(numero){
+  let h = 0; const s = String(numero);
+  for (let i = 0; i < s.length; i++) h = (h*31 + s.charCodeAt(i)) >>> 0;
+  return CORES[h % CORES.length];
+}
+function mesmoDia(a, b){ return a.getFullYear()===b.getFullYear() && a.getMonth()===b.getMonth() && a.getDate()===b.getDate(); }
+function rotuloData(t){
+  const d = new Date(t), hoje = new Date(), ontem = new Date(Date.now() - 86400000);
+  if (mesmoDia(d, hoje)) return "Hoje";
+  if (mesmoDia(d, ontem)) return "Ontem";
+  return d.toLocaleDateString("pt-BR",{day:"2-digit",month:"long",year: d.getFullYear()===hoje.getFullYear() ? undefined : "numeric"});
+}
+function dataLista(t){
+  const d = new Date(t), hoje = new Date(), ontem = new Date(Date.now() - 86400000);
+  if (mesmoDia(d, hoje)) return horaFmt(t);
+  if (mesmoDia(d, ontem)) return "Ontem";
+  if (Date.now() - t < 7*86400000) return d.toLocaleDateString("pt-BR",{weekday:"short"}).replace(".","");
+  return d.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"2-digit"});
 }
 function textoEtiqueta2(n){
-  const e=etiquetas2[n];
-  if(!e||e.grupo==='') return '';
-  return GRUPOS2[e.grupo]+(e.sub!==''&&e.sub!=null?' › '+SUBS2[e.sub]:'');
+  const e = etiquetas2[n];
+  if (!e || e.grupo === "" || e.grupo == null || !GRUPOS2[e.grupo]) return "";
+  return GRUPOS2[e.grupo] + (e.sub !== "" && e.sub != null && SUBS2[e.sub] ? " › " + SUBS2[e.sub] : "");
 }
-// ===== FIM DO SEGUNDO GRUPO =====
 
-const hora=t=>new Date(t).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
-const ultima=c=>c.mensagens[c.mensagens.length-1];
-const pendente=c=>ultima(c)&&ultima(c).de==='cliente';
+/* ---------- toasts ---------- */
+function toast(msg, erro){
+  const el = document.createElement("div");
+  el.className = "toast" + (erro ? " erro" : "");
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .3s"; }, 3600);
+  setTimeout(() => el.remove(), 4000);
+}
 
+/* ---------- conexão e carregamento ---------- */
+function atualizarConexao(){
+  const cx = $("conexao");
+  cx.className = "conexao " + (online === null ? "" : online ? "online" : "offline");
+  $("conexao-texto").textContent =
+    online === null ? "Conectando…" :
+    online ? "Online" + (ultimaSync ? " · " + horaFmt(ultimaSync) : "") :
+    "Sem conexão";
+}
 async function carregar(){
-  try{
-    const r=await fetch('/conversas');
-    conversas=await r.json();
-    for(const n in locais) if(!conversas[n]) conversas[n]=locais[n];
-    desenharLista(); desenharChat();
-  }catch(e){}
-}
-function trocarFiltro(f,btn){
-  filtro=f;
-  document.querySelectorAll('.filtros button').forEach(b=>b.classList.remove('ativo'));
-  btn.classList.add('ativo');
-  desenharLista();
-}
-function desenharLista(){
-  const busca=document.getElementById('busca').value.toLowerCase();
-  let nums=Object.keys(conversas).filter(n=>{
-    const c=conversas[n];
-    if(!(c.nome+' '+n+' '+textoEtiqueta2(n)).toLowerCase().includes(busca)) return false;
-    if(filtro==='naolidas') return pendente(c);
-    if(filtro==='favoritos') return favoritos.includes(n);
-    if(filtro==='grupos') return false;
-    return true;
-  });
-  nums.sort((a,b)=>(ultima(conversas[b])?.hora||0)-(ultima(conversas[a])?.hora||0));
-  document.getElementById('contatos').innerHTML=nums.map(n=>{
-    const c=conversas[n], u=ultima(c), nova=pendente(c), et=textoEtiqueta2(n);
-    return `<div class="contato ${n===selecionado?'sel':''}" onclick="selecionar('${n}')">
-    <div class="avatar">${(c.nome||n).slice(0,1).toUpperCase()}</div>
-    <div class="info">
-      <div class="linha1"><span class="nome">${c.nome||n}</span>
-      <span class="hora ${nova?'nova':''}">${u?hora(u.hora):''}</span></div>
-      <div class="linha2"><span class="previa">${u?(u.de==='eu'?'✓✓ ':'')+u.texto:'Sem mensagens'}</span>
-      ${nova?'<span class="bolinha">1</span>':''}</div>
-      ${et?`<span class="etiqueta2">${et}</span>`:''}
-    </div></div>`;
-  }).join('')||'<div class="nada">Nenhuma conversa aqui</div>';
-}
-function selecionar(n){
-  selecionado=n;
-  document.getElementById('vazio').style.display='none';
-  document.getElementById('chat-topo').style.display='flex';
-  document.getElementById('mensagens').style.display='block';
-  document.getElementById('escrever').style.display='flex';
-  desenharLista(); desenharChat();
-}
-function desenharChat(){
-  if(!selecionado||!conversas[selecionado]) return;
-  const c=conversas[selecionado];
-  document.getElementById('chat-nome').textContent=c.nome||selecionado;
-  document.getElementById('chat-numero').textContent='+'+selecionado;
-  document.getElementById('chat-avatar').textContent=(c.nome||selecionado).slice(0,1).toUpperCase();
-  document.getElementById('fav').textContent=favoritos.includes(selecionado)?'★':'☆';
-  carregarEtiqueta2();
-  const caixa=document.getElementById('mensagens');
-  caixa.innerHTML='<div class="data">Hoje</div>'+c.mensagens.map(m=>
-    `<div class="balao ${m.de}">${m.texto}<small>${hora(m.hora)}${m.de==='eu'?' ✓✓':''}</small></div>`).join('');
-  caixa.scrollTop=caixa.scrollHeight;
-  const doCliente=[...c.mensagens].reverse().find(m=>m.de==='cliente');
-  const aviso=document.getElementById('aviso');
-  aviso.style.display='block';
-  if(!doCliente){
-    aviso.className='expirado';
-    aviso.textContent='Cliente ainda não respondeu. Só dá pra enviar modelo.';
-  }else{
-    const resta=24-(Date.now()-doCliente.hora)/3600000;
-    if(resta>0){
-      aviso.className='';
-      aviso.textContent=Math.floor(resta)+' horas restantes nesta sessão devido a limitações da API do WhatsApp.';
-    }else{
-      aviso.className='expirado';
-      aviso.textContent='Sessão de 24h expirada. Só dá pra enviar modelo.';
-    }
+  try {
+    const r = await fetch("/conversas", {cache:"no-store"});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const dados = await r.json();
+    conversas = (dados && typeof dados === "object") ? dados : {};
+    for (const n in locais) if (!conversas[n]) conversas[n] = locais[n];
+    for (const n in conversas)
+      if (!conversas[n] || !Array.isArray(conversas[n].mensagens))
+        conversas[n] = {nome:(conversas[n] && conversas[n].nome) || n, mensagens:[]};
+    online = true; ultimaSync = Date.now();
+  } catch(e){
+    online = false;
+    for (const n in locais) if (!conversas[n]) conversas[n] = locais[n];
+  }
+  atualizarConexao();
+  const hash = JSON.stringify(conversas) + "|" + JSON.stringify(etiquetas2) + "|" + JSON.stringify(favoritos);
+  if (hash !== hashDados){
+    hashDados = hash;
+    desenharFiltros(); desenharLista(); desenharChat(false);
+  } else {
+    atualizarAviso(); /* só o relógio da janela anda */
   }
 }
-async function enviar(){
-  const campo=document.getElementById('texto'), texto=campo.value.trim();
-  if(!selecionado||!texto) return;
-  campo.value='';
-  const r=await fetch('/enviar',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({para:selecionado,texto})});
-  if(!r.ok) alert('Não enviou. Provavelmente a janela de 24h fechou, use Enviar modelo.');
-  carregar();
+
+/* ---------- filtros e resumo ---------- */
+const FILTROS = [["todas","Todas"],["aguardando","Aguardando"],["janela","Janela aberta"],["favoritos","Favoritos"]];
+function passaFiltro(n, f){
+  const c = conversas[n];
+  if (f === "aguardando") return aguardando(c);
+  if (f === "janela") return janelaAberta(c);
+  if (f === "favoritos") return favoritos.includes(n);
+  return true;
 }
-async function enviarModelo(){
-  if(!selecionado) return;
-  const r=await fetch('/enviar-template',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({para:selecionado})});
-  alert(r.ok?'Modelo enviado.':'Erro ao enviar o modelo.');
-  carregar();
+function desenharFiltros(){
+  const nums = Object.keys(conversas);
+  $("res-total").textContent = nums.length;
+  $("res-aguardando").textContent = nums.filter(n => aguardando(conversas[n])).length;
+  $("res-janela").textContent = nums.filter(n => janelaAberta(conversas[n])).length;
+  $("filtros").innerHTML = FILTROS.map(([f, rotulo]) =>
+    '<button type="button" class="' + (f === filtro ? "ativo" : "") + '" aria-pressed="' + (f === filtro) +
+    '" onclick="trocarFiltro(\'' + f + '\')">' + rotulo +
+    '<span class="qtd">' + nums.filter(n => passaFiltro(n, f)).length + "</span></button>"
+  ).join("");
+}
+function trocarFiltro(f){ filtro = f; desenharFiltros(); desenharLista(); }
+
+/* ---------- lista de conversas ---------- */
+function desenharLista(){
+  const busca = ($("busca").value || "").trim().toLowerCase();
+  const buscaDigitos = busca.replace(/\D/g,"");
+  let nums = Object.keys(conversas).filter(n => {
+    if (!passaFiltro(n, filtro)) return false;
+    if (!busca) return true;
+    const c = conversas[n];
+    const texto = ((c.nome || "") + " " + formatarFone(n) + " " + textoEtiqueta2(n)).toLowerCase();
+    return texto.includes(busca) || (buscaDigitos.length >= 3 && n.includes(buscaDigitos));
+  });
+  nums.sort((a,b) => (((ultima(conversas[b])||{}).hora || 0) - ((ultima(conversas[a])||{}).hora || 0)));
+
+  if (!nums.length){
+    let titulo, msg, botao = "";
+    if (online === false && !Object.keys(conversas).length){
+      titulo = "Sem conexão com o servidor";
+      msg = "Não foi possível carregar as conversas agora. Confira se o servidor do painel está no ar e tente de novo.";
+      botao = '<br><button type="button" onclick="carregar()">Tentar novamente</button>';
+    } else if (busca || filtro !== "todas"){
+      titulo = "Nenhuma conversa aqui";
+      msg = "Nada encontrado com esse filtro ou pesquisa. Tente outro termo.";
+    } else {
+      titulo = "Nenhuma conversa ainda";
+      msg = "Quando um cliente chamar no seu WhatsApp, a conversa aparece aqui. Você também pode começar uma pelo botão Nova conversa.";
+    }
+    $("contatos").innerHTML =
+      '<div class="vazio-lista"><div class="grande"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5Z"/></svg></div>' +
+      "<b>" + titulo + "</b>" + msg + botao + "</div>";
+    return;
+  }
+
+  $("contatos").innerHTML = nums.map(n => {
+    const c = conversas[n], u = ultima(c), espera = aguardando(c), et = textoEtiqueta2(n);
+    const aberta = janelaAberta(c);
+    const previa = u
+      ? (u.de === "eu" ? '<span class="checks">✓✓</span> ' : "") + escapar(u.texto)
+      : "Sem mensagens ainda";
+    return '<button type="button" role="listitem" class="contato' + (n === selecionado ? " sel" : "") +
+      '" onclick="selecionar(\'' + escapar(n) + '\')" aria-label="Conversa com ' + escapar(c.nome || formatarFone(n)) + '">' +
+      '<span class="avatar" style="background:' + corAvatar(n) + '" aria-hidden="true">' + escapar(iniciais(c.nome, n)) + "</span>" +
+      '<span class="info">' +
+        '<span class="linha1"><span class="nome">' + escapar(c.nome || formatarFone(n)) + "</span>" +
+        '<span class="hora' + (espera ? " nova" : "") + '">' + (u ? dataLista(u.hora) : "") + "</span></span>" +
+        '<span class="linha2"><span class="previa">' + previa + "</span>" +
+        (espera ? '<span class="selo-aguardando">Aguardando</span>' : "") + "</span>" +
+        '<span class="linha3"><span class="fone">' + escapar(formatarFone(n)) + "</span>" +
+        (et ? '<span class="etiqueta">' + escapar(et) + "</span>" : "") +
+        '<span class="janela' + (aberta ? " aberta" : "") + '"><i></i>' + (aberta ? "Janela aberta" : "Só modelo") + "</span>" +
+        "</span>" +
+      "</span></button>";
+  }).join("");
+}
+
+/* ---------- chat ---------- */
+function selecionar(n){
+  selecionado = n;
+  $("vazio").style.display = "none";
+  $("chat").style.display = "flex";
+  document.body.classList.add("chat-aberto");
+  qtdMsgsChat = 0;
+  desenharLista(); desenharChat(true);
+  const campo = $("texto");
+  if (!campo.disabled && window.innerWidth > 820) campo.focus();
+}
+function voltarLista(){
+  document.body.classList.remove("chat-aberto");
+  fecharEmojis();
+}
+function descerChat(){
+  const caixa = $("mensagens");
+  caixa.scrollTop = caixa.scrollHeight;
+  $("btn-descer").style.display = "none";
+}
+function desenharChat(forcarDescer){
+  if (!selecionado || !conversas[selecionado]) return;
+  const c = conversas[selecionado];
+  $("chat-nome").textContent = c.nome || formatarFone(selecionado);
+  const av = $("chat-avatar");
+  av.textContent = iniciais(c.nome, selecionado);
+  av.style.background = corAvatar(selecionado);
+  const fav = favoritos.includes(selecionado);
+  $("fav").classList.toggle("favorito", fav);
+  $("fav").setAttribute("aria-pressed", fav);
+  $("fav").setAttribute("aria-label", fav ? "Desfavoritar conversa" : "Favoritar conversa");
+  carregarEtiqueta2();
+
+  const caixa = $("mensagens");
+  const pertoDoFim = caixa.scrollHeight - caixa.scrollTop - caixa.clientHeight < 140;
+  const rolagemAntes = caixa.scrollTop;
+
+  const msgs = c.mensagens.concat((pendentes[selecionado] || []).map(p =>
+    ({de:"eu", texto:p.texto, hora:p.hora, pendente:true})));
+
+  if (!msgs.length){
+    caixa.innerHTML = '<div class="sem-msgs">Nenhuma mensagem com este contato ainda.<br>Envie o <b>modelo aprovado</b> para iniciar a conversa — quando o cliente responder, a janela de 24h abre e você pode escrever livremente.</div>';
+  } else {
+    let html = "", diaAtual = "";
+    for (const m of msgs){
+      const dia = rotuloData(m.hora);
+      if (dia !== diaAtual){ diaAtual = dia; html += '<div class="data-sep">' + escapar(dia) + "</div>"; }
+      html += '<div class="balao ' + (m.de === "eu" ? "eu" : "cliente") + (m.pendente ? " pendente" : "") + '">' +
+        escapar(m.texto) +
+        "<small>" + horaFmt(m.hora) +
+        (m.de === "eu" ? (m.pendente ? " 🕐" : ' <span class="checks">✓✓</span>') : "") +
+        "</small></div>";
+    }
+    caixa.innerHTML = html;
+  }
+
+  const cresceu = msgs.length > qtdMsgsChat;
+  qtdMsgsChat = msgs.length;
+  if (forcarDescer || pertoDoFim) descerChat();
+  else {
+    caixa.scrollTop = rolagemAntes;
+    if (cresceu) $("btn-descer").style.display = "block";
+  }
+  atualizarAviso();
+}
+function atualizarAviso(){
+  if (!selecionado || !conversas[selecionado]) return;
+  const c = conversas[selecionado];
+  const resta = janelaRestante(c);
+  const aviso = $("aviso"), campo = $("texto");
+  let aberta = false, html = "", expirado = false;
+
+  if (resta === null){
+    expirado = true;
+    html = "<b>Cliente ainda não respondeu.</b> Pela regra da API oficial, o primeiro contato precisa ser pelo modelo aprovado — use o botão <b>Enviar modelo</b>.";
+    $("chat-sub").textContent = formatarFone(selecionado) + " · aguardando primeira resposta";
+  } else if (resta > 0){
+    aberta = true;
+    const h = Math.floor(resta / 3600000), min = Math.floor((resta % 3600000) / 60000);
+    const tempo = h > 0 ? h + "h" + (min ? " " + min + "min" : "") : min + " min";
+    const pct = Math.max(2, Math.min(100, resta / (24*3600000) * 100));
+    html = "<b>Janela de 24h aberta</b> — restam <b>" + tempo + "</b> para responder livremente. Depois disso, só pelo modelo aprovado." +
+      '<div class="barra"><i style="width:' + pct + '%"></i></div>';
+    $("chat-sub").textContent = formatarFone(selecionado) + " · janela aberta por mais " + tempo;
+  } else {
+    expirado = true;
+    html = "<b>Sessão de 24h expirada.</b> Para retomar, envie o modelo aprovado — quando o cliente responder, a janela abre de novo.";
+    $("chat-sub").textContent = formatarFone(selecionado) + " · janela fechada, só modelo";
+  }
+  aviso.className = expirado ? "expirado" : "";
+  aviso.innerHTML = html;
+
+  campo.disabled = !aberta;
+  campo.placeholder = aberta ? "Digite uma mensagem" : "Janela fechada — só modelo";
+  $("mic").disabled = !aberta;
+  $("mic").style.opacity = aberta ? "" : ".45";
+  document.querySelectorAll("#respostas button").forEach(b => b.disabled = !aberta);
+  atualizarBotaoEnviar();
+}
+
+/* ---------- etiquetas (etapa / interesse) ---------- */
+function montarMenusEtiqueta2(){
+  GRUPOS2.forEach((nome, i) => $("grupo2").innerHTML += '<option value="' + i + '">' + escapar(nome) + "</option>");
+  SUBS2.forEach((nome, i) => $("sub2").innerHTML += '<option value="' + i + '">' + escapar(nome) + "</option>");
+}
+function carregarEtiqueta2(){
+  const e = etiquetas2[selecionado] || {};
+  $("grupo2").value = e.grupo == null ? "" : e.grupo;
+  $("sub2").value = e.sub == null ? "" : e.sub;
+  $("sub2").disabled = $("grupo2").value === "";
+}
+function salvarEtiqueta2(trocouGrupo){
+  if (!selecionado) return;
+  const g = $("grupo2"), s = $("sub2");
+  if (trocouGrupo) s.value = "";
+  s.disabled = g.value === "";
+  if (g.value === "") delete etiquetas2[selecionado];
+  else etiquetas2[selecionado] = {grupo:g.value, sub:s.value};
+  try { localStorage.setItem("etiquetas2", JSON.stringify(etiquetas2)); } catch(e){}
+  hashDados = "";
+  desenharLista();
+  if (g.value !== "") toast("Etapa atualizada: " + textoEtiqueta2(selecionado));
 }
 function favoritar(){
-  if(!selecionado) return;
-  favoritos=favoritos.includes(selecionado)
-    ? favoritos.filter(n=>n!==selecionado)
-    : [...favoritos,selecionado];
-  localStorage.setItem('favoritos',JSON.stringify(favoritos));
-  desenharChat();
+  if (!selecionado) return;
+  const jaEra = favoritos.includes(selecionado);
+  favoritos = jaEra ? favoritos.filter(n => n !== selecionado) : favoritos.concat(selecionado);
+  try { localStorage.setItem("favoritos", JSON.stringify(favoritos)); } catch(e){}
+  hashDados = "";
+  desenharFiltros(); desenharLista(); desenharChat(false);
+  toast(jaEra ? "Removido dos favoritos." : "Conversa favoritada.");
 }
-function novoContato(){
-  const numero=prompt('Número com DDD, só dígitos. Ex: 5511999998888');
-  if(!numero) return;
-  const nome=prompt('Nome do contato')||numero;
-  locais[numero]={nome,mensagens:[]};
-  localStorage.setItem('locais',JSON.stringify(locais));
-  carregar().then(()=>selecionar(numero));
+
+/* ---------- enviar texto ---------- */
+function atualizarBotaoEnviar(){
+  $("btn-enviar").disabled = $("texto").disabled || !$("texto").value.trim();
 }
-function emoji(){
-  const c=document.getElementById('texto');
-  c.value+='🙂'; c.focus();
+function ajustarAltura(){
+  const campo = $("texto");
+  campo.style.height = "auto";
+  campo.style.height = Math.min(campo.scrollHeight, 124) + "px";
 }
-let gravador=null, pedacos=[];
+async function enviar(){
+  const campo = $("texto"), texto = campo.value.trim();
+  if (!selecionado || !texto || campo.disabled) return;
+  const para = selecionado;
+  campo.value = ""; ajustarAltura(); atualizarBotaoEnviar(); fecharEmojis();
+  (pendentes[para] = pendentes[para] || []).push({texto:texto, hora:Date.now()});
+  desenharChat(true);
+  try {
+    const r = await fetch("/enviar", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({para:para, texto:texto})});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    pendentes[para] = (pendentes[para] || []).filter(p => p.texto !== texto);
+    await carregar();
+  } catch(e){
+    pendentes[para] = (pendentes[para] || []).filter(p => p.texto !== texto);
+    if (selecionado === para && !campo.value){ campo.value = texto; ajustarAltura(); atualizarBotaoEnviar(); }
+    desenharChat(false);
+    toast("Não foi possível enviar. A janela de 24h pode ter fechado — tente o modelo aprovado.", true);
+  }
+}
+
+/* ---------- modelo aprovado ---------- */
+function confirmarModelo(){
+  if (!selecionado) return;
+  const c = conversas[selecionado];
+  $("modal-modelo-texto").textContent =
+    "Será enviada a mensagem-modelo aprovada na Meta para " +
+    (c.nome || formatarFone(selecionado)) + " (" + formatarFone(selecionado) + "). " +
+    (janelaAberta(c)
+      ? "A janela de 24h está aberta, então você também pode escrever livremente."
+      : "Quando o cliente responder, a janela de 24h abre e você pode escrever livremente.");
+  abrirModal("modal-modelo");
+}
+async function enviarModelo(){
+  if (!selecionado) return;
+  const btn = $("btn-confirmar-modelo");
+  btn.disabled = true; btn.textContent = "Enviando…";
+  try {
+    const r = await fetch("/enviar-template", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({para:selecionado})});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    fecharModal("modal-modelo");
+    toast("Modelo enviado. Assim que o cliente responder, a janela de 24h abre.");
+    await carregar();
+  } catch(e){
+    toast("Erro ao enviar o modelo. Confira a conexão e tente de novo.", true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Enviar modelo";
+  }
+}
+
+/* ---------- nova conversa ---------- */
+function abrirNovaConversa(){
+  $("nova-nome").value = ""; $("nova-numero").value = "";
+  $("nova-erro").style.display = "none";
+  abrirModal("modal-nova");
+  setTimeout(() => $("nova-nome").focus(), 60);
+}
+function criarContato(){
+  const nome = $("nova-nome").value.trim();
+  let digitos = $("nova-numero").value.replace(/\D/g,"");
+  const erro = $("nova-erro");
+  const falhar = msg => { erro.textContent = msg; erro.style.display = "block"; $("nova-numero").focus(); };
+
+  if (digitos.startsWith("55") && (digitos.length === 12 || digitos.length === 13)) digitos = digitos.slice(2);
+  if (digitos.length !== 10 && digitos.length !== 11)
+    return falhar("Digite o número com DDD: 10 ou 11 dígitos. Ex.: (11) 99999-8888.");
+  const ddd = parseInt(digitos.slice(0,2), 10);
+  if (ddd < 11 || ddd > 99) return falhar("DDD inválido. Confira o código da cidade.");
+  if (digitos.length === 11 && digitos[2] !== "9")
+    return falhar("Celular com 11 dígitos precisa começar com 9 depois do DDD.");
+
+  const numero = "55" + digitos;
+  if (!conversas[numero]){
+    locais[numero] = {nome: nome || formatarFone(numero), mensagens:[]};
+    try { localStorage.setItem("locais", JSON.stringify(locais)); } catch(e){}
+    conversas[numero] = locais[numero];
+  } else if (nome && (!conversas[numero].nome || conversas[numero].nome === numero)){
+    conversas[numero].nome = nome;
+  }
+  fecharModal("modal-nova");
+  hashDados = "";
+  desenharFiltros(); desenharLista();
+  selecionar(numero);
+  toast("Conversa aberta com " + (conversas[numero].nome || formatarFone(numero)) + ".");
+  carregar();
+}
+
+/* ---------- respostas rápidas e emojis ---------- */
+function montarRespostas(){
+  $("respostas").innerHTML = RESPOSTAS.map((r, i) =>
+    '<button type="button" onclick="usarResposta(' + i + ')" title="' + escapar(r[1]) + '">' + escapar(r[0]) + "</button>"
+  ).join("");
+}
+function usarResposta(i){
+  const campo = $("texto");
+  if (campo.disabled) return;
+  campo.value = RESPOSTAS[i][1];
+  ajustarAltura(); atualizarBotaoEnviar(); campo.focus();
+}
+function montarEmojis(){
+  $("emojis").innerHTML = EMOJIS.map(e =>
+    '<button type="button" onclick="inserirEmoji(\'' + e + '\')" aria-label="Emoji ' + e + '">' + e + "</button>"
+  ).join("");
+}
+function alternarEmojis(){
+  const caixa = $("emojis"), abrir = !caixa.classList.contains("aberto");
+  caixa.classList.toggle("aberto", abrir);
+  $("btn-emoji").setAttribute("aria-expanded", abrir);
+}
+function fecharEmojis(){
+  $("emojis").classList.remove("aberto");
+  $("btn-emoji").setAttribute("aria-expanded", "false");
+}
+function inserirEmoji(e){
+  const campo = $("texto");
+  if (campo.disabled) return;
+  const ini = campo.selectionStart || campo.value.length;
+  campo.value = campo.value.slice(0, ini) + e + campo.value.slice(campo.selectionEnd || ini);
+  ajustarAltura(); atualizarBotaoEnviar(); campo.focus();
+}
+
+/* ---------- áudio ---------- */
+let gravador = null, pedacos = [], streamAtual = null, timerGrav = null, inicioGrav = 0;
 async function gravar(){
-  const btn=document.getElementById('mic');
-  if(gravador&&gravador.state==='recording'){ gravador.stop(); return; }
-  if(!selecionado) return;
-  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  gravador=new MediaRecorder(stream); pedacos=[];
-  gravador.ondataavailable=e=>pedacos.push(e.data);
-  gravador.onstop=async()=>{
-    btn.classList.remove('gravando');
-    stream.getTracks().forEach(t=>t.stop());
-    const audio=new Blob(pedacos,{type:gravador.mimeType});
-    const r=await fetch('/enviar-audio?para='+selecionado,
-      {method:'POST',headers:{'Content-Type':gravador.mimeType},body:audio});
-    alert(r.ok?'Áudio enviado.':'Áudio ainda não funciona: falta atualizar o servidor.');
-    carregar();
+  const btn = $("mic");
+  if (gravador && gravador.state === "recording"){ gravador.stop(); return; }
+  if (!selecionado || btn.disabled) return;
+  if (!navigator.mediaDevices || !window.MediaRecorder){
+    toast("Este navegador não suporta gravação de áudio.", true); return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+  } catch(e){
+    toast("Não consegui acessar o microfone. Libere a permissão do navegador e tente de novo.", true);
+    return;
+  }
+  streamAtual = stream; pedacos = [];
+  const para = selecionado;
+  try { gravador = new MediaRecorder(stream); }
+  catch(e){
+    stream.getTracks().forEach(t => t.stop());
+    toast("Não foi possível iniciar a gravação neste navegador.", true); return;
+  }
+  gravador.ondataavailable = e => { if (e.data && e.data.size) pedacos.push(e.data); };
+  gravador.onstop = async () => {
+    btn.classList.remove("gravando");
+    btn.setAttribute("aria-label", "Gravar áudio");
+    clearInterval(timerGrav);
+    $("tempo-grav").style.display = "none";
+    if (streamAtual) streamAtual.getTracks().forEach(t => t.stop());
+    const audio = new Blob(pedacos, {type: gravador.mimeType});
+    if (!audio.size){ toast("Gravação vazia — nada foi enviado.", true); return; }
+    toast("Enviando áudio…");
+    try {
+      const r = await fetch("/enviar-audio?para=" + encodeURIComponent(para),
+        {method:"POST", headers:{"Content-Type": gravador.mimeType}, body: audio});
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      toast("Áudio enviado.");
+      await carregar();
+    } catch(e){
+      toast("Áudio não enviado. Confira a conexão e a janela de 24h.", true);
+    }
   };
-  gravador.start(); btn.classList.add('gravando');
+  gravador.start();
+  btn.classList.add("gravando");
+  btn.setAttribute("aria-label", "Parar gravação e enviar");
+  inicioGrav = Date.now();
+  $("tempo-grav").style.display = "inline-flex";
+  const tick = () => {
+    const s = Math.floor((Date.now() - inicioGrav) / 1000);
+    $("tempo-grav-num").textContent = Math.floor(s/60) + ":" + String(s%60).padStart(2,"0");
+  };
+  tick(); timerGrav = setInterval(tick, 500);
+  toast("Gravando… toque no microfone de novo para enviar.");
 }
+
+/* ---------- modais ---------- */
+function abrirModal(id){ $(id).classList.add("aberto"); }
+function fecharModal(id){ $(id).classList.remove("aberto"); }
+document.querySelectorAll(".fundo-modal").forEach(f =>
+  f.addEventListener("click", e => { if (e.target === f) f.classList.remove("aberto"); }));
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape"){
+    document.querySelectorAll(".fundo-modal.aberto").forEach(f => f.classList.remove("aberto"));
+    fecharEmojis();
+  }
+  if (e.key === "Enter" && $("modal-nova").classList.contains("aberto") &&
+      (e.target.id === "nova-nome" || e.target.id === "nova-numero")){
+    e.preventDefault(); criarContato();
+  }
+});
+document.addEventListener("click", e => {
+  if (!$("emojis").contains(e.target) && !$("btn-emoji").contains(e.target)) fecharEmojis();
+});
+$("mensagens").addEventListener("scroll", () => {
+  const caixa = $("mensagens");
+  if (caixa.scrollHeight - caixa.scrollTop - caixa.clientHeight < 140)
+    $("btn-descer").style.display = "none";
+});
+$("texto").addEventListener("input", () => { ajustarAltura(); atualizarBotaoEnviar(); });
+$("texto").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey){ e.preventDefault(); enviar(); }
+});
+
+/* ---------- início e polling ---------- */
 montarMenusEtiqueta2();
-carregar(); setInterval(carregar,3000);
+montarRespostas();
+montarEmojis();
+atualizarConexao();
+carregar();
+setInterval(() => { if (!document.hidden) carregar(); }, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) carregar(); });
 </script>
 </body>
 </html>
