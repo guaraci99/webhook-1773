@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-etapa5-relatorios-1';
+const VERSAO_PAINEL = '2026-12-30-composer-whatsapp-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -2083,11 +2083,13 @@ const SCRIPT_FECHADA = `<script>
     }
     var travada = !!(typeof atual !== 'undefined' && atual && fechada(atual));
     btn.style.display = travada ? '' : 'none';
-    rodape.querySelectorAll('button,input,select').forEach(function(e) {
+    rodape.querySelectorAll('button,input,select,textarea').forEach(function(e) {
       if (e.id !== 'btnReabrirConversa') e.disabled = travada;
     });
     var texto = document.getElementById('texto');
-    var ph = travada ? '🔒 Conversa fechada. Reabre pra responder' : 'Digite a mensagem';
+    var ph = travada ? '🔒 Conversa fechada. Reabre pra responder' : 'Mensagem';
+    var pe = document.getElementById('painelEmojis');
+    if (pe && travada) pe.classList.remove('aberto');
     if (texto && texto.placeholder !== ph) texto.placeholder = ph;
   }
   var aplicando=false;
@@ -5101,6 +5103,40 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 .previaModelo{right:0;bottom:calc(100% + 8px);max-width:calc(100vw - 24px)}
 .modal{padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom))}
 }
+/* ===== Composer estilo WhatsApp (digitar/enviar compacto) ===== */
+#rodape{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:5px;padding:6px 10px calc(6px + env(safe-area-inset-bottom));background:#f0f2f5}
+#linhaComposer{display:flex;align-items:flex-end;gap:5px;width:100%}
+#btnAnexar{width:40px;height:40px;flex:0 0 40px;padding:0!important;border-radius:50%;background:transparent;color:#54656f;display:flex;align-items:center;justify-content:center}
+#btnAnexar:hover{background:#e9edef}
+#btnAnexar svg{width:27px;height:27px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+#btnAnexar.enviando{opacity:.45;pointer-events:none}
+#caixaTextoComposer{flex:1;min-width:0;display:flex;align-items:flex-end;background:#fff;border-radius:24px;box-shadow:0 1px 2px rgba(11,20,26,.12);padding:2px 6px 2px 2px}
+#caixaTextoComposer:focus-within{box-shadow:0 0 0 2px #00a884}
+#btnEmoji{width:36px;height:36px;flex:0 0 36px;padding:0!important;background:transparent;color:#8696a0;border-radius:50%;display:flex;align-items:center;justify-content:center}
+#btnEmoji:hover{background:#f0f2f5;color:#54656f}
+#btnEmoji svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#texto{flex:1;min-width:0;border:0;box-shadow:none;resize:none;max-height:120px;overflow-y:auto;padding:9px 4px!important;font-size:16px!important;line-height:1.35;border-radius:24px;background:transparent;font-family:inherit}
+#texto:focus{outline:none;box-shadow:none}
+#btnGravar{width:44px;height:44px;flex:0 0 auto;min-width:44px;padding:0 10px!important;border-radius:999px;background:#00a884;color:#fff;display:flex;align-items:center;justify-content:center;gap:7px;box-shadow:0 1px 3px rgba(11,20,26,.25)}
+#btnGravar:hover{background:#008069}
+#btnGravar svg{width:24px;height:24px;fill:currentColor;flex-shrink:0}
+#btnGravar.gravando{background:#e53935;width:auto;animation:piscar .6s infinite alternate}
+#tempoGravacao{display:none;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+#btnGravar.gravando #tempoGravacao,#btnGravar.enviandoAudio #tempoGravacao{display:inline}
+#linhaModelo{display:flex;align-items:center;gap:6px;width:100%;padding:0 2px}
+#caixaModelo{flex:1;min-width:0}
+#modeloBtn{width:100%;padding:5px 11px!important;font-size:12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;color:#54656f}
+#btnEnviarModelo{flex:0 0 auto;padding:5px 13px!important;font-size:12px!important;background:#008069}
+#painelEmojis{display:none;background:#fff;border:1px solid #e9edef;border-radius:14px;box-shadow:0 4px 18px rgba(11,20,26,.16);overflow:hidden}
+#painelEmojis.aberto{display:block}
+#abasEmojis{display:flex;gap:2px;padding:6px 8px;border-bottom:1px solid #f0f2f5;overflow-x:auto;-webkit-overflow-scrolling:touch}
+#abasEmojis button{background:transparent;color:#54656f;padding:6px 10px!important;font-size:12.5px!important;border-radius:999px;white-space:nowrap;font-weight:600}
+#abasEmojis button.ativa{background:#e7f6f0;color:#008069}
+#gradeEmojis{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:2px;padding:8px;max-height:220px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#gradeEmojis button{background:transparent;padding:7px 0!important;font-size:24px;line-height:1.25;border-radius:10px}
+#gradeEmojis button:hover{background:#f0f2f5}
+.emojisVazio{grid-column:1/-1;text-align:center;color:#8696a0;font-size:13px;padding:16px 8px}
+@media(max-width:768px){#rodape{gap:5px;padding:5px calc(6px + env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left))}#texto{flex:1;min-width:0;padding:9px 4px!important}#rodape button{padding:10px 12px;font-size:13px}#btnAnexar{padding:0!important}#btnEmoji{padding:0!important}#btnGravar{padding:0 10px!important}#modeloBtn{padding:5px 11px!important;font-size:12px!important}#btnEnviarModelo{padding:5px 13px!important;font-size:12px!important}#gradeEmojis{max-height:200px}}
 /* ===== ETAPA 1: visual de plataforma (Vivaz House) =====
    SPA na pagina atual: menu lateral (desktop) / inferior (celular),
    telas por data-tela no body, atendimento em 3 colunas no desktop.
@@ -5359,13 +5395,18 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 <div id="msgs"></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
 <div id="rodape">
-<input type="hidden" id="telefone"><input id="texto" placeholder="Digite a mensagem">
-<button onclick="enviar()">Enviar</button>
-<button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()">📎 Anexar</button>
+<input type="hidden" id="telefone">
+<div id="painelEmojis" aria-label="Seletor de emojis"><div id="abasEmojis"></div><div id="gradeEmojis"></div></div>
+<div id="linhaComposer">
+<button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()" aria-label="Anexar arquivo" title="Anexar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
 <input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
-<button id="btnGravar" onclick="alternarGravacao()">🎤 Gravar áudio</button>
-<span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Carregando modelos... ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
+<div id="caixaTextoComposer"><button id="btnEmoji" onclick="alternarEmojis(event)" aria-label="Emojis" title="Emojis"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c.8 1.2 2 1.9 3.5 1.9s2.7-.7 3.5-1.9"/><circle cx="9" cy="9.5" r=".6" fill="currentColor"/><circle cx="15" cy="9.5" r=".6" fill="currentColor"/></svg></button><textarea id="texto" placeholder="Mensagem" rows="1" aria-label="Mensagem"></textarea></div>
+<button id="btnGravar" onclick="acaoComposer()" aria-label="Gravar áudio" title="Gravar áudio"><span id="iconeComposer"></span><span id="tempoGravacao"></span></button>
+</div>
+<div id="linhaModelo">
+<span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Modelo ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
 <button id="btnEnviarModelo" onclick="enviarModelo()">Enviar modelo</button>
+</div>
 </div></div>
 
 <aside id="fichaCliente" aria-label="Ficha do cliente"><button class="fecharFicha" onclick="alternarFichaMobile()">Fechar</button><div class="fichaTitulo">Ficha do cliente</div><div id="fichaConteudo"><div class="fichaVazia">Selecione uma conversa para ver os dados do cliente aqui.</div></div><div id="roboFicha"></div></aside>
@@ -5758,7 +5799,7 @@ function montarModelos(){
 document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
 document.getElementById('listaModelosCampanha').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaCampanha('+i+')" onclick="escolherModeloCampanha('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
-if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Escolhe o modelo ▾';
+if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';
 if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';
 if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
 async function carregarModelos(){try{const r=await fetch('/api/modelos'),lista=await r.json();
@@ -5912,10 +5953,60 @@ const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquet
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
 const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
 if(campoNomeModelo){campoNomeModelo.value=nomeClienteAtual();atualizarPreviaModelo()}}
+/* ===== Composer estilo WhatsApp: mic/enviar, Enter, emojis ===== */
+const ICONE_MIC='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2h2v2a5 5 0 0 0 10 0v-2h2z"/><path d="M11 19h2v3h-2z"/></svg>';
+const ICONE_ENVIAR='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 21.8 12 3.4 3.6l-.01 6.53L14 12 3.39 13.87z"/></svg>';
+const ICONE_PARAR='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+function pintarComposer(modo){const btn=document.getElementById('btnGravar'),icone=document.getElementById('iconeComposer'),campo=document.getElementById('texto');if(!btn||!icone)return;
+let gravando=false;try{gravando=!!(gravador&&gravador.state==='recording')}catch(e){}
+if(modo==='gravando'||gravando){icone.innerHTML=ICONE_PARAR;btn.setAttribute('aria-label','Parar e enviar áudio');btn.title='Parar e enviar áudio';return}
+if(modo==='enviandoAudio'){icone.innerHTML=ICONE_MIC;btn.setAttribute('aria-label','Enviando áudio');btn.title='Enviando áudio';return}
+if(campo&&campo.value.trim()){icone.innerHTML=ICONE_ENVIAR;btn.setAttribute('aria-label','Enviar mensagem');btn.title='Enviar'}
+else{icone.innerHTML=ICONE_MIC;btn.setAttribute('aria-label','Gravar áudio');btn.title='Gravar áudio'}}
+function atualizarComposer(){const campo=document.getElementById('texto');if(campo){campo.style.height='auto';campo.style.height=Math.min(Math.max(campo.scrollHeight,40),120)+'px'}pintarComposer()}
+function acaoComposer(){let gravando=false;try{gravando=!!(gravador&&gravador.state==='recording')}catch(e){}
+if(gravando)return alternarGravacao();
+const campo=document.getElementById('texto');
+if(campo&&campo.value.trim())return enviar();
+return alternarGravacao()}
+const CATEGORIAS_EMOJI=[
+['Recentes',''],
+['Carinhas','😀 😁 😂 🤣 😊 😍 😘 😎 🤩 🥳 😇 🙂 😉 😌 😴 🤔 🤨 😐 😑 🙄 😬 🤐 😷 🤒 🥵 🥶 😱 😨 😰 😢 😭 😤 😡 🤬 😳 🥺 😅 😆 😋 😜 🤪 😝 🤑 🤗 🤫 🤭 🧐 🤓 😈 👻 💀 🤖 🎃'],
+['Gestos','👍 👎 👏 🙏 🤝 💪 ✌️ 🤞 👌 🤙 👋 ✋ 🖐️ 👆 👇 👈 👉 ☝️ ✍️ 🙌 👐 🤲 🫶 ❤️‍🔥 🔥 ⭐ ✨ 💯 ✅ ❌ ⚠️ ⏰ 📅'],
+['Corações','❤️ 🧡 💛 💚 💙 💜 🖤 🤍 🤎 💔 ❣️ 💕 💞 💓 💗 💖 💘 💝 💟'],
+['Imóveis','🏠 🏡 🏢 🏘️ 🏗️ 🔑 🚪 🛋️ 🛏️ 🛁 🚿 🍳 🌳 🌴 🏊 🚗 🅿️ 📍 📐 📏 💰 💵 📈 📉 📝 📄 ✍️ 🤝 🎉 🥂'],
+['Objetos','📱 💻 📷 📸 🎥 📞 ☎️ 📧 📩 📦 🔔 🔕 💡 🔦 🛠️ 🔧 📊 📋 📌 📎 ✂️ 🎁 🎈 🏆 🥇 ⚽ 🏋️ 🚴 ✈️ 🚀'],
+['Natureza','☀️ 🌤️ ⛅ 🌧️ ⛈️ 🌈 ❄️ 🌊 🌳 🌲 🌴 🌸 🌹 🌻 🍀 🐶 🐱 🐦 🦋 🐠'],
+['Comida','☕ 🍵 🧃 🍺 🍷 🥂 🍕 🍔 🍟 🌮 🍣 🍰 🎂 🍫 🍓 🍎 🥑']];
+let categoriaEmojiAtual=1;
+function emojisRecentes(){try{const r=JSON.parse(localStorage.getItem('emojisRecentes')||'[]');return Array.isArray(r)?r.filter(function(e){return typeof e==='string'&&e}).slice(0,32):[]}catch(e){return[]}}
+function renderizarEmojis(){const abas=document.getElementById('abasEmojis'),grade=document.getElementById('gradeEmojis');if(!abas||!grade)return;
+abas.innerHTML=CATEGORIAS_EMOJI.map(function(c,i){return '<button type="button" class="'+(i===categoriaEmojiAtual?'ativa':'')+'" onclick="escolherCategoriaEmoji('+i+')">'+c[0]+'</button>'}).join('');
+const lista=categoriaEmojiAtual===0?emojisRecentes():CATEGORIAS_EMOJI[categoriaEmojiAtual][1].split(' ');
+grade.innerHTML=lista.length?lista.map(function(e){return '<button type="button" aria-label="Emoji '+e+'" onclick="inserirEmoji(this.textContent)">'+e+'</button>'}).join(''):'<div class="emojisVazio">Nenhum emoji recente ainda. Toque num emoji de outra aba que ele aparece aqui.</div>'}
+function escolherCategoriaEmoji(i){categoriaEmojiAtual=i;renderizarEmojis()}
+function alternarEmojis(ev){if(ev)ev.stopPropagation();const p=document.getElementById('painelEmojis');if(!p)return;
+const abrir=!p.classList.contains('aberto');
+if(abrir){if(emojisRecentes().length&&categoriaEmojiAtual===1)categoriaEmojiAtual=0;renderizarEmojis()}
+p.classList.toggle('aberto',abrir)}
+function fecharEmojis(){const p=document.getElementById('painelEmojis');if(p)p.classList.remove('aberto')}
+function inserirEmoji(emoji){const campo=document.getElementById('texto');if(!campo||campo.disabled)return;
+const ini=campo.selectionStart==null?campo.value.length:campo.selectionStart,fim=campo.selectionEnd==null?ini:campo.selectionEnd;
+campo.value=campo.value.slice(0,ini)+emoji+campo.value.slice(fim);
+const pos=ini+emoji.length;campo.focus();try{campo.setSelectionRange(pos,pos)}catch(e){}
+const recentes=[emoji].concat(emojisRecentes().filter(function(e){return e!==emoji})).slice(0,32);
+try{localStorage.setItem('emojisRecentes',JSON.stringify(recentes))}catch(e){}
+atualizarComposer()}
+function iniciarComposer(){const campo=document.getElementById('texto');if(!campo)return;
+campo.addEventListener('input',atualizarComposer);
+campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();enviar()}});
+document.addEventListener('click',function(e){if(!e.target.closest('#painelEmojis,#btnEmoji'))fecharEmojis()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')fecharEmojis()});
+atualizarComposer()}
 async function enviar(){const telefone=document.getElementById('telefone').value.trim(),texto=document.getElementById('texto').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!texto)return alert('Digite a mensagem');
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})})).json();
-if(d.erro)return alert(d.erro);document.getElementById('texto').value='';abrir(telefone);carregarLista()}
+if(d.erro)return alert(d.erro);document.getElementById('texto').value='';atualizarComposer();fecharEmojis();abrir(telefone);carregarLista()}
 async function enviarModelo(){const telefone=document.getElementById('telefone').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!modeloEscolhido)return alert('Escolhe o modelo');
 if(modeloObj&&modeloObj.naoSuportado)return alert(modeloObj.naoSuportado);
@@ -5934,11 +6025,11 @@ async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!
 const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
 const legenda=document.getElementById('texto').value.trim();
 if(!confirm('Enviar "'+arq.name+'" pra '+telefone+'?'+(legenda?'\\nLegenda: '+legenda:'')))return;
-const btn=document.getElementById('btnAnexar');btn.disabled=true;btn.textContent='Enviando...';
+const btn=document.getElementById('btnAnexar');btn.disabled=true;btn.classList.add('enviando');btn.title='Enviando anexo...';btn.setAttribute('aria-label','Enviando anexo');
 try{const url='/api/arquivo?telefone='+encodeURIComponent(telefone)+'&nome='+encodeURIComponent(arq.name)+'&legenda='+encodeURIComponent(legenda);
 const d=await(await fetch(url,{method:'POST',headers:{'Content-Type':arq.type||'application/octet-stream'},body:arq})).json();
-if(d.erro)alert(d.erro);else{document.getElementById('texto').value='';abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
-btn.disabled=false;btn.textContent='📎 Anexar'}
+if(d.erro)alert(d.erro);else{document.getElementById('texto').value='';atualizarComposer();abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
+btn.disabled=false;btn.classList.remove('enviando');btn.title='Anexar';btn.setAttribute('aria-label','Anexar arquivo')}
 let gravador=null,pedacos=[],fluxoMic=null,inicioGravacao=0,relogio=null;
 async function alternarGravacao(){const btn=document.getElementById('btnGravar');
 if(gravador&&gravador.state==='recording'){gravador.stop();return}
@@ -5952,16 +6043,16 @@ else if(window.OpusMediaRecorder)gravador=new OpusMediaRecorder(fluxoMic,{mimeTy
 else{fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.')}}
 catch(e){fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Erro ao começar a gravar: '+e.message)}
 gravador.ondataavailable=function(e){if(e.data&&e.data.size)pedacos.push(e.data)};
-gravador.onstop=async function(){clearInterval(relogio);btn.classList.remove('gravando');btn.textContent='🎤 Gravar áudio';
+gravador.onstop=async function(){clearInterval(relogio);btn.classList.remove('gravando');pintarComposer('enviandoAudio');document.getElementById('tempoGravacao').textContent='...';
 fluxoMic.getTracks().forEach(function(t){t.stop()});
-const blob=new Blob(pedacos,{type:'audio/ogg'});if(!blob.size)return alert('Áudio vazio, tenta gravar de novo');
-if(!confirm('Enviar esse áudio pra '+telefone+'?'))return;
-btn.disabled=true;btn.textContent='Enviando áudio...';
+const blob=new Blob(pedacos,{type:'audio/ogg'});if(!blob.size){atualizarComposer();return alert('Áudio vazio, tenta gravar de novo')}
+if(!confirm('Enviar esse áudio pra '+telefone+'?')){atualizarComposer();return}
+btn.disabled=true;btn.classList.add('enviandoAudio');pintarComposer('enviandoAudio');document.getElementById('tempoGravacao').textContent='Enviando';
 try{const d=await(await fetch('/api/audio?telefone='+encodeURIComponent(telefone),{method:'POST',headers:{'Content-Type':'audio/ogg'},body:blob})).json();
 if(d.erro)alert(d.erro);else{abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
-btn.disabled=false;btn.textContent='🎤 Gravar áudio'};
-gravador.start();inicioGravacao=Date.now();btn.classList.add('gravando');btn.textContent='⏹ Parar (0s)';
-relogio=setInterval(function(){const s=Math.floor((Date.now()-inicioGravacao)/1000);btn.textContent='⏹ Parar ('+s+'s)';if(s>=120)gravador.stop()},500)}
+btn.disabled=false;btn.classList.remove('enviandoAudio');atualizarComposer()};
+gravador.start();inicioGravacao=Date.now();btn.classList.add('gravando');pintarComposer('gravando');document.getElementById('tempoGravacao').textContent='0:00';
+relogio=setInterval(function(){const s=Math.floor((Date.now()-inicioGravacao)/1000);document.getElementById('tempoGravacao').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');if(s>=120)gravador.stop()},500)}
 function pintarSelect(id){const sel=document.getElementById(id);if(!sel)return;
 if(sel.value!==''&&!isNaN(Number(sel.value))){const i=Number(sel.value);sel.style.background=CORES[i];sel.style.color=i===2?'#333':'#fff';sel.style.fontWeight='bold'}
 else{sel.style.background='';sel.style.color='';sel.style.fontWeight=''}}
@@ -6025,7 +6116,7 @@ prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.
 btn.disabled=false;carregarLista();montarDestino()}
 function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador_'+OPERADOR)||(OPERADOR==='Guaraci Mariano'?localStorage.getItem('fotoOperador'):null),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent=OPERADOR.charAt(0)}}
 function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador_'+OPERADOR,tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
-montarFiltro();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
+montarFiltro();iniciarComposer();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
 setInterval(carregarQualidade,5*60*1000);
 const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
 function atualizarRelogio(){const a=new Date();
