@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-status-fix-1';
+const VERSAO_PAINEL = '2026-12-30-carrega-fix-2';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -725,15 +725,9 @@ self.addEventListener('activate', function (event) {
     .then(function () { return self.clients.claim(); })
   );
 });
-// Sem cache: GET sempre da rede com no-store (HTML/API nunca vem de cache,
-// senao o app instalado mostra a tela antiga depois de um deploy).
-self.addEventListener('fetch', function (event) {
-  if (event.request.method === 'GET') {
-    event.respondWith(fetch(event.request, { cache: 'no-store' }));
-  } else {
-    event.respondWith(fetch(event.request));
-  }
-});
+// SEM handler de fetch: navegacao e API vao direto pra rede pelo
+// navegador, sem SW no meio (no iOS pode quebrar a tela). SW so pra push;
+// anti-cache da pagina e feito pelos headers no-store do servidor.
 // Notificacao push de mensagem nova de cliente.
 self.addEventListener('push', function (event) {
   var dados = {};
@@ -1845,7 +1839,7 @@ const SCRIPT_QUALIDADE = `<script>
     setTimeout(sirene, 7000);
     if (window.Notification && Notification.permission === 'granted')
       new Notification('🚨 Qualidade do número caiu!', { body: 'Era ' + nome[antes] + ', agora é ' + nome[agora] });
-    alert('🚨 QUALIDADE DO NÚMERO CAIU!\nEra ' + nome[antes] + ', agora é ' + nome[agora] + '.\nCuidado com os disparos!');
+    alert('🚨 QUALIDADE DO NÚMERO CAIU!\\nEra ' + nome[antes] + ', agora é ' + nome[agora] + '.\\nCuidado com os disparos!');
   }
   async function verificar() {
     try {
@@ -2935,26 +2929,9 @@ function conteudoBalao(m){
   if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
   return cab+esc(m.texto)+rodape;
 }
-// Se o servidor ja tem versao nova, recarrega a pagina (app instalado no
-// iPhone segura a tela antiga em memoria). Trava anti-loop de 30s.
-(function(){
-  var minhaVersao='${VERSAO_PAINEL}';
-  function verificarVersao(){
-    if(document.hidden)return;
-    fetch('/api/versao',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
-      if(!d||!d.versao||d.versao===minhaVersao)return;
-      var ultimo=0;try{ultimo=Number(sessionStorage.getItem('recarregouVersao')||0)}catch(e){}
-      if(Date.now()-ultimo<30000)return;
-      try{sessionStorage.setItem('recarregouVersao',String(Date.now()))}catch(e){}
-      location.reload();
-    }).catch(function(){});
-  }
-  setInterval(verificarVersao,60000);
-  document.addEventListener('visibilitychange',verificarVersao);
-  window.addEventListener('pageshow',verificarVersao);
-  window.addEventListener('focus',verificarVersao);
-  setTimeout(verificarVersao,3000);
-})();`;
+// SEM recarga automatica por versao: recarregar em loop no PWA do
+// iOS pode deixar a tela branca. Pagina nova chega pelos headers
+// anti-cache (no-store) ao fechar/reabrir o aplicativo.`;
 app.get('/funil', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Funil de vendas</title><style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;background:#eae6df;color:#111b21}
@@ -3004,7 +2981,14 @@ if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){cacheMapaFunil=d.mapa||
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='';
 async function carregarFunil(){if(arrastandoTel)return;await carregarEtiquetasBancoFunil();
-const lista=await(await fetch('/api/conversas',{cache:'no-store'})).json(),nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
+let lista;
+try{const r=await fetch('/api/conversas',{cache:'no-store'});lista=await r.json();
+if(r.status===401){location.href='/login';return}
+if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
+}catch(e){const q=document.getElementById('quadro');
+if(q&&!q.children.length)q.innerHTML='<div style="padding:18px;color:#c62828;font-weight:600">⚠️ Não consegui carregar. Tentando de novo...</div>';
+return}
+const nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
 const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#ccc'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
 document.getElementById('quadro').innerHTML=colunas.map(function(col){
@@ -3347,15 +3331,15 @@ const valorMidia=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
 html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 '<input type="hidden" id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'" value="'+esc(valorMidia)+'">'+
 '<input type="hidden" data-modelo-campo="'+prefixo+'" data-chave="header:midia:nome" value="'+esc(est?est.nome||'':'')+'">'+
-'<input type="file" id="'+prefixo+'ArquivoMidia" accept="'+acceptMidiaModelo(v.tipo)+'" style="display:none" onchange="selecionarMidiaModelo(this,\''+prefixo+'\',\''+v.tipo+'\')">'+
+'<input type="file" id="'+prefixo+'ArquivoMidia" accept="'+acceptMidiaModelo(v.tipo)+'" style="display:none" onchange="selecionarMidiaModelo(this,\\''+prefixo+'\\',\\''+v.tipo+'\\')">'+
 '<label class="btnEscolherMidia" for="'+prefixo+'ArquivoMidia">'+rotuloMidiaModelo(v.tipo)+'</label>'+
 '<div class="previaMidiaModelo" id="'+prefixo+'PreviaMidia">'+(est&&est.url?(v.tipo==='image'?'<img src="'+est.url+'" alt="Foto escolhida">':v.tipo==='video'?'<video controls src="'+est.url+'"></video>':'📄 '+esc(est.nome||'Documento escolhido')):'')+'</div>'+
 '<div class="statusMidiaModelo" id="'+prefixo+'StatusMidia">'+(est&&est.id?'✅ '+(v.tipo==='image'?'Foto':v.tipo==='video'?'Vídeo':'Documento')+' pronto pra enviar':est&&est.link?'✅ Link da mídia preenchido':'Toca no botão e escolhe do seu aparelho')+'</div>'+
 '<div class="acoesMidiaModelo" id="'+prefixo+'AcoesMidia" style="'+(est&&(est.id||est.link)?'display:flex':'')+'">'+
-'<button type="button" onclick="document.getElementById(\''+prefixo+'ArquivoMidia\').click()">Trocar</button>'+
-'<button type="button" class="btnRemoverMidia" onclick="removerMidiaModelo(\''+prefixo+'\')">Remover</button></div>'+
+'<button type="button" onclick="document.getElementById(\\''+prefixo+'ArquivoMidia\\').click()">Trocar</button>'+
+'<button type="button" class="btnRemoverMidia" onclick="removerMidiaModelo(\\''+prefixo+'\\')">Remover</button></div>'+
 '<details class="linkMidiaModelo"><summary>ou colar o link da mídia</summary>'+
-'<input id="'+prefixo+'LinkMidia" placeholder="https://..." value="'+esc(est&&est.link?est.link:'')+'" oninput="linkMidiaModelo(\''+prefixo+'\',this.value)"></details>'+
+'<input id="'+prefixo+'LinkMidia" placeholder="https://..." value="'+esc(est&&est.link?est.link:'')+'" oninput="linkMidiaModelo(\\''+prefixo+'\\',this.value)"></details>'+
 '</div>';return}
 html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
 '<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
@@ -3460,10 +3444,20 @@ if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');model
 if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
 if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}}
 catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message}}
-async function carregarQualidade(){try{const d=await(await fetch('/api/qualidade')).json(),el=document.getElementById('qualidadeNumero');
-if(d.erro){el.textContent='🚨 Qualidade: erro';return}
+let qualidadeRetry=null;
+async function carregarQualidade(){const el=document.getElementById('qualidadeNumero');
+try{
+const ctrl=('AbortController' in window)?new AbortController():null;
+const timer=ctrl?setTimeout(function(){ctrl.abort()},10000):null;
+let d;
+try{d=await(await fetch('/api/qualidade',{signal:ctrl?ctrl.signal:undefined})).json()}finally{if(timer)clearTimeout(timer)}
+if(d.erro)throw new Error(d.erro);
 const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
-el.textContent='🚨 Qualidade do número: '+(mapa[d.qualidade]||d.qualidade)}catch(e){}}
+el.textContent='🚨 Qualidade do número: '+(mapa[d.qualidade]||d.qualidade);
+}catch(e){
+if(el)el.textContent='🚨 Qualidade do número: não consegui buscar, tentando de novo...';
+if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},30000);
+}}
 function tocarSirene(){if(!audioCtx||audioCtx.state!=='running')return;const t0=audioCtx.currentTime,osc=audioCtx.createOscillator(),g=audioCtx.createGain();
 osc.type='sine';g.gain.value=0.25;osc.connect(g);g.connect(audioCtx.destination);
 for(let i=0;i<6;i++)osc.frequency.setValueAtTime(i%2?700:1200,t0+i*0.5);osc.start(t0);osc.stop(t0+3)}
@@ -3526,8 +3520,25 @@ backupEtiquetasLocal();postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,no
 fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('Etiquetas salvas!')}
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
+let carregandoListaDesde=0;
 async function carregarLista(){montarFiltroSub10();
-const lista=await(await fetch('/api/conversas',{cache:'no-store'})).json();listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista)}
+if(carregandoListaDesde&&Date.now()-carregandoListaDesde<15000)return;
+carregandoListaDesde=Date.now();
+try{
+const ctrl=('AbortController' in window)?new AbortController():null;
+const timer=ctrl?setTimeout(function(){ctrl.abort()},15000):null;
+let lista;
+try{const r=await fetch('/api/conversas',{cache:'no-store',signal:ctrl?ctrl.signal:undefined});
+lista=await r.json();
+if(r.status===401){location.href='/login';return}
+if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
+}finally{if(timer)clearTimeout(timer)}
+listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista);
+}catch(e){
+assinaturaLista='';
+const el=document.getElementById('lista');
+if(el&&!listaAtual.length)el.innerHTML='<div style="padding:18px 14px;color:#c62828;font-weight:600;text-align:center">⚠️ Não consegui carregar as conversas.<br>Tentando de novo...</div>';
+}finally{carregandoListaDesde=0}}
 function desenharLista(lista){
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
