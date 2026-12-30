@@ -1,6 +1,158 @@
 const express = require('express');
 const app = express();
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
+app.use(express.urlencoded({ extended: false }));
+
+// ===== LOGIN PROPRIO (cookie de sessao) =====
+// O iOS nao mostra a janelinha do Basic Auth dentro do PWA instalado e a
+// tela fica branca no 401. Por isso o painel tem tela de login propria com
+// cookie de sessao assinado. Basic Auth continua aceito (desktop/testes).
+const cryptoLogin = require('crypto');
+const COOKIE_SESSAO = 'painel_sessao';
+const DURACAO_SESSAO_MS = 30 * 24 * 60 * 60 * 1000;
+const tentativasLogin = new Map(); // ip -> [timestamps de falhas]
+
+function igualSeguro(a, b) {
+  const ha = cryptoLogin.createHash('sha256').update(String(a == null ? '' : a)).digest();
+  const hb = cryptoLogin.createHash('sha256').update(String(b == null ? '' : b)).digest();
+  return cryptoLogin.timingSafeEqual(ha, hb);
+}
+function operadorPorCredenciais(usuario, senha) {
+  let operador = null;
+  if (process.env.PANEL_USER && process.env.PANEL_PASSWORD &&
+      igualSeguro(usuario, process.env.PANEL_USER) && igualSeguro(senha, process.env.PANEL_PASSWORD))
+    operador = 'Guaraci Mariano';
+  if (process.env.PANEL_USER2 && process.env.PANEL_PASSWORD2 &&
+      igualSeguro(usuario, process.env.PANEL_USER2) && igualSeguro(senha, process.env.PANEL_PASSWORD2))
+    operador = 'Enzo';
+  return operador;
+}
+function segredoSessao() {
+  // Derivado das credenciais do servidor: trocar a senha invalida as sessoes.
+  return cryptoLogin.createHash('sha256').update([
+    'painel-sessao-v1',
+    process.env.SESSION_SECRET || '',
+    process.env.APP_SECRET || '',
+    process.env.PANEL_USER || '', process.env.PANEL_PASSWORD || '',
+    process.env.PANEL_USER2 || '', process.env.PANEL_PASSWORD2 || ''
+  ].join('\n')).digest();
+}
+function criarTokenSessao(operador) {
+  const payload = Buffer.from(JSON.stringify({ op: operador, exp: Date.now() + DURACAO_SESSAO_MS })).toString('base64url');
+  const assinatura = cryptoLogin.createHmac('sha256', segredoSessao()).update(payload).digest('base64url');
+  return payload + '.' + assinatura;
+}
+function operadorDaSessao(req) {
+  try {
+    const bruto = req.headers.cookie || '';
+    let token = '';
+    for (const parte of bruto.split(';')) {
+      const i = parte.indexOf('=');
+      if (i > 0 && parte.slice(0, i).trim() === COOKIE_SESSAO) token = parte.slice(i + 1).trim();
+    }
+    if (!token) return null;
+    const ponto = token.lastIndexOf('.');
+    if (ponto < 1) return null;
+    const payload = token.slice(0, ponto), assinatura = token.slice(ponto + 1);
+    const esperada = cryptoLogin.createHmac('sha256', segredoSessao()).update(payload).digest('base64url');
+    const a = Buffer.from(assinatura), b = Buffer.from(esperada);
+    if (a.length !== b.length || !cryptoLogin.timingSafeEqual(a, b)) return null;
+    const dados = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    if (!dados || (dados.op !== 'Guaraci Mariano' && dados.op !== 'Enzo')) return null;
+    if (!dados.exp || dados.exp < Date.now()) return null;
+    return dados.op;
+  } catch (e) { return null; }
+}
+function operadorBasic(req) {
+  const cab = req.headers.authorization || '';
+  if (!cab.startsWith('Basic ')) return null;
+  const dec = Buffer.from(cab.slice(6), 'base64').toString();
+  const i = dec.indexOf(':');
+  if (i < 0) return null;
+  return operadorPorCredenciais(dec.slice(0, i), dec.slice(i + 1));
+}
+function operadorAutenticado(req) {
+  return operadorDaSessao(req) || operadorBasic(req);
+}
+function paginaLogin(erro) {
+  const aviso = erro === '2'
+    ? '<div class="erro">Muitas tentativas. Espera alguns minutos e tenta de novo.</div>'
+    : (erro ? '<div class="erro">Usuário ou senha incorretos. Confere e tenta de novo.</div>' : '');
+  return `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Painel Guaraci — Entrar</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#008069">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Painel Guaraci">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<style>
+*{box-sizing:border-box}
+body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;min-height:100dvh;background:#eae6df;color:#111b21;display:flex;align-items:center;justify-content:center;padding:calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom))}
+.caixa{background:#fff;width:100%;max-width:380px;border-radius:16px;padding:32px 26px 26px;box-shadow:0 4px 24px rgba(11,20,26,.14);text-align:center}
+.caixa img{width:84px;height:84px;border-radius:20px}
+h1{margin:14px 0 4px;font-size:24px;color:#008069}
+.sub{margin:0 0 22px;color:#667781;font-size:14px}
+.erro{background:#fdecea;color:#b3261e;border:1px solid #f5c6c2;border-radius:10px;padding:11px 13px;font-size:14px;margin-bottom:16px;text-align:left}
+label{display:block;text-align:left;font-size:13px;font-weight:700;color:#3b4a54;margin:14px 0 6px}
+input{width:100%;padding:13px 14px;font-size:16px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;background:#fff;color:#111b21}
+input:focus{outline:none;border-color:#00a884;box-shadow:0 0 0 2px #d9fdd3}
+button{width:100%;margin-top:22px;padding:14px;border:0;border-radius:999px;background:#00a884;color:#fff;font-size:16px;font-weight:700;cursor:pointer;font-family:inherit}
+button:hover{background:#008069}
+.rodape{margin-top:18px;color:#8696a0;font-size:12px}
+</style></head><body>
+<main class="caixa">
+<img src="/icon-192.png" alt="Painel Guaraci">
+<h1>Painel Guaraci</h1>
+<p class="sub">Atendimento do WhatsApp — Vivaz House</p>
+${aviso}
+<form method="post" action="/login">
+<label for="usuario">Usuário</label>
+<input id="usuario" name="usuario" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
+<label for="senha">Senha</label>
+<input id="senha" name="senha" type="password" autocomplete="current-password" required>
+<button type="submit">Entrar</button>
+</form>
+<div class="rodape">Acesso restrito aos operadores do painel.</div>
+</main>
+<script>if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(function(){})}</script>
+</body></html>`;
+}
+app.get('/login', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (operadorAutenticado(req)) return res.redirect(302, '/');
+  res.type('html').send(paginaLogin(req.query.erro));
+});
+app.post('/login', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || (req.socket && req.socket.remoteAddress) || 'desconhecido').split(',')[0].trim();
+  const agora = Date.now();
+  const falhas = (tentativasLogin.get(ip) || []).filter(t => agora - t < 15 * 60 * 1000);
+  if (falhas.length >= 10) { tentativasLogin.set(ip, falhas); return res.redirect(302, '/login?erro=2'); }
+  const corpo = req.body || {};
+  const operador = operadorPorCredenciais(corpo.usuario || corpo.user || '', corpo.senha || corpo.password || '');
+  if (!operador) {
+    falhas.push(agora);
+    tentativasLogin.set(ip, falhas);
+    return res.redirect(302, '/login?erro=1');
+  }
+  tentativasLogin.delete(ip);
+  res.set('Set-Cookie', COOKIE_SESSAO + '=' + criarTokenSessao(operador) +
+    '; Path=/; Max-Age=' + Math.floor(DURACAO_SESSAO_MS / 1000) + '; HttpOnly; Secure; SameSite=Lax');
+  res.redirect(302, '/');
+});
+function sairDoPainel(req, res) {
+  res.set('Cache-Control', 'no-store');
+  res.set('Set-Cookie', COOKIE_SESSAO + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
+  res.redirect(302, '/login');
+}
+app.get('/logout', sairDoPainel);
+app.post('/logout', sairDoPainel);
+// ===== FIM LOGIN PROPRIO =====
+
 
 // ===== PWA: aplicativo instalável (manifest, ícones e service worker) =====
 // Rotas públicas e sem dados: ficam antes da autenticação para o navegador
@@ -626,11 +778,11 @@ app.post('/webhook', (req, res, next) => {
   next();
 });
 app.get('/api/erros-meta', (req, res) => {
-  if (!req.headers.authorization) return res.status(401).json({});
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   res.json({ atuais:errosMeta, historico:historicoErros });
 });
 app.post('/api/erros-meta/limpar', (req, res) => {
-  if (!req.headers.authorization) return res.status(401).json({});
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   for (const t of Object.keys(errosMeta)) delete errosMeta[t];
   res.json({ ok:true });
 });
@@ -672,14 +824,7 @@ async function resolverNome(tel, nomeManual, nomeLista) {
   return arrumarPrimeiroNome(pegarConversa(tel).nome);
 }
 function operadorDoPedido(req) {
-  const cab = req.headers.authorization || '';
-  const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
-  const i = dec.indexOf(':');
-  if (i < 0) return null;
-  const u = dec.slice(0, i), s = dec.slice(i + 1);
-  if (u === process.env.PANEL_USER && s === process.env.PANEL_PASSWORD) return 'Guaraci Mariano';
-  if (process.env.PANEL_USER2 && u === process.env.PANEL_USER2 && s === process.env.PANEL_PASSWORD2) return 'Enzo';
-  return null;
+  return operadorAutenticado(req);
 }
 app.get('/api/nomes-salvos', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
@@ -1098,8 +1243,8 @@ app.post('/api/lista-negra/remover', async (req, res) => {
 });
 app.get('/lista-negra', (req, res) => {
   if (!operadorDoPedido(req)) {
-    res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
-    return res.status(401).send('Acesso restrito');
+    res.set('Cache-Control', 'no-store');
+    return res.redirect(302, '/login');
   }
   res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Lista negra</title>
@@ -1580,12 +1725,7 @@ app.post('/webhook', (req, res, next) => {
   next();
 });
 app.get('/api/leitura', (req, res) => {
-  const cab = req.headers.authorization || '';
-  const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
-  const i = dec.indexOf(':');
-  const ok = i >= 0 && ((dec.slice(0, i) === process.env.PANEL_USER && dec.slice(i + 1) === process.env.PANEL_PASSWORD) ||
-    (process.env.PANEL_USER2 && dec.slice(0, i) === process.env.PANEL_USER2 && dec.slice(i + 1) === process.env.PANEL_PASSWORD2));
-  if (!ok) return res.status(401).json({});
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   res.json(leituras);
 });
 const SCRIPT_LEITURA = `<script>
@@ -1653,6 +1793,7 @@ async function garantirTabelaAtribuir() {
   tabelaAtribuirPronta = true;
 }
 app.get('/api/atribuicoes', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado', mapa: {} });
   try {
     await garantirTabelaAtribuir();
     const r = await banco.query('SELECT telefone, operador FROM atribuicoes');
@@ -1663,11 +1804,7 @@ app.get('/api/atribuicoes', async (req, res) => {
 });
 app.post('/api/atribuir', async (req, res) => {
   try {
-    const cab = req.headers.authorization || '';
-    const dec = cab.startsWith('Basic ') ? Buffer.from(cab.slice(6), 'base64').toString() : '';
-    const sep = dec.indexOf(':');
-    const ehGuaraci = sep >= 0 && dec.slice(0, sep) === process.env.PANEL_USER &&
-      dec.slice(sep + 1) === process.env.PANEL_PASSWORD;
+    const ehGuaraci = operadorDoPedido(req) === 'Guaraci Mariano';
     if (!ehGuaraci)
       return res.json({ erro: 'Só o Guaraci pode atribuir conversa' });
     const telefone = String(req.body.telefone || '').replace(/\D/g, '');
@@ -1790,17 +1927,16 @@ app.use((req, res, next) => {
 const crypto = require('crypto');
 function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
-  const auth = req.headers.authorization || '';
-  const [tipo, base64] = auth.split(' ');
-  if (tipo === 'Basic' && base64) {
-    const texto = Buffer.from(base64, 'base64').toString();
-    const i = texto.indexOf(':');
-      const usuario = texto.slice(0, i), senha = texto.slice(i + 1);
-    if (usuario === process.env.PANEL_USER && senha === process.env.PANEL_PASSWORD) { req.operador = 'Guaraci Mariano'; return next(); }
-    if (process.env.PANEL_USER2 && usuario === process.env.PANEL_USER2 && senha === process.env.PANEL_PASSWORD2) { req.operador = 'Enzo'; return next(); }
-  }
-  res.set('WWW-Authenticate', 'Basic realm="Painel Vivaz"');
-  return res.status(401).send('Acesso restrito');
+  const operador = operadorAutenticado(req);
+  if (operador) { req.operador = operador; return next(); }
+  // Sem WWW-Authenticate: no PWA do iOS a janelinha do Basic nao aparece e
+  // a tela fica branca. Navegacao vai para a tela de login; API recebe 401 JSON.
+  res.set('Cache-Control', 'no-store');
+  if (req.path.startsWith('/api/')) return res.status(401).json({ erro: 'nao autorizado' });
+  const aceitaHtml = String(req.headers.accept || '').includes('text/html');
+  if (req.method === 'GET' && (aceitaHtml || req.path === '/' || req.path === '/funil' || req.path === '/lista-negra'))
+    return res.redirect(302, '/login');
+  return res.status(401).json({ erro: 'nao autorizado' });
 }
 app.use(exigirSenha);
 app.use('/webhook', (req, res, next) => {
@@ -2455,6 +2591,7 @@ button:disabled{opacity:.5;cursor:default}
 #btnVoltarMobile{display:none;align-items:center;justify-content:center;width:40px;height:40px;padding:0;border-radius:50%;background:transparent;color:#008069;font-size:24px;line-height:1;flex-shrink:0}
 #btnInstalarApp{display:none;width:100%;box-sizing:border-box;margin-top:10px;background:#008069;border-radius:10px;padding:11px 14px;font-size:14px;text-align:center}
 #btnNotificacoes{width:100%;box-sizing:border-box;margin-top:8px;background:#fff;color:#008069;border:1px solid #008069;border-radius:10px;padding:10px 14px;font-size:14px;font-weight:bold;text-align:center;cursor:pointer}
+#btnSair{width:100%;box-sizing:border-box;margin-top:6px;background:transparent;color:#8696a0;border:0;border-radius:10px;padding:8px 14px;font-size:13px;text-align:center;cursor:pointer}
 #btnTestarNotificacao{display:none;width:100%;box-sizing:border-box;margin-top:6px;background:#e7f6f0;color:#008069;border:0;border-radius:10px;padding:9px 14px;font-size:13px;text-align:center;cursor:pointer}
 @media(max-width:768px){
 html,body{height:100%;height:100dvh;overscroll-behavior:none}
@@ -2491,6 +2628,7 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 <button id="btnInstalarApp" onclick="instalarApp()">📲 Instalar aplicativo</button>
 <button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
 <button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
+<button id="btnSair" onclick="location.href='/logout'">Sair</button>
 </div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnOpTodos" onclick="alternarFiltroOperador('todos')" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">👥 Todos</button><button id="btnOpGuaraci" onclick="alternarFiltroOperador('Guaraci Mariano')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Guaraci</button><button id="btnOpEnzo" onclick="alternarFiltroOperador('Enzo')" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">Enzo</button></div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span style="display:flex;align-items:center;gap:10px"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none;width:40px;height:40px"></span><span id="titulo">Selecione uma conversa</span></span>
