@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-descer-mensagem-1';
+const VERSAO_PAINEL = '2026-12-31-modelo-conversa-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1197,7 +1197,8 @@ function garantirCacheModelosPersistente() {
             pausaAte: guardado.pausaAte || 0, erro: guardado.erro || ''
           };
       }
-    })().catch(e => { promessaCacheModelos = null; console.log('erro carregando cache de modelos', e.message); });
+    })().then(() => agendarRecuperacaoModelos())
+      .catch(e => { promessaCacheModelos = null; console.log('erro carregando cache de modelos', e.message); });
   }
   return promessaCacheModelos;
 }
@@ -1255,6 +1256,26 @@ async function consultarModelosMeta() {
   })();
   return buscaModelosEmAndamento;
 }
+function estadoModelosMeta() {
+  return { vazio: !cacheModelos.lista.length, pausaAte: cacheModelos.pausaAte || 0,
+    erro: cacheModelos.erro || '' };
+}
+let timerRecuperacaoModelos = null;
+// Pausa vencida e lista vazia: o servidor busca os modelos UMA vez
+// sozinho e grava no cache do banco, sem o Guaraci precisar clicar.
+// A tela aberta percebe na proxima conferida e a lista enche sozinha.
+function agendarRecuperacaoModelos() {
+  if (timerRecuperacaoModelos) { clearTimeout(timerRecuperacaoModelos); timerRecuperacaoModelos = null; }
+  if (cacheModelos.lista.length || !process.env.WABA_ID) return;
+  const espera = Math.max(1000, (cacheModelos.pausaAte || 0) - Date.now() + 1000);
+  timerRecuperacaoModelos = setTimeout(() => {
+    timerRecuperacaoModelos = null;
+    if (!cacheModelos.lista.length && Date.now() >= cacheModelos.pausaAte)
+      consultarModelosMeta().catch(() => {}).finally(() => agendarRecuperacaoModelos());
+    else agendarRecuperacaoModelos();
+  }, Math.min(espera, 2147483647));
+  if (timerRecuperacaoModelos.unref) timerRecuperacaoModelos.unref();
+}
 async function buscarModelosMeta(forcar) {
   await garantirCacheModelosPersistente();
   const agora = Date.now();
@@ -1282,6 +1303,8 @@ async function buscarModelosMeta(forcar) {
     }
     const erro = new Error(texto);
     erro.codigoMeta = 80008;
+    erro.pausaAte = cacheModelos.pausaAte;
+    agendarRecuperacaoModelos();
     throw erro;
   }
   // Atualizar manual no maximo a cada 2 min, pra nao estourar o limite.
@@ -1406,6 +1429,34 @@ function montarComponentesModelo(info, valores) {
   if (rodape && rodape.text) textoFinal += '\n\n' + rodape.text;
   return { components: components, faltando: faltando, textoFinal: textoFinal.trim() };
 }
+// Registro completo do modelo enviado, pra bolha na conversa mostrar o
+// que o cliente recebeu: texto com variaveis preenchidas, foto/video/
+// documento de cabecalho e botoes como selinhos. Guardado na propria
+// mensagem (coluna modelo_info); o texto continua com o prefixo
+// "[modelo: nome]" pros relatorios e busca.
+function registroModeloEnviado(info, valores, montado, nomeModelo, campanhaNome) {
+  const reg = { nome: nomeModelo || (info && info.nome) || '',
+    texto: (montado && montado.textoFinal) || '', botoes: [], cabecalho: null };
+  if (campanhaNome) reg.campanha = campanhaNome;
+  if (info && Array.isArray(info.componentes)) {
+    const botoesComp = info.componentes.find(c => c.type === 'BUTTONS');
+    reg.botoes = ((botoesComp && botoesComp.buttons) || [])
+      .map(b => String((b && b.text) || '')).filter(Boolean);
+    const cab = info.componentes.find(c => c.type === 'HEADER');
+    const formato = cab ? String(cab.format || 'TEXT').toUpperCase() : '';
+    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+      const valor = String((valores && valores['header:midia']) || '').trim();
+      if (valor) {
+        reg.cabecalho = { tipo: formato.toLowerCase() };
+        if (/^https?:\/\//i.test(valor)) reg.cabecalho.link = valor;
+        else reg.cabecalho.midiaId = valor.replace(/^id:/i, '');
+        const nomeArq = String((valores && valores['header:midia:nome']) || '').trim();
+        if (nomeArq) reg.cabecalho.nome = nomeArq;
+      }
+    }
+  }
+  return reg;
+}
 function erroEnvioModelo(e) {
   if (e && e.codigoMeta) return traduzirErroMeta(e.codigoMeta, e.message);
   const msg = String((e && e.message) || e || '');
@@ -1487,6 +1538,7 @@ app.post('/api/modelo', async (req, res) => {
     let idioma = String(req.body.idioma || 'pt_BR');
     let components = null;
     let textoFinal = '';
+    let registroModelo = null;
     if (Array.isArray(req.body.components)) {
       // Compatibilidade avancada: components prontos sao enviados como vieram.
       components = req.body.components;
@@ -1507,23 +1559,27 @@ app.post('/api/modelo', async (req, res) => {
       });
       components = montado.components;
       textoFinal = montado.textoFinal;
+      registroModelo = registroModeloEnviado(info, valores, montado, nomeModelo);
     }
     const template = { name: nomeModelo, language: { code: idioma } };
     if (components && components.length) template.components = components;
     const textoModelo = '[modelo: ' + nomeModelo + ']' + (textoFinal ? ' ' + textoFinal : ' Ola ' + nome);
+    if (!registroModelo) registroModelo = { nome: nomeModelo, texto: textoFinal || ('Ola ' + nome), botoes: [], cabecalho: null };
     let resultadoModelo;
     try {
       resultadoModelo = await enviarWhats({ messaging_product: 'whatsapp', to: tel, type: 'template', template: template });
     } catch (e) {
       pegarConversa(tel).mensagens.push({
-        de: 'eu', texto: textoModelo, ts: Date.now(), operador: operador,
+        de: 'eu', texto: textoModelo, tipo: 'template', modeloInfo: registroModelo,
+        ts: Date.now(), operador: operador,
         status: 'failed', erroStatus: erroEnvioModelo(e), statusTs: Date.now()
       });
       throw e;
     }
     const wamidModelo = (resultadoModelo && resultadoModelo.messages && resultadoModelo.messages[0] && resultadoModelo.messages[0].id) || null;
     pegarConversa(tel).mensagens.push({
-      de: 'eu', texto: textoModelo, ts: Date.now(), operador: operador,
+      de: 'eu', texto: textoModelo, tipo: 'template', modeloInfo: registroModelo,
+      ts: Date.now(), operador: operador,
       wamid: wamidModelo, status: 'sent', statusTs: Date.now()
     });
     if (!req.body.disparo) pausarRoboPorOperador(tel, operador);
@@ -1566,7 +1622,7 @@ const SCRIPT_TUDO = '<script>' +
 'var d=document.createElement("div");d.className="nomeSalvoTopo";' +
 'd.style.cssText="font-weight:bold;color:#7f1d1d";d.textContent=mapa[tel];el.prepend(d);}});' +
 '}catch(e){}}' +
-'setInterval(function(){if(!document.hidden)mostrarNomesSalvos()},5000);mostrarNomesSalvos();' +
+'setInterval(function(){if(!document.hidden)mostrarNomesSalvos()},30000);mostrarNomesSalvos();' +
 'function criarCampoNomeManual(){' +
 'if(document.getElementById("nomeManual1"))return;' +
 'var numeros=document.getElementById("numeros");if(!numeros)return;' +
@@ -1574,7 +1630,7 @@ const SCRIPT_TUDO = '<script>' +
 'campo.placeholder="Nome manual {{1}} (se o número não tiver nome)";' +
 'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box";' +
 'numeros.parentNode.insertBefore(campo,numeros);}' +
-'setInterval(criarCampoNomeManual,2500);criarCampoNomeManual();' +
+'setInterval(criarCampoNomeManual,10000);criarCampoNomeManual();' +
 'var fetchOriginalTudo=window.fetch;' +
 'window.fetch=function(url,opcoes){try{' +
 'if(String(url).includes("/api/disparo/enviar")&&opcoes&&opcoes.body){' +
@@ -1607,7 +1663,7 @@ const SCRIPT_CAMPO_NOME = '<script>' +
 'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:2px solid #dc2626;border-radius:8px";' +
 'if(campo.parentNode!==caixa.parentNode||campo.nextSibling!==caixa)' +
 'caixa.parentNode.insertBefore(campo,caixa);}' +
-'setInterval(porCampoNomeNoModelo,2500);porCampoNomeNoModelo();' +
+'setInterval(porCampoNomeNoModelo,10000);porCampoNomeNoModelo();' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -1702,7 +1758,7 @@ const SCRIPT_MENU4 = '<script>(function(){' +
 'if(coluna===document.body)document.body.prepend(barra);else coluna.prepend(barra);' +
 'if(location.search.includes("disparo=1")&&window.mostrarTela)setTimeout(function(){mostrarTela("campanhas")},500);' +
 '}' +
-'setInterval(criar,2500);criar();' +
+'setInterval(criar,10000);criar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && ['/', '/disparos', '/lista-negra'].includes(req.path)) {
@@ -1728,7 +1784,7 @@ const SCRIPT_4_NO_MENU = '<script>(function(){' +
 'if(b.textContent.trim().endsWith("Disparo")&&!b.textContent.includes("Resgate")&&!menu.contains(b)){' +
 'b.style.width="100%";b.style.gridColumn="1/3";menu.appendChild(b);}});' +
 '}' +
-'setInterval(arrumar,2500);arrumar();' +
+'setInterval(arrumar,10000);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -1756,7 +1812,7 @@ const SCRIPT_8_MENU_TOPO = '<script>(function(){' +
 'if(b){b.style.width="100%";b.style.display="block";b.style.margin="4px 0";topo.appendChild(b);}});' +
 'topo.style.minWidth="240px";' +
 '}' +
-'setInterval(arrumar,2500);arrumar();' +
+'setInterval(arrumar,10000);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -1817,7 +1873,7 @@ const SCRIPT_TIRA_LARANJA = '<script>(function(){' +
 'document.querySelectorAll("button").forEach(function(b){' +
 'if(b.textContent.includes("📣")&&b.textContent.includes("Disparo"))b.remove();});' +
 '}' +
-'setInterval(tirar,2000);tirar();' +
+'setInterval(tirar,10000);tirar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -1973,7 +2029,7 @@ const SCRIPT_MENU_LISTA_NEGRA = '<script>' +
 'b.onclick=function(){location.href="/lista-negra"};' +
 'var coluna=document.getElementById("coluna");' +
 'if(coluna)coluna.prepend(b);else document.body.prepend(b);}' +
-'setInterval(porListaNegraNoMenu,2500);porListaNegraNoMenu();' +
+'setInterval(porListaNegraNoMenu,10000);porListaNegraNoMenu();' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -2128,9 +2184,13 @@ const SCRIPT_SINO = `<script>
     var total = 0;
     (lista || []).forEach(function(c) {
       if (conversaAberta(c.telefone) && abaFocada()) return;
+      if (typeof c.naoLidas === 'number' && (lidas[c.telefone] || 0) <= (c.vistoAteTs || 0)) {
+        total += c.naoLidas; return;
+      }
       var ts = Array.isArray(c.clienteTs) ? c.clienteTs : [];
       var vistoAte = Math.max(lidas[c.telefone] || 0, c.vistoAteTs || 0);
-      total += ts.filter(function(t) { return t > vistoAte; }).length;
+      total += ts.length ? ts.filter(function(t) { return t > vistoAte; }).length
+        : (c.ultimaClienteTs && c.ultimaClienteTs > vistoAte ? 1 : 0);
     });
     return total;
   }
@@ -2149,6 +2209,7 @@ const SCRIPT_SINO = `<script>
     }
   }
   setInterval(function() {
+    if (!document.hidden || !naoLidasTitulo) return;
     tituloPiscando = !tituloPiscando;
     atualizarTitulo();
   }, 1000);
@@ -2170,7 +2231,8 @@ const SCRIPT_SINO = `<script>
     atualizarTitulo(lista);
     var novas = [];
     lista.forEach(function(c) {
-      var qtd = Array.isArray(c.clienteTs) ? c.clienteTs.length : (c.ultimaClienteTs ? 1 : 0);
+      var qtd = typeof c.qtdCliente === 'number' ? c.qtdCliente
+        : (Array.isArray(c.clienteTs) ? c.clienteTs.length : (c.ultimaClienteTs ? 1 : 0));
       var antes = contagemCliente[c.telefone];
       contagemCliente[c.telefone] = qtd;
       if (!baselineFeita) return;
@@ -2313,7 +2375,7 @@ const SCRIPT_SINO = `<script>
   }
   window.atualizarBotaoAguardando = atualizarSino;
   atualizarStatusNotificacaoPC();
-  setInterval(atualizarSino, 2000);
+  setInterval(function(){if(!document.hidden)atualizarSino()}, 3000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -2451,7 +2513,7 @@ const SCRIPT_TIMER = `<script>
         new Notification('⏳ Faltam menos de 2 horas', { body: c.nome + ' - janela de 24h acabando' });
     }
   }
-  setInterval(atualizarTimer, 1000);
+  setInterval(function(){if(!document.hidden)atualizarTimer()}, 1000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -2517,8 +2579,9 @@ const SCRIPT_ALERTA2MIN = `<script>
     });
   }
   var pintando=false;
-  new MutationObserver(function(){if(pintando||document.hidden)return;pintando=true;try{pintar()}finally{pintando=false}}).observe(document.body, { childList: true, subtree: true });
-  setInterval(function(){if(!document.hidden)pintar()}, 1000);
+  // Sem MutationObserver no corpo inteiro (travava o celular): a lista
+  // re-renderiza no polling e este timer calmo atualiza o cronometro.
+  setInterval(function(){if(!document.hidden)pintar()}, 5000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -2613,8 +2676,7 @@ const SCRIPT_FECHADA = `<script>
     if (texto && texto.placeholder !== ph) texto.placeholder = ph;
   }
   var aplicando=false;
-  new MutationObserver(function(){if(aplicando||document.hidden)return;aplicando=true;try{aplicar()}finally{aplicando=false}}).observe(document.body, { childList: true, subtree: true });
-  setInterval(function(){if(!document.hidden)aplicar()}, 2000);
+  setInterval(function(){if(!document.hidden)aplicar()}, 3000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -2824,6 +2886,7 @@ function garantirColunasStatus() {
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reacao_cliente TEXT');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS encaminhada BOOLEAN');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS localizacao TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS modelo_info TEXT');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_wamid_idx ON mensagens (wamid)');
     })().catch(e => { promessaColunasStatus = null; throw e; });
   }
@@ -2892,10 +2955,11 @@ async function salvarNoBanco(telefone, nome, m) {
   try {
     await garantirColunasStatus();
     const statusCapturado = m.status || null, erroCapturado = m.erroStatus || null;
-    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',
+    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao, modelo_info) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)',
       [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null,
        m.wamid || null, statusCapturado, erroCapturado, m.statusTs || null,
-       m.reacaoOperador || null, m.reacaoCliente || null, m.encaminhada ? true : null, m.localizacao ? JSON.stringify(m.localizacao) : null]);
+       m.reacaoOperador || null, m.reacaoCliente || null, m.encaminhada ? true : null, m.localizacao ? JSON.stringify(m.localizacao) : null,
+       m.modeloInfo ? JSON.stringify(m.modeloInfo) : null]);
     inseriu = true;
     // O status pode ter avancado (webhook) enquanto o INSERT rodava.
     if (m.wamid && ((m.status || null) !== statusCapturado || (m.erroStatus || null) !== erroCapturado))
@@ -2943,6 +3007,7 @@ async function carregarBanco() {
       statusTs: l.status_ts ? Number(l.status_ts) : null,
       reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null,
       encaminhada: !!l.encaminhada,
+      modeloInfo: (() => { try { return l.modelo_info ? JSON.parse(l.modelo_info) : null; } catch (e) { return null; } })(),
       localizacao: (() => { try { return l.localizacao ? JSON.parse(l.localizacao) : null; } catch (e) { return null; } })()
     });
     carregandoBanco = false;
@@ -4357,6 +4422,7 @@ async function enviarCampanha(c) {
     if (montado.components && montado.components.length) template.components = montado.components;
     const textoHistorico = '[campanha: ' + c.nome + '] [modelo: ' + c.modelo + ']' +
       (montado.textoFinal ? ' ' + montado.textoFinal : '');
+    const registroCampanha = registroModeloEnviado(info, valores, montado, c.modelo, c.nome);
     try {
       const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: d.telefone, type: 'template', template: template });
       d.wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
@@ -4364,7 +4430,8 @@ async function enviarCampanha(c) {
       if (d.wamid) campanhaPorWamid.set(d.wamid, d);
       await salvarDestinatarioCampanha(d);
       pegarConversa(d.telefone, d.nome || undefined).mensagens.push({
-        de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Campanha',
+        de: 'eu', texto: textoHistorico, tipo: 'template', modeloInfo: registroCampanha,
+        ts: Date.now(), operador: 'Campanha',
         wamid: d.wamid, status: 'sent', statusTs: Date.now()
       });
     } catch (e) {
@@ -4389,7 +4456,8 @@ async function enviarCampanha(c) {
       d.status = 'falha'; d.erro = erroEnvioModelo(e); d.statusTs = Date.now();
       await salvarDestinatarioCampanha(d);
       pegarConversa(d.telefone, d.nome || undefined).mensagens.push({
-        de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Campanha',
+        de: 'eu', texto: textoHistorico, tipo: 'template', modeloInfo: registroCampanha,
+        ts: Date.now(), operador: 'Campanha',
         status: 'failed', erroStatus: d.erro, statusTs: Date.now()
       });
     }
@@ -5222,6 +5290,19 @@ async function consultarQualidadeMeta() {
   })();
   return buscaQualidadeEmAndamento;
 }
+let timerRecuperacaoQualidade = null;
+function agendarRecuperacaoQualidade() {
+  if (timerRecuperacaoQualidade) { clearTimeout(timerRecuperacaoQualidade); timerRecuperacaoQualidade = null; }
+  if (cacheQualidade.dados || !PHONE_NUMBER_ID) return;
+  const espera = Math.max(1000, (cacheQualidade.pausaAte || 0) - Date.now() + 1000);
+  timerRecuperacaoQualidade = setTimeout(() => {
+    timerRecuperacaoQualidade = null;
+    if (!cacheQualidade.dados && Date.now() >= cacheQualidade.pausaAte)
+      consultarQualidadeMeta().catch(() => {}).finally(() => agendarRecuperacaoQualidade());
+    else agendarRecuperacaoQualidade();
+  }, Math.min(espera, 2147483647));
+  if (timerRecuperacaoQualidade.unref) timerRecuperacaoQualidade.unref();
+}
 async function buscarQualidadeNumero() {
   await garantirCacheQualidadePersistente();
   const agora = Date.now();
@@ -5235,11 +5316,13 @@ async function buscarQualidadeNumero() {
   if (agora < cacheQualidade.pausaAte) {
     const erro = new Error(mensagemEsperaMeta(cacheQualidade.pausaAte, 80008));
     erro.codigoMeta = 80008;
+    erro.pausaAte = cacheQualidade.pausaAte;
+    agendarRecuperacaoQualidade();
     throw erro;
   }
   return consultarQualidadeMeta();
 }
-garantirCacheQualidadePersistente();
+garantirCacheQualidadePersistente().then(() => agendarRecuperacaoQualidade());
 function numeroCsvRelatorio(v) {
   return v === null || v === undefined ? 'sem dados' : String(v);
 }
@@ -5477,26 +5560,45 @@ app.get('/api/midia/:id', async (req, res) => {
     res.send(Buffer.from(await arquivo.arrayBuffer()));
   } catch (e) { res.status(e.status || 400).json({ erro: e.message }); }
 });
-let cacheConversas = { ts: 0, json: '', gz: null };
+let cacheConversas = { ts: 0, json: '', gz: null, etag: '' };
+// Lista enxuta pro polling de 3s (celular travando): sem o array com
+// TODOS os horarios do cliente nem a mensagem inteira por conversa.
+// O servidor resume: qtdCliente (total), naoLidas (depois do visto),
+// ultima/ultimaCliente so com o que a lista mostra. ETag: se nada
+// mudou, responde 304 sem corpo e a tela nem re-renderiza.
+function resumoMensagemLista(m) {
+  if (!m) return null;
+  return { de: m.de, texto: String(m.texto || '').slice(0, 160),
+    tipo: m.tipo || null, ts: m.ts, status: m.status || null };
+}
 app.get('/api/conversas', async (req, res) => {
   await garantirVistasAguardando();
   const agora = Date.now();
   if (agora - cacheConversas.ts > 1500) {
     const lista = [...conversas.values()].map(c => {
-      let operador = null;
-      const clienteTs = [];
+      let operador = null, qtdCliente = 0, naoLidas = 0;
+      let ultimaCliente = null, ultimaClienteTs = null;
+      const vistoAteTs = vistasAguardando.get(c.telefone) || 0;
       for (const m of c.mensagens) {
-        if (m.de === 'cliente') clienteTs.push(m.ts);
+        if (m.de === 'cliente') {
+          qtdCliente++; ultimaCliente = m; ultimaClienteTs = m.ts;
+          if (m.ts > vistoAteTs) naoLidas++;
+        }
         if (m.de === 'eu') operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
       }
-      const ultimaClienteTs = clienteTs.length ? clienteTs[clienteTs.length - 1] : null;
-      const msgsCliente = c.mensagens.filter(m => m.de === 'cliente');
-      const ultimaCliente = msgsCliente.length ? msgsCliente[msgsCliente.length - 1] : null;
-      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaCliente, ultimaClienteTs, clienteTs, operador, vistoAteTs: vistasAguardando.get(c.telefone) || 0 };
+      return { telefone: c.telefone, nome: c.nome,
+        ultima: resumoMensagemLista(c.mensagens[c.mensagens.length - 1]),
+        ultimaCliente: resumoMensagemLista(ultimaCliente), ultimaClienteTs,
+        qtdCliente, naoLidas, operador, vistoAteTs };
     });
     lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
-    cacheConversas = { ts: agora, json: JSON.stringify(lista), gz: null };
+    const json = JSON.stringify(lista);
+    cacheConversas = { ts: agora, json, gz: null,
+      etag: '"' + crypto.createHash('sha1').update(json).digest('hex') + '"' };
   }
+  res.set('ETag', cacheConversas.etag);
+  if (req.headers['if-none-match'] === cacheConversas.etag)
+    return res.status(304).end();
   res.set('Content-Type', 'application/json; charset=utf-8');
   res.set('Vary', 'Accept-Encoding');
   if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
@@ -6064,18 +6166,34 @@ app.post('/api/fechadas', async (req, res) => {
 });
 app.get('/api/qualidade', async (req, res) => {
   try { res.json(await buscarQualidadeNumero()); }
-  catch (e) { res.status(400).json({ erro: e.message }); }
+  catch (e) {
+    // Sem qualidade guardada e Meta em pausa: responde o estado (com a
+    // hora que libera) em vez de erro seco, pra tela sair do "buscando...".
+    if (e.pausaAte) return res.json({ qualidade: null, aguardandoAte: e.pausaAte, erro: e.message });
+    res.status(400).json({ erro: e.message });
+  }
 });
 app.get('/api/modelos', async (req, res) => {
   try {
     const lista = await buscarModelosMeta(req.query.atualizar === '1');
+    const estado = estadoModelosMeta();
+    if (estado.pausaAte) res.set('X-Modelos-Pausa-Ate', String(estado.pausaAte));
     // Atualizar manual que nao pode consultar (limite/pausa) mantem a
     // lista e avisa de forma discreta, sem travar o envio.
     if (req.query.atualizar === '1' && avisoModelosMeta &&
         Date.now() - avisoModelosMeta.ts < 15000)
       res.set('X-Aviso-Modelos', encodeURIComponent(avisoModelosMeta.texto));
     res.json(lista);
-  } catch (e) { res.status(400).json({ erro: erroEnvioModelo(e) }); }
+  } catch (e) {
+    // Lista vazia nunca muda: devolve lista vazia + motivo/hora nos
+    // cabecalhos, pra tela explicar e tentar de novo sozinha depois.
+    if (e.pausaAte || !cacheModelos.lista.length) {
+      if (e.pausaAte) res.set('X-Modelos-Pausa-Ate', String(e.pausaAte));
+      res.set('X-Modelos-Motivo', encodeURIComponent(erroEnvioModelo(e)));
+      return res.json([]);
+    }
+    res.status(400).json({ erro: erroEnvioModelo(e) });
+  }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
   try {
@@ -6230,14 +6348,42 @@ function linkBaixarMidia(m){
   var nome=nomes[m.tipo]||String(m.texto||'documento').replace(/^📄\s*/,'').trim()||'documento';
   return '<a class="baixarMidia" href="/api/midia/'+encodeURIComponent(m.midiaId)+'?baixar=1&nome='+encodeURIComponent(nome)+'" download>⬇ Baixar</a>';
 }
+function conteudoModeloBalao(m){
+  var reg=m.modeloInfo||null;
+  var texto=String(m.texto==null?'':m.texto);
+  var nomeModelo=reg&&reg.nome?reg.nome:'';
+  var campanha=reg&&reg.campanha?reg.campanha:'';
+  var resto=texto;
+  var achado=resto.match(/^\\[campanha: ([^\\]]+)\\]\\s*/);
+  if(achado){if(!campanha)campanha=achado[1];resto=resto.slice(achado[0].length)}
+  achado=resto.match(/^\\[modelo: ([^\\]]+)\\]\\s*/);
+  if(achado){if(!nomeModelo)nomeModelo=achado[1];resto=resto.slice(achado[0].length)}
+  if(!reg&&!achado&&m.tipo!=='template')return null;
+  var corpo=(reg&&reg.texto)?reg.texto:resto;
+  var html='<div style="font-size:11px;font-weight:700;color:#7f1d1d;margin-bottom:4px">📋 Modelo'+(nomeModelo?': '+esc(nomeModelo):'')+(campanha?' · '+esc(campanha):'')+'</div>';
+  var cab=reg&&reg.cabecalho;
+  if(cab&&(cab.midiaId||cab.link)){
+    var src=cab.midiaId?('/api/midia/'+encodeURIComponent(cab.midiaId)):cab.link;
+    if(cab.tipo==='image')html+='<img src="'+esc(src)+'">';
+    else if(cab.tipo==='video')html+='<video controls src="'+esc(src)+'"></video>';
+    else if(cab.tipo==='document')html+='<a href="'+esc(src)+'" target="_blank" rel="noopener">📄 '+esc(cab.nome||'Documento do modelo')+'</a><br>';
+    if(cab.midiaId)html+='<a class="baixarMidia" href="/api/midia/'+encodeURIComponent(cab.midiaId)+'?baixar=1" download>⬇ Baixar</a>';
+  }
+  if(corpo)html+=esc(corpo);
+  var botoes=(reg&&Array.isArray(reg.botoes))?reg.botoes:[];
+  if(botoes.length)html+='<div style="margin-top:7px;display:flex;flex-wrap:wrap;gap:5px">'+botoes.map(function(b){return '<span style="border:1px solid #d1d7db;background:#fff;color:#7f1d1d;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600">'+esc(b)+'</span>'}).join('')+'</div>';
+  return html;
+}
 function conteudoBalao(m){
-  const cab=(m.encaminhada?'<div class="seloEncaminhada">↪ Encaminhada</div>':'')+(m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'');
+  const cab=(m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'');
   if(m.tipo==='location'&&m.localizacao)return cab+'<a href="https://www.google.com/maps?q='+Number(m.localizacao.latitude)+','+Number(m.localizacao.longitude)+'" target="_blank" rel="noopener">'+esc(m.texto||'📍 Localização')+'</a>'+rodapeBalao(m)+seloReacaoBalao(m);
   const rodape=rodapeBalao(m)+seloReacaoBalao(m);
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+linkBaixarMidia(m)+rodape;
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+linkBaixarMidia(m)+rodape;
   if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+linkBaixarMidia(m)+rodape;
   if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+linkBaixarMidia(m)+rodape;
+  var modeloHtml=conteudoModeloBalao(m);
+  if(modeloHtml!==null)return cab+modeloHtml+rodape;
   return cab+textoBalao(m)+rodape;
 }
 var reacaoAlvo=null;
@@ -6548,34 +6694,6 @@ function desativarSetaDescer(idCaixa){
   if(estado){estado.ativo=false;estado.novas=0;pintarSetaDescer(estado);return}
   const botao=document.querySelector('.btnDescerFim');
   if(botao)botao.style.display='none';
-}
-// ===== Ligar pro cliente (ligacao telefonica comum, link tel:) =====
-// Nao e chamada de voz da API oficial: tocou, o aparelho/computador
-// liga pro numero do cliente pelo discador dele, igual tocar pra
-// ligar no WhatsApp. Normaliza pra +55 DDD numero sem duplicar o 55;
-// grupo/sem numero valido esconde o botao.
-function numeroParaLigar(tel){
-  const bruto=String(tel||'').trim();
-  if(!bruto||bruto.includes('@'))return '';
-  let d=bruto.replace(/\\D/g,'');
-  if(d.startsWith('00'))d=d.slice(2);
-  if(d.length===10||d.length===11)d='55'+d;
-  if(!(d.length===12||d.length===13)||!d.startsWith('55'))return '';
-  const ddd=Number(d.slice(2,4)),assinante=d.slice(4);
-  if(ddd<11||ddd>99)return '';
-  if(assinante.length===9&&assinante[0]!=='9')return '';
-  if(assinante.length!==8&&assinante.length!==9)return '';
-  return '+'+d;
-}
-function atualizarBotaoLigar(tel){
-  const btn=document.getElementById('btnLigarCliente');
-  if(!btn)return;
-  const numero=numeroParaLigar(tel);
-  if(!numero){btn.style.display='none';btn.removeAttribute('href');return}
-  btn.href='tel:'+numero;
-  btn.title='Ligar pra '+numero;
-  btn.setAttribute('aria-label','Ligar pro cliente '+numero);
-  btn.style.display='inline-flex';
 }
 // SEM recarga automatica por versao: recarregar em loop no PWA do
 // iOS pode deixar a tela branca. Pagina nova chega pelos headers
@@ -7222,9 +7340,6 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
-#btnLigarCliente{display:none;align-items:center;justify-content:center;width:38px;height:38px;flex:0 0 38px;border-radius:50%;color:#128c4a;background:rgba(37,211,102,.14);text-decoration:none;margin-left:2px}
-#btnLigarCliente:active{background:rgba(37,211,102,.3)}
-#btnLigarCliente svg{width:20px;height:20px;fill:currentColor}
 /* ===== Celular so Atendimento (pedido do Guaraci): menu inferior e
    outras telas somem no mobile; notebook continua completo. ===== */
 @media(max-width:768px){
@@ -7256,7 +7371,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 </div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span><a id="btnLigarCliente" href="#" aria-label="Ligar pro cliente" title="Ligar pro cliente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg></a></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
 </div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
@@ -7586,7 +7701,7 @@ alternarAbinha(lado)}
 document.addEventListener('pointerup',toqueAbinha,true);
 document.addEventListener('click',toqueAbinha,true);
 window.addEventListener('resize',reposicionarAbinhas);
-setInterval(reposicionarAbinhas,700);
+window.addEventListener('resize',reposicionarAbinhas);window.addEventListener('orientationchange',reposicionarAbinhas);setInterval(function(){if(!document.hidden)reposicionarAbinhas()},3000);
 /* ===== Dois toques/cliques em area neutra: volta ao normal sem recarregar ===== */
 let ultimaRestauracaoTela=0,ultimoToqueNeutro={t:0,x:0,y:0},inicioToqueNeutro=null,ultimoPointerUpNeutro=0;
 function alvoNeutroDoisToques(alvo){
@@ -7865,20 +7980,50 @@ document.getElementById('listaModelos').classList.remove('aberta');esconderPrevi
 function escolherModeloDisparo(i){const m=modelosLista[i];if(!m)return;modeloDisparoEscolhido=m.nome;modeloDisparoObj=m;
 document.getElementById('modeloDisparoBtn').textContent=m.nome+' ▾';
 document.getElementById('listaModelosDisparo').classList.remove('aberta');renderizarVariaveisDisparo();mostrarPreviaDisparo(i)}
+var modelosEstado={pausaAte:0,motivo:''};
+function horaCurtaModelos(ts){try{return new Date(ts).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}catch(e){return ''}}
+function htmlModelosVazia(){
+  var motivo=modelosEstado.motivo||'';
+  var texto='Modelos ainda não carregados.';
+  if(modelosEstado.pausaAte&&modelosEstado.pausaAte>Date.now())
+    texto+=' A Meta pediu pra esperar até '+horaCurtaModelos(modelosEstado.pausaAte)+' — depois disso eles carregam sozinhos.';
+  else if(motivo)texto+=' '+motivo;
+  else texto+=' Toca em Tentar carregar.';
+  return '<div style="padding:10px 12px;font-size:13px;line-height:1.45;color:#3b4a54">'+esc(texto)
+    +'<button class="opcaoEtiqueta" style="margin-top:8px;font-weight:700" onclick="tentarCarregarModelos()">↻ Tentar carregar</button></div>';
+}
+function tentarCarregarModelos(){
+  if(modelosEstado.pausaAte&&modelosEstado.pausaAte>Date.now()){
+    var faltam=Math.max(1,Math.ceil((modelosEstado.pausaAte-Date.now())/60000));
+    if(typeof avisoEmbaixo==='function')avisoEmbaixo('A Meta pediu pra esperar até '+horaCurtaModelos(modelosEstado.pausaAte)+' (faltam uns '+faltam+' min). Depois disso os modelos carregam sozinhos.');
+    return;
+  }
+  carregarModelos(true);
+}
+var timerRetryModelos=null;
+function agendarRetryModelos(){
+  if(timerRetryModelos||modelosLista.length)return;
+  var espera=30000;
+  if(modelosEstado.pausaAte&&modelosEstado.pausaAte>Date.now())
+    espera=Math.min(Math.max(modelosEstado.pausaAte-Date.now()+3000,15000),5*60*1000);
+  timerRetryModelos=setTimeout(function(){timerRetryModelos=null;if(!modelosLista.length)carregarModelos(false)},espera);
+}
 function montarModelos(){
-document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
-document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
-document.getElementById('listaModelosCampanha').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaCampanha('+i+')" onclick="escolherModeloCampanha('+i+')">'+esc(m.nome)+'</button>'}).join(''):'<button class="opcaoEtiqueta">Nenhum modelo aprovado</button>';
+document.getElementById('listaModelos').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia();
+document.getElementById('listaModelosDisparo').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaDisparo('+i+')" onclick="escolherModeloDisparo('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia();
+document.getElementById('listaModelosCampanha').innerHTML=modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaCampanha('+i+')" onclick="escolherModeloCampanha('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia();
 if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';
 if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';
 if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
 async function carregarModelos(atualizar){try{const r=await fetch('/api/modelos'+(atualizar?'?atualizar=1':'')),lista=await r.json();
-if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos();
+modelosEstado.pausaAte=Number(r.headers.get('x-modelos-pausa-ate'))||0;
+var motivoModelos=r.headers.get('x-modelos-motivo');modelosEstado.motivo=motivoModelos?decodeURIComponent(motivoModelos):'';
+if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=Array.isArray(lista)?lista:[];montarModelos();agendarRetryModelos();
 const avisoModelos=r.headers.get('x-aviso-modelos');if(atualizar&&avisoModelos&&typeof avisoEmbaixo==='function')avisoEmbaixo(decodeURIComponent(avisoModelos));
 if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
 if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}
 if(modeloCampanhaEscolhido){const k=modelosLista.findIndex(function(m){return m.nome===modeloCampanhaEscolhido});if(k>=0)modeloCampanhaObj=modelosLista[k]}}
-catch(e){if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';if(typeof avisoEmbaixo==='function')avisoEmbaixo(e.message)}}
+catch(e){if(!modelosEstado.motivo)modelosEstado.motivo=e.message;montarModelos();agendarRetryModelos();if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';if(typeof avisoEmbaixo==='function')avisoEmbaixo(e.message)}}
 let qualidadeRetry=null;
 async function carregarQualidade(){const el=document.getElementById('qualidadeNumero');
 try{
@@ -7886,12 +8031,17 @@ const ctrl=('AbortController' in window)?new AbortController():null;
 const timer=ctrl?setTimeout(function(){ctrl.abort()},10000):null;
 let d;
 try{d=await(await fetch('/api/qualidade',{signal:ctrl?ctrl.signal:undefined})).json()}finally{if(timer)clearTimeout(timer)}
+if(d.aguardandoAte){var horaQ='';try{horaQ=new Date(d.aguardandoAte).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}catch(e2){}
+if(el)el.textContent='Qualidade do número: aguardando a Meta liberar'+(horaQ?' ('+horaQ+')':'')+'...';
+const qm3=document.getElementById('qualidadeMenu');if(qm3)qm3.textContent='Qualidade: ⚪ aguardando a Meta'+(horaQ?' ('+horaQ+')':'');
+if(!qualidadeRetry){var esperaQ=Math.min(Math.max(d.aguardandoAte-Date.now()+3000,15000),5*60*1000);
+qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},esperaQ)}return}
 if(d.erro)throw new Error(d.erro);
 const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
 const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));el.textContent='Qualidade do número: '+rotuloQ;const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
 }catch(e){
-if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ buscando...';
-if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},5*60*1000);
+if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';
+if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},60000);
 }}
 function tocarSirene(){/* sirene desativada a pedido do Guaraci em 30/12/2026 */return}
 function testarSirene(){alert('Sirene desativada. O painel nao toca mais esse som.')} 
@@ -7956,7 +8106,7 @@ backupEtiquetasLocal();postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,no
 fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();alert('Etiquetas salvas!')}
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
-let carregandoListaDesde=0;
+let carregandoListaDesde=0,etagListaConversas='';
 async function carregarLista(){montarFiltroSub10();
 if(carregandoListaDesde&&Date.now()-carregandoListaDesde<15000)return;
 carregandoListaDesde=Date.now();
@@ -7964,7 +8114,9 @@ try{
 const ctrl=('AbortController' in window)?new AbortController():null;
 const timer=ctrl?setTimeout(function(){ctrl.abort()},15000):null;
 let lista;
-try{const r=await fetch('/api/conversas',{cache:'no-store',signal:ctrl?ctrl.signal:undefined});
+try{const r=await fetch('/api/conversas',{cache:'no-store',signal:ctrl?ctrl.signal:undefined,headers:etagListaConversas?{'If-None-Match':etagListaConversas}:{}});
+if(r.status===304){atualizarPrazos();return}
+etagListaConversas=r.headers.get('etag')||'';
 lista=await r.json();
 if(r.status===401){location.href='/login';return}
 if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
@@ -7993,7 +8145,7 @@ const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(Array.isArray(c.clienteTs)?c.clienteTs.length:0)+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -8002,7 +8154,7 @@ if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" styl
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
 const vistoAteItem=Math.max(lidas[c.telefone]||0,vistoAteConversa(c));
-const qtdNaoLidas=c.telefone===atual?0:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>vistoAteItem}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>vistoAteItem?1:0));
+const qtdNaoLidas=c.telefone===atual?0:((typeof c.naoLidas==='number'&&(lidas[c.telefone]||0)<=(c.vistoAteTs||0))?c.naoLidas:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>vistoAteItem}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>vistoAteItem?1:0)));
 const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
@@ -8024,7 +8176,7 @@ ${JS_BALAO}
 let assinaturaAtual='';
 async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;try{atualizarAbinhas()}catch(e){}
 const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
-document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;atualizarBotaoLigar(c.telefone||tel);
+document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
 const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
@@ -8253,12 +8405,12 @@ const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)ab
 function atualizarRelogio(){const a=new Date();
 document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
 atualizarPrazos();verificarSirene()}
-atualizarRelogio();setInterval(atualizarRelogio,1000);
+atualizarRelogio();setInterval(function(){if(!document.hidden)atualizarRelogio()},1000);
 setInterval(function(){carregarLista();if(atual&&!document.hidden)abrir(atual,false)},3000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){atualizarBotaoLigar('');desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
+function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
@@ -8822,6 +8974,14 @@ async function carregarQualidadeRelatorio() {
   try {
     const r = await fetch('/api/qualidade', { cache: 'no-store' });
     const d = await r.json();
+    if (d.aguardandoAte) {
+      let horaRel = '';
+      try { horaRel = new Date(d.aguardandoAte).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); } catch (e2) {}
+      caixa.innerHTML = '<div class="qualidadeRelatorio">⚪ aguardando a Meta liberar' +
+        (horaRel ? ' (' + esc(horaRel) + ')' : '') + '</div>' +
+        '<div class="qualidadeDetalhe">Limite de consultas da Meta; a qualidade volta sozinha depois desse horário.</div>';
+      return;
+    }
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao buscar qualidade');
     const nomes = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
     const nome = nomes[d.qualidade];
@@ -9705,7 +9865,7 @@ setInterval(function() {
     atualizarFichaCliente(false);
     atualizarRoboFicha(false);
     atualizarBadgeMenu();
-  }, 1500);
+  }, 3000);
 })();
 
 </script></body></html>`));
