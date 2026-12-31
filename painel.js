@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-limite-meta-1';
+const VERSAO_PAINEL = '2026-12-31-aguardando-abrir-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1078,29 +1078,85 @@ function analisarModelo(m) {
     texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado
   };
 }
-let cacheModelos = { ts: 0, lista: [], tentativa: 0, pausaAte: 0 };
+// ===== CACHE PERSISTENTE DAS CONSULTAS DE GERENCIAMENTO DA META =====
+// Erro 80007/80008 = limite de consultas de gerenciamento da conta
+// (modelos, qualidade, midia). O cache antigo era so em memoria: a cada
+// deploy/restart/dormida do Render ele zerava, a primeira abertura da
+// pagina consultava a Meta de novo, batia no limite que ja estava
+// estourado e o Guaraci ficava sem conseguir enviar modelo.
+// Agora o cache de modelos e o de qualidade moram no BANCO (tabela
+// config), junto com a tentativa e o "esperar ate" (pausa). Sobrevive a
+// restart/deploy/dormida: ao subir, carrega do banco e usa sem consultar
+// a Meta. Com cache guardado, mesmo vencido, a pagina abre com ele e a
+// renovacao acontece em segundo plano com calma (no maximo 1 tentativa
+// a cada 30 min) ou no botao manual de atualizar. Se a Meta recusar por
+// limite, pausa de 30 min gravada no banco: ninguem fica tentando
+// sozinho, nem depois de restart, e o aviso diz quanto esperar.
+const PAUSA_LIMITE_META_MS = 30 * 60 * 1000;
+const TENTATIVA_META_MS = 30 * 60 * 1000;
+function bancoCacheMeta() {
+  // banco e declarado mais abaixo no arquivo; antes disso, sem banco.
+  try { return banco || null; } catch (e) { return null; }
+}
+async function lerConfigCacheMeta(chave) {
+  const db = bancoCacheMeta();
+  if (!db) return null;
+  try {
+    await db.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    const r = await db.query('SELECT valor FROM config WHERE chave = $1', [chave]);
+    return r.rows.length ? JSON.parse(r.rows[0].valor) : null;
+  } catch (e) { console.log('erro lendo cache persistente', chave, e.message); return null; }
+}
+async function gravarConfigCacheMeta(chave, valor) {
+  const db = bancoCacheMeta();
+  if (!db) return;
+  try {
+    await db.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    await db.query("INSERT INTO config (chave, valor) VALUES ($1,$2) ON CONFLICT (chave) DO UPDATE SET valor = $2",
+      [chave, JSON.stringify(valor)]);
+  } catch (e) { console.log('erro gravando cache persistente', chave, e.message); }
+}
+function mensagemEsperaMeta(pausaAte, codigo) {
+  const faltamMin = Math.max(1, Math.ceil((pausaAte - Date.now()) / 60000));
+  let hora = '';
+  try {
+    hora = new Date(pausaAte).toLocaleTimeString('pt-BR',
+      { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+  } catch (e) {}
+  return 'A Meta pediu pra esperar um pouco (limite de consultas, código ' +
+    (codigo || 80008) + '). Tenta de novo em uns ' + faltamMin + ' min' +
+    (hora ? ' (por volta das ' + hora + ')' : '') + '.';
+}
+let cacheModelos = { ts: 0, lista: [], tentativa: 0, pausaAte: 0, erro: '' };
 let buscaModelosEmAndamento = null;
+let promessaCacheModelos = null;
+let avisoModelosMeta = null; // { texto, ts } pro botao de atualizar avisar sem travar
 const CACHE_MODELOS_MS = 45 * 60 * 1000; // modelos mudam pouco: 45 min
-async function buscarModelosMeta(forcar) {
-  const agora = Date.now();
-  const temCache = cacheModelos.lista.length > 0;
-  if (temCache && !forcar && agora - cacheModelos.ts < CACHE_MODELOS_MS) return cacheModelos.lista;
-  // Meta pediu pra esperar (80007/80008): usa o cache e nao consulta de novo.
-  if (agora < cacheModelos.pausaAte) {
-    if (temCache) return cacheModelos.lista;
-    const erro = new Error(cacheModelos.erro || traduzirErroMeta(80008, ''));
-    erro.codigoMeta = 80008;
-    throw erro;
+function garantirCacheModelosPersistente() {
+  if (!promessaCacheModelos) {
+    promessaCacheModelos = (async () => {
+      const guardado = await lerConfigCacheMeta('cacheModelosMeta');
+      if (guardado && Array.isArray(guardado.lista)) {
+        // So adota o guardado se ele for mais novo que o da memoria.
+        if ((guardado.ts || 0) >= (cacheModelos.ts || 0) || !cacheModelos.lista.length)
+          cacheModelos = {
+            ts: guardado.ts || 0, lista: guardado.lista,
+            tentativa: guardado.tentativa || 0,
+            pausaAte: guardado.pausaAte || 0, erro: guardado.erro || ''
+          };
+      }
+    })().catch(e => { promessaCacheModelos = null; console.log('erro carregando cache de modelos', e.message); });
   }
-  // Atualizar manual no maximo a cada 2 min, pra nao estourar o limite.
-  if (temCache && forcar && agora - cacheModelos.tentativa < 2 * 60 * 1000) return cacheModelos.lista;
+  return promessaCacheModelos;
+}
+async function persistirCacheModelos() {
+  await gravarConfigCacheMeta('cacheModelosMeta', cacheModelos);
+}
+async function consultarModelosMeta() {
   if (buscaModelosEmAndamento) return buscaModelosEmAndamento;
-  if (!process.env.WABA_ID) {
-    if (temCache) return cacheModelos.lista;
-    throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
-  }
   buscaModelosEmAndamento = (async () => {
     cacheModelos.tentativa = Date.now();
+    await persistirCacheModelos();
     try {
       let url = 'https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
         '/message_templates?fields=name,language,status,category,components&limit=100';
@@ -1118,19 +1174,74 @@ async function buscarModelosMeta(forcar) {
         const proxima = dados.paging && dados.paging.next;
         url = proxima && String(proxima).startsWith('https://graph.facebook.com/') ? proxima : '';
       }
-      cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo), tentativa: cacheModelos.tentativa, pausaAte: 0 };
+      cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo),
+        tentativa: cacheModelos.tentativa, pausaAte: 0, erro: '' };
+      avisoModelosMeta = null;
+      await persistirCacheModelos();
       return cacheModelos.lista;
     } catch (e) {
       if ([80007, 80008].includes(Number(e.codigoMeta))) {
-        cacheModelos.pausaAte = Date.now() + 10 * 60 * 1000;
-        cacheModelos.erro = e.message;
+        cacheModelos.pausaAte = Date.now() + PAUSA_LIMITE_META_MS;
+        cacheModelos.erro = mensagemEsperaMeta(cacheModelos.pausaAte, e.codigoMeta);
+        await persistirCacheModelos();
+        avisoModelosMeta = { texto: cacheModelos.erro +
+          ' Mantive os modelos que já tinha, dá pra enviar normalmente.', ts: Date.now() };
+        if (cacheModelos.lista.length) return cacheModelos.lista;
+        const erro = new Error(cacheModelos.erro);
+        erro.codigoMeta = e.codigoMeta;
+        throw erro;
       }
+      await persistirCacheModelos();
       // Com modelo em cache, envio/abertura segue usando o cache.
-      if (cacheModelos.lista.length) return cacheModelos.lista;
+      if (cacheModelos.lista.length) {
+        avisoModelosMeta = { texto: 'Não consegui atualizar os modelos agora (' +
+          e.message + '). Mantive os que já tinha, dá pra enviar normalmente.', ts: Date.now() };
+        return cacheModelos.lista;
+      }
       throw e;
     } finally { buscaModelosEmAndamento = null; }
   })();
   return buscaModelosEmAndamento;
+}
+async function buscarModelosMeta(forcar) {
+  await garantirCacheModelosPersistente();
+  const agora = Date.now();
+  const temCache = cacheModelos.lista.length > 0;
+  if (temCache && !forcar) {
+    // Abertura da pagina/envio: usa o cache guardado, mesmo vencido, sem
+    // consultar a Meta. Vencido, renova em segundo plano com calma: no
+    // maximo uma tentativa a cada 30 min e nunca durante a pausa.
+    if (agora - cacheModelos.ts >= CACHE_MODELOS_MS &&
+        agora >= cacheModelos.pausaAte &&
+        agora - cacheModelos.tentativa >= TENTATIVA_META_MS &&
+        process.env.WABA_ID)
+      consultarModelosMeta().catch(() => {});
+    return cacheModelos.lista;
+  }
+  // Meta pediu pra esperar (80007/80008): nem o botao manual consulta de
+  // novo durante a pausa. Com cache, mantem e avisa; sem cache, diz
+  // quanto esperar. A pausa esta gravada no banco (sobrevive a restart).
+  if (agora < cacheModelos.pausaAte) {
+    const texto = mensagemEsperaMeta(cacheModelos.pausaAte, 80008);
+    if (temCache) {
+      avisoModelosMeta = { texto: texto +
+        ' Mantive os modelos que já tinha, dá pra enviar normalmente.', ts: agora };
+      return cacheModelos.lista;
+    }
+    const erro = new Error(texto);
+    erro.codigoMeta = 80008;
+    throw erro;
+  }
+  // Atualizar manual no maximo a cada 2 min, pra nao estourar o limite.
+  if (temCache && forcar && agora - cacheModelos.tentativa < 2 * 60 * 1000) {
+    avisoModelosMeta = { texto: 'Acabei de conferir os modelos. Mantive a lista que já tinha.', ts: agora };
+    return cacheModelos.lista;
+  }
+  if (!process.env.WABA_ID) {
+    if (temCache) return cacheModelos.lista;
+    throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
+  }
+  return consultarModelosMeta();
 }
 function acharModelo(lista, nome, idioma) {
   const candidatos = (lista || []).filter(m => m.nome === nome);
@@ -1849,6 +1960,7 @@ const SCRIPT_SINO = `<script>
   function aguardando(c) {
     if (typeof conversaAguardando === 'function') return conversaAguardando(c);
     return c.ultima && c.ultima.de === 'cliente' &&
+      (c.vistoAteTs || 0) < (c.ultimaClienteTs || c.ultima.ts) &&
       !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
   }
 
@@ -1965,7 +2077,8 @@ const SCRIPT_SINO = `<script>
     (lista || []).forEach(function(c) {
       if (conversaAberta(c.telefone) && abaFocada()) return;
       var ts = Array.isArray(c.clienteTs) ? c.clienteTs : [];
-      total += ts.filter(function(t) { return t > (lidas[c.telefone] || 0); }).length;
+      var vistoAte = Math.max(lidas[c.telefone] || 0, c.vistoAteTs || 0);
+      total += ts.filter(function(t) { return t > vistoAte; }).length;
     });
     return total;
   }
@@ -2023,7 +2136,7 @@ const SCRIPT_SINO = `<script>
     var focada = abaFocada();
     var visiveis = novas.filter(function(item) {
       var c = item.c;
-      var jaLida = c.ultimaClienteTs && (lidas[c.telefone] || 0) >= c.ultimaClienteTs;
+      var jaLida = c.ultimaClienteTs && Math.max(lidas[c.telefone] || 0, c.vistoAteTs || 0) >= c.ultimaClienteTs;
       if (conversaAberta(c.telefone) && focada && jaLida) return false;
       return true;
     });
@@ -2146,6 +2259,7 @@ const SCRIPT_SINO = `<script>
     b.style.color = filtrando ? '#fff' : '#14532d';
     b.style.borderColor = lista.length ? '#25d366' : '#a7d7b5';
   }
+  window.atualizarBotaoAguardando = atualizarSino;
   atualizarStatusNotificacaoPC();
   setInterval(atualizarSino, 2000);
 })();
@@ -2319,6 +2433,7 @@ const SCRIPT_ALERTA2MIN = `<script>
     return c.ultima && c.ultima.de === 'cliente' &&
       Date.now() - c.ultima.ts >= 120000 &&
       (typeof atual === 'undefined' || atual !== c.telefone) &&
+      (c.vistoAteTs || 0) < c.ultima.ts &&
       (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts) &&
       !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
   }
@@ -2333,6 +2448,7 @@ const SCRIPT_ALERTA2MIN = `<script>
       var c = listaAtual.find(function(x) { return x.telefone === tel; });
       var esperando = c && c.ultima && c.ultima.de === 'cliente' &&
         (typeof atual === 'undefined' || atual !== tel) &&
+        (c.vistoAteTs || 0) < c.ultima.ts &&
         (typeof lidasConversas === 'undefined' || (lidasConversas()[tel] || 0) < c.ultima.ts) &&
         !(typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada);
       var cron = el.querySelector('.cronometroEspera');
@@ -2405,6 +2521,7 @@ const SCRIPT_FECHADA = `<script>
     var mudou = false;
     listaAtual.forEach(function(c) {
       var naoLida = c.ultima && c.ultima.de === 'cliente' &&
+        (c.vistoAteTs || 0) < c.ultima.ts &&
         (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts);
       if (fechada(c.telefone) && naoLida) { delete cacheFechadas[c.telefone]; mudou = true; }
     });
@@ -2575,6 +2692,66 @@ const mensagensPorWamid = new Map(); // wamid -> { telefone, mensagem }
 let carregandoBanco = false;
 const { Pool } = require('pg');
 const banco = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
+
+// ===== AGUARDANDO: ABRIU, SAIU DA LISTA =====
+// Pedido do Guaraci (2026-12-31): conforme ele abre a conversa que esta
+// aguardando, ela sai da frente e o numero diminui (28 -> 27 -> 26),
+// mesmo sem responder ainda. Fica so a numeracao exata de quem ele ainda
+// nao abriu desde a ultima mensagem do cliente. Se o cliente mandar
+// mensagem nova depois, a conversa volta a contar como aguardando.
+// O estado "ja aberta/vista" mora no SERVIDOR (tabela conversas_vistas,
+// criada de forma idempotente), pra valer igual no notebook e no celular:
+// guardamos ate qual mensagem do cliente ele ja viu (visto_ate_ts).
+// Definicao unica de "aguardando" em todo o painel (botao, badge do menu,
+// lista filtrada e relatorios): ultima mensagem do cliente sem resposta
+// de atendimento depois dela E conversa ainda nao aberta desde essa
+// mensagem, fora as fechadas. Responder continua tirando, como antes.
+const vistasAguardando = new Map(); // telefone -> visto_ate_ts
+let promessaVistas = null;
+function garantirVistasAguardando() {
+  if (!banco) return Promise.resolve();
+  if (!promessaVistas) {
+    promessaVistas = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS conversas_vistas (telefone TEXT PRIMARY KEY, visto_ate_ts BIGINT, visto_em BIGINT)');
+      const r = await banco.query('SELECT telefone, visto_ate_ts FROM conversas_vistas');
+      for (const l of r.rows) {
+        const ts = Number(l.visto_ate_ts) || 0;
+        if (ts > (vistasAguardando.get(l.telefone) || 0)) vistasAguardando.set(l.telefone, ts);
+      }
+    })().catch(e => { promessaVistas = null; console.log('erro carregando conversas vistas', e.message); });
+  }
+  return promessaVistas;
+}
+// Registra que a conversa foi aberta ate a mensagem do cliente de ts
+// vistoAteTs. So avanca (nunca volta pra tras) e nunca passa da ultima
+// mensagem do cliente que o servidor conhece: assim um relogio adiantado
+// no aparelho nao esconde mensagem futura do cliente.
+async function registrarVistaAguardando(telefone, vistoAteTs) {
+  const tel = String(telefone || '').replace(/\D/g, '');
+  let ts = Number(vistoAteTs) || 0;
+  if (!tel || !Number.isFinite(ts) || ts <= 0) return 0;
+  const conversa = conversas.get(tel);
+  if (conversa) {
+    let ultimaClienteTs = 0;
+    for (const m of conversa.mensagens)
+      if (m.de === 'cliente' && Number(m.ts) > ultimaClienteTs) ultimaClienteTs = Number(m.ts);
+    if (!ultimaClienteTs) return vistasAguardando.get(tel) || 0;
+    ts = Math.min(ts, ultimaClienteTs);
+  }
+  if (ts <= (vistasAguardando.get(tel) || 0)) return vistasAguardando.get(tel) || 0;
+  vistasAguardando.set(tel, ts);
+  try { cacheConversas.ts = 0; } catch (e) {}
+  if (banco) {
+    await garantirVistasAguardando();
+    await banco.query(
+      'INSERT INTO conversas_vistas (telefone, visto_ate_ts, visto_em) VALUES ($1,$2,$3) ' +
+      'ON CONFLICT (telefone) DO UPDATE SET visto_ate_ts = GREATEST(conversas_vistas.visto_ate_ts, EXCLUDED.visto_ate_ts), visto_em = EXCLUDED.visto_em',
+      [tel, ts, Date.now()]);
+  }
+  return ts;
+}
+garantirVistasAguardando();
+garantirCacheModelosPersistente();
 // ===== STATUS DE ENTREGA (ticks estilo WhatsApp) =====
 // Cada mensagem enviada guarda o wamid que a Meta devolve e o status:
 // sent (✓) -> delivered (✓✓ cinza) -> read (✓✓ azul); failed = nao entregou,
@@ -2687,6 +2864,9 @@ function pegarConversa(telefone, nome) {
     const pushOriginal = nova.mensagens.push.bind(nova.mensagens);
     nova.mensagens.push = function (...msgs) {
       const r = pushOriginal(...msgs);
+      // Mensagem nova (cliente ou resposta): a lista nao pode ficar com o
+      // cache de 1,5s mostrando o estado anterior (aguardando/contador).
+      try { cacheConversas.ts = 0; } catch (e) {}
       msgs.forEach(m => {
         if (m.wamid) mensagensPorWamid.set(m.wamid, { telefone: nova.telefone, mensagem: m });
         salvarNoBanco(nova.telefone, nova.nome, m);
@@ -4614,8 +4794,11 @@ if (timerCampanhas.unref) timerCampanhas.unref();
 //     agora. Mensagem de campanha NAO conta como resposta, e resposta
 //     que falhou na entrega tambem nao (o cliente nao recebeu);
 //   aguardando agora = ultima mensagem do cliente sem resposta de
-//     atendimento valida depois dela (campanha ou falha nao limpam),
-//     excluindo conversas fechadas pelo operador;
+//     atendimento valida depois dela (campanha ou falha nao limpam) E
+//     conversa ainda nao aberta desde essa mensagem (abriu, sai da
+//     contagem mesmo sem responder; mensagem nova do cliente volta a
+//     contar), excluindo conversas fechadas pelo operador. Mesma
+//     definicao do botao/badge/lista de aguardando do Atendimento;
 //   primeira resposta = nas conversas cuja primeira mensagem do cliente
 //     cai no periodo, tempo ate a primeira resposta de atendimento
 //     (Guaraci/Robo) depois dela; media e mediana dessas conversas.
@@ -4693,7 +4876,7 @@ async function mapaFechadasRelatorio() {
     return mapa && typeof mapa === 'object' ? mapa : {};
   } catch (e) { return {}; }
 }
-function calcularRelatorio(periodo, agora, fechadas) {
+function calcularRelatorio(periodo, agora, fechadas, vistas) {
   const janela = janelaRelatorio(periodo, agora);
   const inicio = janela.inicio, fim = janela.fim;
   const indiceDiaPorTs = ts => {
@@ -4835,7 +5018,9 @@ function calcularRelatorio(periodo, agora, fechadas) {
       if (diasRespondida.size) resumo.conversasRespondidas++;
     }
     const fechada = !!(fechadas[conversa.telefone] && fechadas[conversa.telefone].fechada);
-    if (!fechada && ultimaClienteTs !== null &&
+    const vistoAteTs = vistas && typeof vistas.get === 'function'
+      ? (vistas.get(conversa.telefone) || 0) : 0;
+    if (!fechada && ultimaClienteTs !== null && vistoAteTs < ultimaClienteTs &&
         (ultimoAtendimentoTs === null || ultimoAtendimentoTs < ultimaClienteTs)) {
       aguardandoLista.push({
         telefone: conversa.telefone, nome: conversa.nome || conversa.telefone,
@@ -4903,8 +5088,9 @@ function calcularRelatorio(periodo, agora, fechadas) {
 }
 async function montarRelatorio(periodo) {
   await garantirCampanhas();
+  await garantirVistasAguardando();
   const fechadas = await mapaFechadasRelatorio();
-  return calcularRelatorio(periodo, Date.now(), fechadas);
+  return calcularRelatorio(periodo, Date.now(), fechadas, vistasAguardando);
 }
 app.get('/api/relatorios', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
@@ -4916,18 +5102,37 @@ app.get('/api/relatorios', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: 'Nao consegui montar o relatorio: ' + e.message }); }
 });
 // Qualidade do numero: mesma consulta da rota existente /api/qualidade.
-let cacheQualidade = { ts: 0, dados: null, pausaAte: 0, erro: '' };
+// Cache persistente no banco (config), igual ao de modelos: sobrevive a
+// restart/deploy/dormida, a tela usa o guardado mesmo vencido e a
+// renovacao vai em segundo plano no maximo 1 vez a cada 30 min. A tela
+// pode perguntar a cada 5 min que a Meta so e consultada nesse ritmo.
+let cacheQualidade = { ts: 0, dados: null, tentativa: 0, pausaAte: 0, erro: '' };
 let buscaQualidadeEmAndamento = null;
-const CACHE_QUALIDADE_MS = 10 * 60 * 1000;
-async function buscarQualidadeNumero() {
-  const agora = Date.now();
-  if (cacheQualidade.dados && agora - cacheQualidade.ts < CACHE_QUALIDADE_MS) return cacheQualidade.dados;
-  if (agora < cacheQualidade.pausaAte) {
-    if (cacheQualidade.dados) return cacheQualidade.dados;
-    throw new Error(cacheQualidade.erro || traduzirErroMeta(80008, ''));
+let promessaCacheQualidade = null;
+const CACHE_QUALIDADE_MS = 30 * 60 * 1000;
+function garantirCacheQualidadePersistente() {
+  if (!promessaCacheQualidade) {
+    promessaCacheQualidade = (async () => {
+      const guardado = await lerConfigCacheMeta('cacheQualidadeNumero');
+      if (guardado && guardado.dados &&
+          ((guardado.ts || 0) >= (cacheQualidade.ts || 0) || !cacheQualidade.dados))
+        cacheQualidade = {
+          ts: guardado.ts || 0, dados: guardado.dados,
+          tentativa: guardado.tentativa || 0,
+          pausaAte: guardado.pausaAte || 0, erro: guardado.erro || ''
+        };
+    })().catch(e => { promessaCacheQualidade = null; console.log('erro carregando cache de qualidade', e.message); });
   }
+  return promessaCacheQualidade;
+}
+async function persistirCacheQualidade() {
+  await gravarConfigCacheMeta('cacheQualidadeNumero', cacheQualidade);
+}
+async function consultarQualidadeMeta() {
   if (buscaQualidadeEmAndamento) return buscaQualidadeEmAndamento;
   buscaQualidadeEmAndamento = (async () => {
+    cacheQualidade.tentativa = Date.now();
+    await persistirCacheQualidade();
     try {
       const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
         '?fields=quality_rating,display_phone_number,messaging_limit_tier',
@@ -4945,19 +5150,45 @@ async function buscarQualidadeNumero() {
         numero: dados.display_phone_number || '',
         limite: dados.messaging_limit_tier || ''
       };
-      cacheQualidade = { ts: Date.now(), dados: resultado, pausaAte: 0, erro: '' };
+      cacheQualidade = { ts: Date.now(), dados: resultado,
+        tentativa: cacheQualidade.tentativa, pausaAte: 0, erro: '' };
+      await persistirCacheQualidade();
       return resultado;
     } catch (e) {
       if ([80007, 80008].includes(Number(e.codigoMeta))) {
-        cacheQualidade.pausaAte = Date.now() + 10 * 60 * 1000;
-        cacheQualidade.erro = e.message;
+        cacheQualidade.pausaAte = Date.now() + PAUSA_LIMITE_META_MS;
+        cacheQualidade.erro = mensagemEsperaMeta(cacheQualidade.pausaAte, e.codigoMeta);
+        await persistirCacheQualidade();
+        if (cacheQualidade.dados) return cacheQualidade.dados;
+        const erro = new Error(cacheQualidade.erro);
+        erro.codigoMeta = e.codigoMeta;
+        throw erro;
       }
+      await persistirCacheQualidade();
       if (cacheQualidade.dados) return cacheQualidade.dados;
       throw e;
     } finally { buscaQualidadeEmAndamento = null; }
   })();
   return buscaQualidadeEmAndamento;
 }
+async function buscarQualidadeNumero() {
+  await garantirCacheQualidadePersistente();
+  const agora = Date.now();
+  if (cacheQualidade.dados) {
+    if (agora - cacheQualidade.ts >= CACHE_QUALIDADE_MS &&
+        agora >= cacheQualidade.pausaAte &&
+        agora - cacheQualidade.tentativa >= TENTATIVA_META_MS)
+      consultarQualidadeMeta().catch(() => {});
+    return cacheQualidade.dados;
+  }
+  if (agora < cacheQualidade.pausaAte) {
+    const erro = new Error(mensagemEsperaMeta(cacheQualidade.pausaAte, 80008));
+    erro.codigoMeta = 80008;
+    throw erro;
+  }
+  return consultarQualidadeMeta();
+}
+garantirCacheQualidadePersistente();
 function numeroCsvRelatorio(v) {
   return v === null || v === undefined ? 'sem dados' : String(v);
 }
@@ -5100,6 +5331,64 @@ app.post('/webhook', (req, res) => {
   } catch (e) { console.log('erro no webhook', e.message); }
 });
 const cacheUrlMidia = new Map(); // id -> {url, mime, ts} (URL da Meta dura ~5 min)
+const buscaMidiaEmAndamento = new Map(); // id -> promessa (cliques repetidos = 1 consulta)
+const erroMidiaCache = new Map(); // id -> {status, mensagem, ate} (expirada nao consulta de novo por 30 min)
+let pausaMidiaMetaAte = 0;
+let promessaPausaMidia = null;
+function garantirPausaMidiaPersistente() {
+  if (!promessaPausaMidia) {
+    promessaPausaMidia = (async () => {
+      const guardado = await lerConfigCacheMeta('pausaMidiaMeta');
+      if (guardado && Number(guardado.pausaAte) > pausaMidiaMetaAte)
+        pausaMidiaMetaAte = Number(guardado.pausaAte);
+    })().catch(() => { promessaPausaMidia = null; });
+  }
+  return promessaPausaMidia;
+}
+async function buscarUrlMidiaMeta(id) {
+  await garantirPausaMidiaPersistente();
+  const agora = Date.now();
+  const info = cacheUrlMidia.get(id);
+  if (info && agora - info.ts <= 4 * 60 * 1000) return info;
+  const erroGuardado = erroMidiaCache.get(id);
+  if (erroGuardado && agora < erroGuardado.ate) {
+    const erro = new Error(erroGuardado.mensagem);
+    erro.status = erroGuardado.status;
+    throw erro;
+  }
+  if (agora < pausaMidiaMetaAte) {
+    const erro = new Error(mensagemEsperaMeta(pausaMidiaMetaAte, 80008));
+    erro.codigoMeta = 80008;
+    throw erro;
+  }
+  if (buscaMidiaEmAndamento.has(id)) return buscaMidiaEmAndamento.get(id);
+  const busca = (async () => {
+    try {
+      const r = await fetch('https://graph.facebook.com/v21.0/' + id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+      const dados = await r.json().catch(() => ({}));
+      if (!r.ok || !dados.url) {
+        const e = dados.error || {};
+        if ([80007, 80008].includes(Number(e.code))) {
+          pausaMidiaMetaAte = Date.now() + PAUSA_LIMITE_META_MS;
+          await gravarConfigCacheMeta('pausaMidiaMeta', { pausaAte: pausaMidiaMetaAte });
+          const erro = new Error(mensagemEsperaMeta(pausaMidiaMetaAte, e.code));
+          erro.codigoMeta = e.code;
+          throw erro;
+        }
+        const expirada = new Error('Essa mídia já expirou na Meta (passou de uns 30 dias) e não dá mais pra baixar. Pede pro cliente mandar de novo.');
+        expirada.status = 410;
+        erroMidiaCache.set(id, { status: 410, mensagem: expirada.message, ate: Date.now() + 30 * 60 * 1000 });
+        throw expirada;
+      }
+      const nova = { url: dados.url, mime: dados.mime_type || '', ts: Date.now() };
+      cacheUrlMidia.set(id, nova);
+      if (cacheUrlMidia.size > 500) cacheUrlMidia.delete(cacheUrlMidia.keys().next().value);
+      return nova;
+    } finally { buscaMidiaEmAndamento.delete(id); }
+  })();
+  buscaMidiaEmAndamento.set(id, busca);
+  return busca;
+}
 const EXTENSAO_MIDIA = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
   'video/mp4': 'mp4', 'video/3gpp': '3gp', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3',
   'audio/mp4': 'm4a', 'audio/amr': 'amr', 'application/pdf': 'pdf' };
@@ -5107,21 +5396,7 @@ app.get('/api/midia/:id', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   const id = String(req.params.id || '').replace(/[^A-Za-z0-9_-]/g, '');
   try {
-    let info = cacheUrlMidia.get(id);
-    if (!info || Date.now() - info.ts > 4 * 60 * 1000) {
-      const r = await fetch('https://graph.facebook.com/v21.0/' + id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-      const dados = await r.json().catch(() => ({}));
-      if (!r.ok || !dados.url) {
-        const e = dados.error || {};
-        if ([80007, 80008].includes(Number(e.code))) throw new Error(traduzirErroMeta(e.code, ''));
-        const expirada = new Error('Essa mídia já expirou na Meta (passou de uns 30 dias) e não dá mais pra baixar. Pede pro cliente mandar de novo.');
-        expirada.status = 410;
-        throw expirada;
-      }
-      info = { url: dados.url, mime: dados.mime_type || '', ts: Date.now() };
-      cacheUrlMidia.set(id, info);
-      if (cacheUrlMidia.size > 500) cacheUrlMidia.delete(cacheUrlMidia.keys().next().value);
-    }
+    const info = await buscarUrlMidiaMeta(id);
     const arquivo = await fetch(info.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
     if (!arquivo.ok) {
       cacheUrlMidia.delete(id);
@@ -5143,7 +5418,8 @@ app.get('/api/midia/:id', async (req, res) => {
   } catch (e) { res.status(e.status || 400).json({ erro: e.message }); }
 });
 let cacheConversas = { ts: 0, json: '', gz: null };
-app.get('/api/conversas', (req, res) => {
+app.get('/api/conversas', async (req, res) => {
+  await garantirVistasAguardando();
   const agora = Date.now();
   if (agora - cacheConversas.ts > 1500) {
     const lista = [...conversas.values()].map(c => {
@@ -5156,7 +5432,7 @@ app.get('/api/conversas', (req, res) => {
       const ultimaClienteTs = clienteTs.length ? clienteTs[clienteTs.length - 1] : null;
       const msgsCliente = c.mensagens.filter(m => m.de === 'cliente');
       const ultimaCliente = msgsCliente.length ? msgsCliente[msgsCliente.length - 1] : null;
-      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaCliente, ultimaClienteTs, clienteTs, operador };
+      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaCliente, ultimaClienteTs, clienteTs, operador, vistoAteTs: vistasAguardando.get(c.telefone) || 0 };
     });
     lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
     cacheConversas = { ts: agora, json: JSON.stringify(lista), gz: null };
@@ -5170,7 +5446,32 @@ app.get('/api/conversas', (req, res) => {
   }
   res.send(cacheConversas.json);
 });
-app.get('/api/conversas/:telefone', (req, res) => res.json(conversas.get(req.params.telefone) || { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] }));
+app.get('/api/conversas/:telefone', async (req, res) => {
+  await garantirVistasAguardando();
+  const conversa = conversas.get(req.params.telefone) ||
+    { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] };
+  res.json(Object.assign({}, conversa, { vistoAteTs: vistasAguardando.get(req.params.telefone) || 0 }));
+});
+// Abriu a conversa: registra no servidor ate qual mensagem do cliente ele
+// ja viu, pra ela sair do "aguardando" no notebook e no celular igual.
+// Aceita uma conversa ou um lote (sincronizacao do que ja foi aberto
+// neste aparelho antes desta versao). Nao envia mensagem nenhuma.
+app.post('/api/conversa-vista', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    await garantirVistasAguardando();
+    const corpo = req.body || {};
+    const itens = Array.isArray(corpo.vistas) ? corpo.vistas.slice(0, 500)
+      : [{ telefone: corpo.telefone, vistoAteTs: corpo.vistoAteTs }];
+    const vistas = {};
+    for (const item of itens) {
+      if (!item) continue;
+      const tel = String(item.telefone || '').replace(/\D/g, '');
+      if (tel) vistas[tel] = await registrarVistaAguardando(tel, item.vistoAteTs);
+    }
+    res.json({ ok: true, vistas: vistas });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
 async function enviarWhats(payload) {
   const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const dados = await r.json().catch(() => ({}));
@@ -5483,11 +5784,20 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     const restauradas = await restaurarBackup(backup);
     // Recarrega a memoria do painel a partir do banco restaurado.
     conversas.clear(); mensagensPorWamid.clear(); cacheConversas = { ts: 0, json: '', gz: null };
+    vistasAguardando.clear(); promessaVistas = null;
+    cacheModelos = { ts: 0, lista: [], tentativa: 0, pausaAte: 0, erro: '' };
+    promessaCacheModelos = null; avisoModelosMeta = null;
+    cacheQualidade = { ts: 0, dados: null, tentativa: 0, pausaAte: 0, erro: '' };
+    promessaCacheQualidade = null;
+    pausaMidiaMetaAte = 0; promessaPausaMidia = null;
     fichasContatos.clear(); promessaFichas = null;
     roboEstados.clear(); promessaRobo = null;
     campanhasMem.clear(); campanhaPorWamid.clear(); optoutMem.clear(); promessaCampanhas = null;
     promessaAssinatura = null;
     await carregarBanco();
+    await garantirVistasAguardando();
+    await garantirCacheModelosPersistente();
+    await garantirCacheQualidadePersistente();
     res.json({ ok: true, restauradas: restauradas, backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
   } catch (e) {
     res.status(400).json({ erro: 'Não restaurei nada (o banco ficou como estava): ' + e.message });
@@ -5559,7 +5869,13 @@ app.get('/api/qualidade', async (req, res) => {
 });
 app.get('/api/modelos', async (req, res) => {
   try {
-    res.json(await buscarModelosMeta(req.query.atualizar === '1'));
+    const lista = await buscarModelosMeta(req.query.atualizar === '1');
+    // Atualizar manual que nao pode consultar (limite/pausa) mantem a
+    // lista e avisa de forma discreta, sem travar o envio.
+    if (req.query.atualizar === '1' && avisoModelosMeta &&
+        Date.now() - avisoModelosMeta.ts < 15000)
+      res.set('X-Aviso-Modelos', encodeURIComponent(avisoModelosMeta.texto));
+    res.json(lista);
   } catch (e) { res.status(400).json({ erro: erroEnvioModelo(e) }); }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
@@ -5982,6 +6298,8 @@ arrastandoTel='';carregarFunil()})});}
 ${JS_BALAO}
 async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
+const ultimaClienteFunil=c.mensagens.filter(function(m){return m.de==='cliente'}).pop();
+if(ultimaClienteFunil&&ultimaClienteFunil.ts>(c.vistoAteTs||0)&&window.__vistaFunil!==chatAtual+':'+ultimaClienteFunil.ts){window.__vistaFunil=chatAtual+':'+ultimaClienteFunil.ts;fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,vistoAteTs:ultimaClienteFunil.ts})}).catch(function(){})}
 const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
 const bFunil=document.getElementById('msgsFunil'),trocaChatFunil=assinaturaChat.split(':')[0]!==chatAtual,estavaNoFimFunil=bFunil.scrollHeight-bFunil.scrollTop-bFunil.clientHeight<120,totalAnteriorFunil=trocaChatFunil?0:(Number(assinaturaChat.split(':')[1])||0),novasClienteFunil=c.mensagens.slice(totalAnteriorFunil).filter(function(m){return m.de==='cliente'}).length;
 if(a!==assinaturaChat){assinaturaChat=a;const rolagemFunil=bFunil.scrollTop;bFunil.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
@@ -6618,7 +6936,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <p id="relatorioPeriodoTexto">Carregando os números...</p>
 <div class="gradeNumeros" id="gradeRelatorios"></div></div>
 <div class="cartaoTela"><h2>Aguardando resposta agora</h2>
-<p>Quem mandou a última mensagem e ainda não teve resposta de atendimento (as mais antigas primeiro). Toca numa conversa para abrir no Atendimento.</p>
+<p>Quem mandou a última mensagem, ainda não foi aberto desde então e não teve resposta de atendimento (as mais antigas primeiro). Abriu a conversa, ela sai daqui mesmo sem responder; se o cliente mandar outra mensagem, volta. Toca numa conversa para abrir no Atendimento.</p>
 <div id="relatorioAguardando"><p>Carregando...</p></div></div>
 <div class="cartaoTela"><h2>Por dia</h2>
 <p>Conversas novas e respondidas por dia, com as mensagens recebidas e enviadas (horário de Brasília).</p>
@@ -6640,7 +6958,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <li><b>Período:</b> dias de calendário no horário de Brasília, incluindo hoje, até agora (Hoje, últimos 7 ou últimos 30 dias).</li>
 <li><b>Conversa nova:</b> a primeira mensagem registrada da conversa (do cliente ou do painel) caiu no período.</li>
 <li><b>Respondida:</b> o cliente mandou mensagem no período e houve resposta de atendimento (Guaraci ou Robô, que não falhou) depois dela. Mensagem de campanha e resposta que falhou não contam como resposta.</li>
-<li><b>Aguardando agora:</b> a última mensagem do cliente ainda não teve resposta de atendimento depois dela, fora as conversas fechadas. É uma foto de agora, igual em qualquer período.</li>
+<li><b>Aguardando agora:</b> a última mensagem do cliente ainda não teve resposta de atendimento depois dela e a conversa ainda não foi aberta desde essa mensagem, fora as conversas fechadas. Abriu, sai da contagem mesmo sem responder; mensagem nova do cliente volta a contar. É o mesmo número do botão Aguardando resposta do Atendimento, uma foto de agora, igual em qualquer período.</li>
 <li><b>Tempo de primeira resposta:</b> nas conversas em que a primeira mensagem do cliente caiu no período, o tempo até a primeira resposta de atendimento. Se nenhuma conversa assim foi respondida, aparece “sem dados”.</li>
 <li><b>Mensagens enviadas:</b> tudo que o painel registrou como enviado no período, incluindo as que falharam (o número de falhas aparece junto).</li>
 <li><b>Por operador:</b> Guaraci, Robô e Campanha. Mensagens antigas de outro operador ou sem registro contam como Guaraci.</li>
@@ -6789,7 +7107,21 @@ Oi, tudo bem?</div>
 const OPERADOR='${req.operador}';
 let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
 let filtroAguardando=false;
-function conversaAguardando(c){return !!(c&&c.ultima&&c.ultima.de==='cliente'&&!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada))}
+/* Aguardando = cliente mandou a ultima mensagem, sem resposta depois, e
+   a conversa ainda NAO foi aberta desde essa mensagem. Abriu, sai da
+   lista e o numero diminui na hora, mesmo sem responder; mensagem nova
+   do cliente volta a contar. O "ja aberta" vem do servidor
+   (c.vistoAteTs, tabela conversas_vistas), igual no notebook e no
+   celular; vistasLocais guarda o que acabou de abrir aqui pra tela
+   reagir na hora, antes da proxima atualizacao da lista. */
+let vistasLocais={};
+function vistoAteConversa(c){return Math.max(Number(c&&c.vistoAteTs)||0,vistasLocais[c.telefone]||0)}
+function conversaAguardando(c){if(!c||!c.ultima||c.ultima.de!=='cliente')return false;if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;return vistoAteConversa(c)<(c.ultimaClienteTs||c.ultima.ts)}
+function marcarConversaVista(tel,tsCliente){if(!tel||!tsCliente)return false;const item=listaAtual.find(function(c){return c.telefone===tel});const jaVisto=Math.max(vistasLocais[tel]||0,item?Number(item.vistoAteTs)||0:0);if(jaVisto>=tsCliente)return false;vistasLocais[tel]=tsCliente;if(item)item.vistoAteTs=tsCliente;fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,vistoAteTs:tsCliente})}).catch(function(){});try{assinaturaLista=''}catch(e){}desenharLista(listaAtual);atualizarBadgeMenu();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();return true}
+/* Conversas que ele ja tinha aberto neste aparelho antes desta versao
+   (registro local de lidas) sobem pro servidor uma vez, pra numeracao
+   ficar exata em todo lugar sem ele precisar abrir tudo de novo. */
+function sincronizarVistasLocais(lista){const lidas=lidasConversas(),pendentes=[];(lista||[]).forEach(function(c){const vistoServidor=c.vistoAteTs||0;if((vistasLocais[c.telefone]||0)>vistoServidor)c.vistoAteTs=vistasLocais[c.telefone];const ts=c.ultimaClienteTs;if(ts&&(lidas[c.telefone]||0)>=ts&&vistoServidor<ts){vistasLocais[c.telefone]=ts;c.vistoAteTs=ts;pendentes.push({telefone:c.telefone,vistoAteTs:ts})}});if(pendentes.length){fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vistas:pendentes})}).catch(function(){});try{assinaturaLista=''}catch(e){}}}
 function alternarFiltroAguardando(){filtroAguardando=!filtroAguardando;assinaturaLista='';desenharLista(listaAtual)}
 function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;assinaturaLista=''}}
 /* Preferencia da esquerda e SO do menu Vivaz House (chave nova). A chave
@@ -7123,6 +7455,7 @@ if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textConte
 if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
 async function carregarModelos(atualizar){try{const r=await fetch('/api/modelos'+(atualizar?'?atualizar=1':'')),lista=await r.json();
 if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos();
+const avisoModelos=r.headers.get('x-aviso-modelos');if(atualizar&&avisoModelos&&typeof avisoEmbaixo==='function')avisoEmbaixo(decodeURIComponent(avisoModelos));
 if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
 if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}
 if(modeloCampanhaEscolhido){const k=modelosLista.findIndex(function(m){return m.nome===modeloCampanhaEscolhido});if(k>=0)modeloCampanhaObj=modelosLista[k]}}
@@ -7139,13 +7472,13 @@ const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, mui
 const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));el.textContent='Qualidade do número: '+rotuloQ;const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
 }catch(e){
 if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ buscando...';
-if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},30000);
+if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},5*60*1000);
 }}
 function tocarSirene(){/* sirene desativada a pedido do Guaraci em 30/12/2026 */return}
 function testarSirene(){alert('Sirene desativada. O painel nao toca mais esse som.')} 
 function verificarSirene(){const arq=arquivadasConversas();
 const tarefaVencida=Object.values(cacheFechadas).some(function(f){return f.fechada&&f.tarefa&&f.quando&&f.quando<=Date.now()});
-const atrasada=tarefaVencida||listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000});
+const atrasada=tarefaVencida||listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&Math.max(lidasConversas()[c.telefone]||0,vistoAteConversa(c))<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000});
 if(atrasada&&Date.now()-ultimaSirene>30*1000){ultimaSirene=Date.now();tocarSirene()}}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
@@ -7217,7 +7550,7 @@ lista=await r.json();
 if(r.status===401){location.href='/login';return}
 if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
 }finally{if(timer)clearTimeout(timer)}
-listaAtual=lista;window.__listaConversasCarregada=true;if(typeof window.processarNotificacoesPC==='function')window.processarNotificacoesPC(lista);atualizarBotoesFechadas();desenharLista(lista);
+listaAtual=lista;sincronizarVistasLocais(lista);window.__listaConversasCarregada=true;if(typeof window.processarNotificacoesPC==='function')window.processarNotificacoesPC(lista);atualizarBotoesFechadas();desenharLista(lista);atualizarBadgeMenu();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();
 }catch(e){
 assinaturaLista='';
 const el=document.getElementById('lista');
@@ -7241,7 +7574,7 @@ const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(Array.isArray(c.clienteTs)?c.clienteTs.length:0)+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(Array.isArray(c.clienteTs)?c.clienteTs.length:0)+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -7249,9 +7582,10 @@ let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[i
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
-const qtdNaoLidas=c.telefone===atual?0:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>(lidas[c.telefone]||0)}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>(lidas[c.telefone]||0)?1:0));
+const vistoAteItem=Math.max(lidas[c.telefone]||0,vistoAteConversa(c));
+const qtdNaoLidas=c.telefone===atual?0:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>vistoAteItem}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>vistoAteItem?1:0));
 const naoLida=qtdNaoLidas>0;
-const atrasada=c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
+const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
 return '<div class="item" data-telefone="'+esc(c.telefone)+'" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
@@ -7276,6 +7610,8 @@ const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
+const ultimaClienteAberta=c.mensagens.filter(function(m){return m.de==='cliente'}).pop();
+if(ultimaClienteAberta)marcarConversaVista(tel,ultimaClienteAberta.ts);
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
 const bMsgs=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,totalAnterior=trocaConversa?0:(Number(assinaturaAtual.split(':')[1])||0),novasCliente=c.mensagens.slice(totalAnterior).filter(function(m){return m.de==='cliente'}).length;
 if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop;
