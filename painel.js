@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-graves-auditoria-1';
+const VERSAO_PAINEL = '2026-12-31-descer-mensagem-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6122,7 +6122,7 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}
+const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;height:auto;border-radius:6px;display:block}#msgs,#msgsFunil{overflow-anchor:none}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}
 .balao.comReacao{margin-bottom:15px}
 .assinaturaBalao{font-size:.85em;color:#667781;line-height:1.35;margin-bottom:2px}
 .reacaoBalao{position:absolute;bottom:-11px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:1px 6px;font-size:13px;line-height:1.35;box-shadow:0 1px 2px rgba(11,20,26,.2);z-index:2}
@@ -6439,6 +6439,42 @@ var estadosSetaDescer={};
 function caixaEstaNoFim(caixa){
   return caixa.scrollHeight-caixa.scrollTop-caixa.clientHeight<80;
 }
+// Desce pra ultima mensagem e CONFIRMA depois que o layout assenta.
+// No celular a conversa fica escondida enquanto ele esta na lista
+// (display:none zera scrollTop/clientHeight) e a transicao/teclado
+// mudam a altura depois do primeiro scroll: sem reconfirmar no
+// proximo frame e alguns ms depois, a tela parava la em cima.
+// Se ele rolar pra cima nesse meio-tempo (querFim=false), cancela.
+function descerProFim(caixa){
+  if(!caixa)return;
+  const estado=Object.values(estadosSetaDescer).find(function(e){return e.caixa===caixa});
+  const token=estado?++estado.tokenDescer:0;
+  if(estado)estado.querFim=true;
+  const aplicar=function(){
+    if(estado&&(estado.tokenDescer!==token||!estado.querFim))return;
+    caixa.scrollTop=caixa.scrollHeight;
+  };
+  aplicar();
+  if(window.requestAnimationFrame)requestAnimationFrame(function(){aplicar();requestAnimationFrame(aplicar)});
+  setTimeout(aplicar,60);
+  setTimeout(aplicar,300);
+}
+// Ancora pra quem esta lendo historico: guarda qual balao esta no
+// topo da tela e o deslocamento, pra re-render/midia carregando
+// nao empurrar a leitura pra cima nem pra baixo.
+function capturarAncoraRolagem(caixa){
+  const baloes=caixa.querySelectorAll('.balao');
+  for(let i=0;i<baloes.length;i++){
+    if(baloes[i].offsetTop+baloes[i].offsetHeight>caixa.scrollTop)
+      return {idx:i,delta:caixa.scrollTop-baloes[i].offsetTop};
+  }
+  return null;
+}
+function restaurarAncoraRolagem(caixa,ancora,rolagemAntiga){
+  const baloes=caixa.querySelectorAll('.balao');
+  if(ancora&&baloes[ancora.idx])caixa.scrollTop=Math.max(0,baloes[ancora.idx].offsetTop+ancora.delta);
+  else caixa.scrollTop=rolagemAntiga||0;
+}
 function pintarSetaDescer(estado){
   const mostrar=!!(estado.ativo&&!caixaEstaNoFim(estado.caixa));
   estado.botao.style.display=mostrar?'flex':'none';
@@ -6456,17 +6492,34 @@ function instalarSetaDescer(idCaixa,idBotao){
   if(estadosSetaDescer[idCaixa])return estadosSetaDescer[idCaixa];
   const caixa=document.getElementById(idCaixa),botao=document.getElementById(idBotao);
   if(!caixa||!botao)return null;
-  const estado={caixa:caixa,botao:botao,novas:0,total:null,ativo:false};
+  const estado={caixa:caixa,botao:botao,novas:0,total:null,ativo:false,querFim:true,tokenDescer:0};
   estadosSetaDescer[idCaixa]=estado;
   caixa.addEventListener('scroll',function(){
+    // Rolou pra cima pra ler historico: nao arrastar de volta.
+    // Voltou pro fim (ou quase): mensagem nova desce junto.
+    estado.querFim=caixa.scrollHeight-caixa.scrollTop-caixa.clientHeight<120;
     if(caixaEstaNoFim(caixa))estado.novas=0;
     pintarSetaDescer(estado);
   });
+  // Foto/video carregando depois do render muda a altura da conversa
+  // e empurrava a ultima mensagem pra fora da tela (parecia que a
+  // tela subia sozinha). Se ele esta no fim, desce junto; se esta
+  // lendo historico e a midia esta acima da tela, compensa a altura.
+  const midiaCarregou=function(e){
+    const alvo=e.target;
+    if(!alvo||(alvo.tagName!=='IMG'&&alvo.tagName!=='VIDEO'))return;
+    if(estado.querFim)descerProFim(caixa);
+    else if(alvo.offsetTop+alvo.offsetHeight<=caixa.scrollTop)caixa.scrollTop+=alvo.offsetHeight;
+  };
+  caixa.addEventListener('load',midiaCarregou,true);
+  caixa.addEventListener('loadedmetadata',midiaCarregou,true);
   botao.addEventListener('click',function(){
     estado.novas=0;
     fecharSeletorReacao();
+    estado.querFim=true;
     if(caixa.scrollTo)caixa.scrollTo({top:caixa.scrollHeight,behavior:'smooth'});
     else caixa.scrollTop=caixa.scrollHeight;
+    setTimeout(function(){if(estado.querFim)caixa.scrollTop=caixa.scrollHeight},350);
     pintarSetaDescer(estado);
   });
   pintarSetaDescer(estado);
@@ -6485,6 +6538,8 @@ function sincronizarSetaDescer(idCaixa,idBotao,total,opcoes){
     estado.novas+=typeof opcoes.novas==='number'?opcoes.novas:total-estado.total;
   }
   if(opcoes.foiProFim||caixaEstaNoFim(estado.caixa))estado.novas=0;
+  if(opcoes.foiProFim){estado.querFim=true;descerProFim(estado.caixa)}
+  else estado.querFim=caixaEstaNoFim(estado.caixa);
   estado.total=total;
   pintarSetaDescer(estado);
 }
@@ -6493,6 +6548,34 @@ function desativarSetaDescer(idCaixa){
   if(estado){estado.ativo=false;estado.novas=0;pintarSetaDescer(estado);return}
   const botao=document.querySelector('.btnDescerFim');
   if(botao)botao.style.display='none';
+}
+// ===== Ligar pro cliente (ligacao telefonica comum, link tel:) =====
+// Nao e chamada de voz da API oficial: tocou, o aparelho/computador
+// liga pro numero do cliente pelo discador dele, igual tocar pra
+// ligar no WhatsApp. Normaliza pra +55 DDD numero sem duplicar o 55;
+// grupo/sem numero valido esconde o botao.
+function numeroParaLigar(tel){
+  const bruto=String(tel||'').trim();
+  if(!bruto||bruto.includes('@'))return '';
+  let d=bruto.replace(/\\D/g,'');
+  if(d.startsWith('00'))d=d.slice(2);
+  if(d.length===10||d.length===11)d='55'+d;
+  if(!(d.length===12||d.length===13)||!d.startsWith('55'))return '';
+  const ddd=Number(d.slice(2,4)),assinante=d.slice(4);
+  if(ddd<11||ddd>99)return '';
+  if(assinante.length===9&&assinante[0]!=='9')return '';
+  if(assinante.length!==8&&assinante.length!==9)return '';
+  return '+'+d;
+}
+function atualizarBotaoLigar(tel){
+  const btn=document.getElementById('btnLigarCliente');
+  if(!btn)return;
+  const numero=numeroParaLigar(tel);
+  if(!numero){btn.style.display='none';btn.removeAttribute('href');return}
+  btn.href='tel:'+numero;
+  btn.title='Ligar pra '+numero;
+  btn.setAttribute('aria-label','Ligar pro cliente '+numero);
+  btn.style.display='inline-flex';
 }
 // SEM recarga automatica por versao: recarregar em loop no PWA do
 // iOS pode deixar a tela branca. Pagina nova chega pelos headers
@@ -6614,21 +6697,22 @@ localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
 fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})}).catch(function(){});
 arrastandoTel='';carregarFunil()})});}
 ${JS_BALAO}
-async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
+async function carregarChatFunil(forcarFim){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
 const ultimaClienteFunil=c.mensagens.filter(function(m){return m.de==='cliente'}).pop();
 if(ultimaClienteFunil&&ultimaClienteFunil.ts>(c.vistoAteTs||0)&&window.__vistaFunil!==chatAtual+':'+ultimaClienteFunil.ts){window.__vistaFunil=chatAtual+':'+ultimaClienteFunil.ts;fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,vistoAteTs:ultimaClienteFunil.ts})}).catch(function(){})}
 const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
-const bFunil=document.getElementById('msgsFunil'),trocaChatFunil=assinaturaChat.split(':')[0]!==chatAtual,estavaNoFimFunil=bFunil.scrollHeight-bFunil.scrollTop-bFunil.clientHeight<120,totalAnteriorFunil=trocaChatFunil?0:(Number(assinaturaChat.split(':')[1])||0),novasClienteFunil=c.mensagens.slice(totalAnteriorFunil).filter(function(m){return m.de==='cliente'}).length;
-if(a!==assinaturaChat){assinaturaChat=a;const rolagemFunil=bFunil.scrollTop;bFunil.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
-bFunil.scrollTop=(trocaChatFunil||estavaNoFimFunil)?bFunil.scrollHeight:rolagemFunil;}
-sincronizarSetaDescer('msgsFunil','btnDescerFimFunil',c.mensagens.length,{trocaConversa:trocaChatFunil,foiProFim:trocaChatFunil||estavaNoFimFunil,novas:novasClienteFunil});}
+const bFunil=document.getElementById('msgsFunil'),trocaChatFunil=assinaturaChat.split(':')[0]!==chatAtual,estavaNoFimFunil=bFunil.scrollHeight-bFunil.scrollTop-bFunil.clientHeight<120,totalAnteriorFunil=trocaChatFunil?0:(Number(assinaturaChat.split(':')[1])||0),novasClienteFunil=c.mensagens.slice(totalAnteriorFunil).filter(function(m){return m.de==='cliente'}).length,foiProFimFunil=trocaChatFunil||!!forcarFim||estavaNoFimFunil;
+if(a!==assinaturaChat){assinaturaChat=a;const rolagemFunil=bFunil.scrollTop,ancoraFunil=foiProFimFunil?null:capturarAncoraRolagem(bFunil);bFunil.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
+if(foiProFimFunil)descerProFim(bFunil);else restaurarAncoraRolagem(bFunil,ancoraFunil,rolagemFunil);}
+else if(foiProFimFunil)descerProFim(bFunil);
+sincronizarSetaDescer('msgsFunil','btnDescerFimFunil',c.mensagens.length,{trocaConversa:trocaChatFunil,foiProFim:foiProFimFunil,novas:novasClienteFunil});}
 function abrirCliente(t){chatAtual=t;assinaturaChat='';document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
 function fecharChatFunil(){chatAtual='';desativarSetaDescer('msgsFunil');document.getElementById('modalChat').style.display='none';carregarFunil()}
 document.getElementById('modalChat').addEventListener('click',function(e){if(e.target===this)fecharChatFunil()});
 async function enviarFunil(){const texto=document.getElementById('textoFunil').value.trim();if(!chatAtual||!texto)return;
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})})).json();
-if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil()}
+if(d.erro)return alert(d.erro);document.getElementById('textoFunil').value='';carregarChatFunil(true)}
 carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><style>
@@ -7138,6 +7222,9 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
+#btnLigarCliente{display:none;align-items:center;justify-content:center;width:38px;height:38px;flex:0 0 38px;border-radius:50%;color:#128c4a;background:rgba(37,211,102,.14);text-decoration:none;margin-left:2px}
+#btnLigarCliente:active{background:rgba(37,211,102,.3)}
+#btnLigarCliente svg{width:20px;height:20px;fill:currentColor}
 /* ===== Celular so Atendimento (pedido do Guaraci): menu inferior e
    outras telas somem no mobile; notebook continua completo. ===== */
 @media(max-width:768px){
@@ -7169,7 +7256,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 </div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span><a id="btnLigarCliente" href="#" aria-label="Ligar pro cliente" title="Ligar pro cliente"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1C10.4 21 3 13.6 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2z"/></svg></a></span>
 </div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
@@ -7937,7 +8024,7 @@ ${JS_BALAO}
 let assinaturaAtual='';
 async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;try{atualizarAbinhas()}catch(e){}
 const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
-document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
+document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;atualizarBotaoLigar(c.telefone||tel);
 const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
@@ -7945,11 +8032,12 @@ if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConv
 const ultimaClienteAberta=c.mensagens.filter(function(m){return m.de==='cliente'}).pop();
 if(ultimaClienteAberta)marcarConversaVista(tel,ultimaClienteAberta.ts);
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
-const bMsgs=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,totalAnterior=trocaConversa?0:(Number(assinaturaAtual.split(':')[1])||0),novasCliente=c.mensagens.slice(totalAnterior).filter(function(m){return m.de==='cliente'}).length;
-if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop;
+const bMsgs=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,totalAnterior=trocaConversa?0:(Number(assinaturaAtual.split(':')[1])||0),novasCliente=c.mensagens.slice(totalAnterior).filter(function(m){return m.de==='cliente'}).length,aberturaDireta=marcar!==false,foiProFim=trocaConversa||aberturaDireta||estavaNoFim;
+if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop,ancoraMsgs=foiProFim?null:capturarAncoraRolagem(bMsgs);
 assinaturaAtual=a;bMsgs.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
-bMsgs.scrollTop=(trocaConversa||estavaNoFim)?bMsgs.scrollHeight:rolagem}
-sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:trocaConversa,foiProFim:trocaConversa||estavaNoFim,novas:novasCliente});
+if(foiProFim)descerProFim(bMsgs);else restaurarAncoraRolagem(bMsgs,ancoraMsgs,rolagem)}
+else if(foiProFim)descerProFim(bMsgs);
+sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:trocaConversa,foiProFim:foiProFim,novas:novasCliente});
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
 const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
@@ -8170,7 +8258,7 @@ setInterval(function(){carregarLista();if(atual&&!document.hidden)abrir(atual,fa
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
+function voltarParaLista(){atualizarBotaoLigar('');desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
