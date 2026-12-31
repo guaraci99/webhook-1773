@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-reacao-assinatura-1';
+const VERSAO_PAINEL = '2026-12-30-seta-descer-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -5026,15 +5026,17 @@ const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px
 .balao.comReacao{margin-bottom:15px}
 .reacaoBalao{position:absolute;bottom:-11px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:1px 6px;font-size:13px;line-height:1.35;box-shadow:0 1px 2px rgba(11,20,26,.2);z-index:2}
 .cliente .reacaoBalao{left:8px}.eu .reacaoBalao{right:8px}
-.btnReagir{position:absolute;top:-13px;width:28px;height:28px;padding:0;border:1px solid #e9edef;border-radius:50%;background:#fff;font-size:14px;line-height:1;cursor:pointer;box-shadow:0 1px 3px rgba(11,20,26,.22);opacity:0;transition:opacity .15s;z-index:3}
-.cliente .btnReagir{right:-10px}.eu .btnReagir{left:-10px}
-.balao:hover .btnReagir,.btnReagir:focus-visible{opacity:1}
-@media (hover:none){.btnReagir{opacity:.6}}
 #seletorReacao{position:fixed;z-index:60;display:flex;align-items:center;gap:2px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:5px 8px;box-shadow:0 8px 28px rgba(11,20,26,.28)}
 #seletorReacao button{border:0;background:transparent;font-size:22px;line-height:1;padding:5px;cursor:pointer;border-radius:50%}
 #seletorReacao button:hover{background:#ffe4e6;transform:scale(1.15)}
 #seletorReacao button.atual{background:#ffe4e6;outline:2px solid #dc2626}
-#seletorReacao .tirarReacao{font-size:13px;font-weight:700;color:#b91c1c;padding:7px 9px;border-radius:999px}`;
+#seletorReacao .tirarReacao{font-size:13px;font-weight:700;color:#b91c1c;padding:7px 9px;border-radius:999px}
+.areaMsgs{flex:1;display:flex;flex-direction:column;position:relative;min-height:0}
+.btnDescerFim{position:absolute;right:16px;bottom:16px;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:#fff;color:#3b4a54;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(11,20,26,.28),0 0 0 1px rgba(11,20,26,.04);z-index:5}
+.btnDescerFim:hover{background:#f5f6f6}
+.btnDescerFim svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.seloNovasFim{position:absolute;top:-7px;right:-5px;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:999px;background:#dc2626;color:#fff;font-size:11.5px;font-weight:700;line-height:20px;text-align:center;box-shadow:0 1px 3px rgba(11,20,26,.3);pointer-events:none}
+body.sem-conversa .btnDescerFim{display:none!important}`;
 const JS_BALAO = `function tsBalao(m){
   const candidatos=[m.ts,m.criado_em,m.created_at,m.data,m.hora,m.statusTs];
   for(let i=0;i<candidatos.length;i++){
@@ -5072,13 +5074,16 @@ function seloReacaoBalao(m){
   if(m.reacaoOperador)partes.push('<span title="Sua reação">'+esc(m.reacaoOperador)+'</span>');
   return partes.length?'<span class="reacaoBalao">'+partes.join('')+'</span>':'';
 }
-function botaoReagirBalao(m){
+// Sem icone permanente na bolha (igual WhatsApp): os dados da reacao
+// vao escondidos no proprio balao e a barrinha so abre no clique
+// (desktop) ou no toque longo (celular).
+function atributosBalao(m){
   if(!m.wamid||m.status==='failed')return '';
-  return '<button type="button" class="btnReagir" title="Reagir com emoji" aria-label="Reagir com emoji" data-wamid="'+esc(m.wamid)+'" data-reacao="'+esc(m.reacaoOperador||'')+'" onclick="abrirSeletorReacao(event,this)">🙂</button>';
+  return ' data-wamid="'+esc(m.wamid)+'" data-reacao="'+esc(m.reacaoOperador||'')+'"';
 }
 function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
-  const rodape=rodapeBalao(m)+seloReacaoBalao(m)+botaoReagirBalao(m);
+  const rodape=rodapeBalao(m)+seloReacaoBalao(m);
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+rodape;
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto)+rodape;
   if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto)+rodape;
@@ -5093,23 +5098,25 @@ function telefoneDaConversaAberta(){
   return campo?campo.value.trim():'';
 }
 function fecharSeletorReacao(){const s=document.getElementById('seletorReacao');if(s)s.remove();reacaoAlvo=null}
-function abrirSeletorReacao(ev,btn){
+function abrirSeletorReacao(ev,balao){
   if(ev){ev.stopPropagation();ev.preventDefault()}
-  const wamid=btn&&btn.dataset?btn.dataset.wamid:'';
+  const wamid=balao&&balao.dataset?balao.dataset.wamid:'';
   if(!wamid)return;
   const jaAberto=document.getElementById('seletorReacao');
   if(jaAberto&&reacaoAlvo&&reacaoAlvo.wamid===wamid){fecharSeletorReacao();return}
   fecharSeletorReacao();
-  reacaoAlvo={wamid:wamid,telefone:telefoneDaConversaAberta(),atual:(btn.dataset.reacao||'')};
+  reacaoAlvo={wamid:wamid,telefone:telefoneDaConversaAberta(),atual:(balao.dataset.reacao||'')};
   const emojis=['❤️','👍','😂','😮','😢','🙏'];
   const caixa=document.createElement('div');caixa.id='seletorReacao';
   caixa.innerHTML=emojis.map(function(e){
     return '<button type="button" class="'+(e===reacaoAlvo.atual?'atual':'')+'" title="Reagir com '+e+'" onclick="enviarReacao(this.textContent)">'+e+'</button>';
   }).join('')+(reacaoAlvo.atual?'<button type="button" class="tirarReacao" onclick="enviarReacao()">Remover</button>':'');
   document.body.appendChild(caixa);
-  const r=btn.getBoundingClientRect(),largura=caixa.offsetWidth,altura=caixa.offsetHeight;
+  const r=balao.getBoundingClientRect(),largura=caixa.offsetWidth,altura=caixa.offsetHeight;
   let x=Math.min(Math.max(8,r.left+r.width/2-largura/2),window.innerWidth-largura-8);
-  let y=r.top-altura-8;if(y<8)y=r.bottom+8;
+  let y=r.top-altura-8;
+  if(y<8)y=Math.min(r.top+8,window.innerHeight-altura-8);
+  if(y<8)y=8;
   caixa.style.left=x+'px';caixa.style.top=y+'px';
 }
 async function enviarReacao(emoji){
@@ -5126,22 +5133,112 @@ async function enviarReacao(emoji){
   try{if(typeof abrir==='function'&&alvo.telefone){abrir(alvo.telefone,false);return}}catch(e){}
   try{if(typeof carregarChatFunil==='function')carregarChatFunil()}catch(e){}
 }
+// Reagir igual ao WhatsApp, sem icone parado na bolha:
+// - desktop (mouse): clicar na mensagem abre a barrinha de emojis;
+// - celular (toque): so o toque longo abre; toque simples e rolar a
+//   conversa nao abrem nada sem querer.
+// Tocar fora, rolar a conversa ou escolher o emoji fecha a barrinha.
+var ignorarCliqueReacao=false;
+function ehAparelhoDeToque(){
+  try{return !!(window.matchMedia&&window.matchMedia('(hover: none)').matches)}catch(e){return false}
+}
+function balaoReagivelDe(alvo){
+  if(!alvo||!alvo.closest)return null;
+  if(alvo.closest('#seletorReacao,audio,video,a,button,input,textarea,select'))return null;
+  const balao=alvo.closest('.balao');
+  return balao&&balao.dataset&&balao.dataset.wamid?balao:null;
+}
 document.addEventListener('click',function(e){
-  if(!e.target.closest('#seletorReacao,.btnReagir'))fecharSeletorReacao();
+  if(ignorarCliqueReacao){ignorarCliqueReacao=false;return}
+  if(e.target.closest&&e.target.closest('#seletorReacao'))return;
+  const balao=ehAparelhoDeToque()?null:balaoReagivelDe(e.target);
+  if(balao){
+    try{const sel=window.getSelection?String(window.getSelection()):'';if(sel) {fecharSeletorReacao();return}}catch(err){}
+    abrirSeletorReacao(e,balao);return;
+  }
+  fecharSeletorReacao();
 });
 document.addEventListener('keydown',function(e){if(e.key==='Escape')fecharSeletorReacao()});
+// Rolar a conversa fecha a barrinha (capture pega a rolagem interna).
+document.addEventListener('scroll',function(){fecharSeletorReacao()},true);
 // Toque longo na mensagem abre o seletor (igual segurar no WhatsApp).
 var timerToqueLongo=null;
 document.addEventListener('pointerdown',function(e){
-  const balao=e.target.closest?e.target.closest('.balao'):null;
-  const btn=balao?balao.querySelector('.btnReagir'):null;
-  if(!btn||e.target.closest('.btnReagir,#seletorReacao,audio,video,a,button'))return;
+  const balao=balaoReagivelDe(e.target);
+  if(!balao)return;
   clearTimeout(timerToqueLongo);
-  timerToqueLongo=setTimeout(function(){abrirSeletorReacao(null,btn)},550);
+  timerToqueLongo=setTimeout(function(){
+    ignorarCliqueReacao=true;
+    abrirSeletorReacao(null,balao);
+  },550);
 });
 ['pointerup','pointercancel','pointermove'].forEach(function(tipo){
   document.addEventListener(tipo,function(){clearTimeout(timerToqueLongo)});
 });
+// ===== Setinha de descer pra ultima mensagem (igual WhatsApp) =====
+// Botao circular branco no canto inferior direito da area de mensagens:
+// aparece so quando a conversa nao esta no fim, some ao chegar na ultima
+// mensagem, o toque rola suavemente ate o fim e o selinho vermelho conta
+// as mensagens novas do cliente que chegaram com ele rolado pra cima.
+var estadosSetaDescer={};
+function caixaEstaNoFim(caixa){
+  return caixa.scrollHeight-caixa.scrollTop-caixa.clientHeight<80;
+}
+function pintarSetaDescer(estado){
+  const mostrar=!!(estado.ativo&&!caixaEstaNoFim(estado.caixa));
+  estado.botao.style.display=mostrar?'flex':'none';
+  const selo=estado.botao.querySelector('.seloNovasFim');
+  if(selo){
+    const temNovas=mostrar&&estado.novas>0;
+    selo.textContent=estado.novas>99?'99+':String(estado.novas);
+    selo.style.display=temNovas?'block':'none';
+  }
+  estado.botao.title=estado.novas>0
+    ?estado.novas+(estado.novas===1?' mensagem nova — descer pra última':' mensagens novas — descer pra última')
+    :'Descer pra última mensagem';
+}
+function instalarSetaDescer(idCaixa,idBotao){
+  if(estadosSetaDescer[idCaixa])return estadosSetaDescer[idCaixa];
+  const caixa=document.getElementById(idCaixa),botao=document.getElementById(idBotao);
+  if(!caixa||!botao)return null;
+  const estado={caixa:caixa,botao:botao,novas:0,total:null,ativo:false};
+  estadosSetaDescer[idCaixa]=estado;
+  caixa.addEventListener('scroll',function(){
+    if(caixaEstaNoFim(caixa))estado.novas=0;
+    pintarSetaDescer(estado);
+  });
+  botao.addEventListener('click',function(){
+    estado.novas=0;
+    fecharSeletorReacao();
+    if(caixa.scrollTo)caixa.scrollTo({top:caixa.scrollHeight,behavior:'smooth'});
+    else caixa.scrollTop=caixa.scrollHeight;
+    pintarSetaDescer(estado);
+  });
+  pintarSetaDescer(estado);
+  return estado;
+}
+// Chamado a cada render da conversa: total de mensagens, se trocou de
+// conversa, se a tela foi pro fim e quantas mensagens novas do cliente
+// entraram neste render (pra somar no selinho se estiver rolado pra cima).
+function sincronizarSetaDescer(idCaixa,idBotao,total,opcoes){
+  const estado=instalarSetaDescer(idCaixa,idBotao);
+  if(!estado)return;
+  opcoes=opcoes||{};
+  estado.ativo=true;
+  if(opcoes.trocaConversa||estado.total===null)estado.novas=0;
+  else if(total>estado.total&&!opcoes.foiProFim&&!caixaEstaNoFim(estado.caixa)){
+    estado.novas+=typeof opcoes.novas==='number'?opcoes.novas:total-estado.total;
+  }
+  if(opcoes.foiProFim||caixaEstaNoFim(estado.caixa))estado.novas=0;
+  estado.total=total;
+  pintarSetaDescer(estado);
+}
+function desativarSetaDescer(idCaixa){
+  const estado=estadosSetaDescer[idCaixa];
+  if(estado){estado.ativo=false;estado.novas=0;pintarSetaDescer(estado);return}
+  const botao=document.querySelector('.btnDescerFim');
+  if(botao)botao.style.display='none';
+}
 // SEM recarga automatica por versao: recarregar em loop no PWA do
 // iOS pode deixar a tela branca. Pagina nova chega pelos headers
 // anti-cache (no-store) ao fechar/reabrir o aplicativo.`;
@@ -5181,7 +5278,7 @@ ${CSS_BALAO}
 <div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil()">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
 <div id="quadro"></div>
 <div id="modalChat"><div id="caixaChat"><div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
-<div id="msgsFunil"></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
+<div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
 <script>
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -5223,10 +5320,12 @@ ${JS_BALAO}
 async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
 const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
-if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'">'+conteudoBalao(m)+'</div>'}).join('');
-const b=document.getElementById('msgsFunil');b.scrollTop=b.scrollHeight;}}
+const bFunil=document.getElementById('msgsFunil'),trocaChatFunil=assinaturaChat.split(':')[0]!==chatAtual,estavaNoFimFunil=bFunil.scrollHeight-bFunil.scrollTop-bFunil.clientHeight<120,totalAnteriorFunil=trocaChatFunil?0:(Number(assinaturaChat.split(':')[1])||0),novasClienteFunil=c.mensagens.slice(totalAnteriorFunil).filter(function(m){return m.de==='cliente'}).length;
+if(a!==assinaturaChat){assinaturaChat=a;const rolagemFunil=bFunil.scrollTop;bFunil.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
+bFunil.scrollTop=(trocaChatFunil||estavaNoFimFunil)?bFunil.scrollHeight:rolagemFunil;}
+sincronizarSetaDescer('msgsFunil','btnDescerFimFunil',c.mensagens.length,{trocaConversa:trocaChatFunil,foiProFim:trocaChatFunil||estavaNoFimFunil,novas:novasClienteFunil});}
 function abrirCliente(t){chatAtual=t;assinaturaChat='';document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
-function fecharChatFunil(){chatAtual='';document.getElementById('modalChat').style.display='none';carregarFunil()}
+function fecharChatFunil(){chatAtual='';desativarSetaDescer('msgsFunil');document.getElementById('modalChat').style.display='none';carregarFunil()}
 document.getElementById('modalChat').addEventListener('click',function(e){if(e.target===this)fecharChatFunil()});
 async function enviarFunil(){const texto=document.getElementById('textoFunil').value.trim();if(!chatAtual||!texto)return;
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})})).json();
@@ -5703,7 +5802,7 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
 </span></span></div>
-<div id="msgs"></div>
+<div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
 <div id="rodape">
 <input type="hidden" id="telefone">
@@ -6272,9 +6371,11 @@ atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
-if(a!==assinaturaAtual){const b=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=b.scrollHeight-b.scrollTop-b.clientHeight<120,rolagem=b.scrollTop;
-assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'">'+conteudoBalao(m)+'</div>'}).join('');
-b.scrollTop=(trocaConversa||estavaNoFim)?b.scrollHeight:rolagem}
+const bMsgs=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,totalAnterior=trocaConversa?0:(Number(assinaturaAtual.split(':')[1])||0),novasCliente=c.mensagens.slice(totalAnterior).filter(function(m){return m.de==='cliente'}).length;
+if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop;
+assinaturaAtual=a;bMsgs.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
+bMsgs.scrollTop=(trocaConversa||estavaNoFim)?bMsgs.scrollHeight:rolagem}
+sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:trocaConversa,foiProFim:trocaConversa||estavaNoFim,novas:novasCliente});
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
 const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
@@ -6453,7 +6554,7 @@ setInterval(function(){if(document.hidden)return;carregarLista();if(atual)abrir(
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa')}
+function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa')}
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
