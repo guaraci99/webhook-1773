@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-aguardando-limpo-1';
+const VERSAO_PAINEL = '2026-12-31-naolidas-verde-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -5626,7 +5626,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .nome{font-weight:600;font-size:16px;color:#111b21;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .numero{color:#667781;font-size:13px;margin-top:1px}
 .ultima{color:#667781;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-.naoLida{min-width:21px;height:21px;padding:0 6px;border-radius:999px;background:#e53935;color:#fff;font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:5px;margin-left:6px;box-shadow:0 0 0 3px #ffe4e6}
+.naoLida{min-width:21px;height:21px;padding:0 6px;border-radius:999px;background:#16a34a;color:#fff;font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:5px;margin-left:6px;box-shadow:0 0 0 3px #dcf8c6}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
 @keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:600;margin-top:3px}.parada{color:#15803d}.falta{color:#b91c1c}.vencido{color:#c62828}
