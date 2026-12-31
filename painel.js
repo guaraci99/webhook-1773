@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-nome-celular-esquerda-1';
+const VERSAO_PAINEL = '2026-12-31-tudo-esquerda-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -2081,7 +2081,7 @@ const SCRIPT_FECHADA = `<script>
     '#busca{padding:6px 8px!important;font-size:13px!important;margin-top:0!important}' +
     '#lista .item:first-child{padding:6px 10px!important}' +
     '#lista .item:first-child .nome{font-size:13px!important}' +
-    '#topo>span:last-child{margin-left:auto!important;justify-content:flex-end!important;gap:4px!important;flex-wrap:nowrap!important}' +
+    '#topo>span:last-child{margin-left:0!important;justify-content:flex-start!important;gap:9px!important;flex-wrap:nowrap!important}' +
     '#topo{flex-wrap:nowrap!important;padding:6px 10px!important}' +
     '#titulo{font-size:14px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;max-width:240px!important}' +
     '#topo button{padding:4px 8px!important;font-size:12px!important}' +
@@ -5529,10 +5529,9 @@ body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0
 .vazio{color:#8696a0;font-size:13px;text-align:center;padding:14px 0}
 #modalChat{display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:30;align-items:center;justify-content:center;padding:16px}
 #caixaChat{background:#fff;border-radius:14px;width:min(560px,96vw);height:min(640px,94vh);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(11,20,26,.3)}
-#topoChat{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:13px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600}
-#tituloChat{margin-left:auto;text-align:right;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#btnFecharChat{order:-1}
-@media(max-width:768px){#topoChat{justify-content:flex-start}#tituloChat{margin-left:0;text-align:left;order:0}#btnFecharChat{order:1;margin-left:auto}}
+#topoChat{display:flex;justify-content:flex-start;align-items:center;gap:10px;padding:13px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600}
+#tituloChat{margin-left:0;text-align:left;order:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#btnFecharChat{order:1;margin-left:auto}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold;flex-shrink:0}
 #msgsFunil{flex:1;overflow-y:auto;overflow-x:hidden;padding:18px 6%;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgsFunil>.balao:first-child{margin-top:auto}
@@ -6038,15 +6037,13 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 
 /* ===== Tela limpa: tudo do topo da conversa mora no A1 (Configuracoes) ===== */
 #topo{justify-content:flex-start}
-/* Nome, numero e avatar encostados na direita do topo da conversa;
-   o botao voltar (celular) continua na esquerda. */
-#topoIdentidade{justify-content:flex-end}
-#btnVoltarMobile{margin-right:auto}
-#tituloCaixa{order:1;text-align:right}
-#fotoTopo{order:2}
-#titulo,#subtituloTopo{text-align:right}
-/* No celular volta ao padrao WhatsApp: voltar, avatar, nome e numero na esquerda. */
-@media(max-width:768px){#topoIdentidade{justify-content:flex-start}#btnVoltarMobile{margin-right:0;order:0}#fotoTopo{order:1}#tituloCaixa{order:2;text-align:left}#titulo,#subtituloTopo{text-align:left}}
+/* Tudo na esquerda, padrao WhatsApp, no celular e no computador:
+   voltar (celular), foto/avatar, nome e numero. */
+#topoIdentidade{justify-content:flex-start}
+#btnVoltarMobile{margin-right:0;order:0}
+#fotoTopo{order:1}
+#tituloCaixa{order:2;text-align:left}
+#titulo,#subtituloTopo{text-align:left}
 #btnA1{width:100%;box-sizing:border-box;background:linear-gradient(180deg,#7f1d1d,#4a0d10);color:#fff;border:2px solid var(--vh-dourado);border-radius:14px;padding:16px;font-size:20px;font-weight:800;letter-spacing:1px;cursor:pointer}
 #a1Painel{display:none;margin-top:14px}
 #a1Painel.aberto{display:block}
