@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-assinatura-curta-1';
+const VERSAO_PAINEL = '2026-12-30-tela-limpa-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6032,6 +6032,24 @@ body.sem-conversa #relogioDigital,body.sem-conversa #timer24h{display:none!impor
 body.sem-conversa:not(.ficha-aberta) #fichaCliente{display:none!important}
 body.sem-conversa #msgs{position:relative}
 body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(255,255,255,.92);color:#54656f;font-size:15px;font-weight:600;padding:12px 22px;border-radius:999px;box-shadow:0 1px 4px rgba(11,20,26,.14);white-space:nowrap}
+
+/* ===== Tela limpa: tudo do topo da conversa mora no A1 (Configuracoes) ===== */
+#topo{justify-content:flex-start}
+#btnA1{width:100%;box-sizing:border-box;background:linear-gradient(180deg,#7f1d1d,#4a0d10);color:#fff;border:2px solid var(--vh-dourado);border-radius:14px;padding:16px;font-size:20px;font-weight:800;letter-spacing:1px;cursor:pointer}
+#a1Painel{display:none;margin-top:14px}
+#a1Painel.aberto{display:block}
+#a1AvisoConversa{background:#fef2f2;border:1px solid #fecaca;color:#7f1d1d;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.55;margin-bottom:12px}
+#a1AvisoConversa.semConversa{background:#fff4e0;border-color:#f0d9a8;color:#8a5a00;font-weight:600}
+.a1Linha{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.a1Rotulo{font-size:11.5px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;color:#8696a0;margin:14px 0 8px}
+#a1Painel #relogioDigital,#a1Painel #timer24h,#a1Painel #statusLeitura{display:inline-block!important}
+#a1Painel #etiquetaConversa,#a1Painel #sub10Conversa{max-width:none;padding:8px 14px!important;font-size:13.5px}
+#a1Painel #btnFichaMobile{display:inline-block!important}
+#a1Painel #menuTopo{display:flex!important;position:static;width:auto;max-height:none;overflow:visible;border:0;box-shadow:none;padding:0;flex-direction:column;gap:8px;background:transparent}
+#a1Painel #menuTopo button{width:100%;box-sizing:border-box;text-align:center;border-radius:10px;padding:12px 14px;font-size:14.5px;order:7}
+#a1Painel #btnArquivar{order:1}#a1Painel #btnFecharConversa{order:2}#a1Painel #btnConcluirTarefa{order:3}
+#a1Painel #btnFunil{order:4}#a1Painel #btnSirene{order:5}#a1Painel #btnEtiquetas{order:6}
+#a1Painel .listaTopo{left:0;right:auto}
 </style></head><body data-tela="atendimento" class="sem-conversa">
 
 <nav id="menuPlataforma" aria-label="Menu principal">
@@ -6051,22 +6069,7 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 </div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span></span>
-<span id="topoAcoes">
-<span id="caixaEtiqueta" style="position:relative"><button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button><span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
-<span id="caixaSub10" style="position:relative"><button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button><span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
-<span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
-<button id="btnRoboConversa" style="display:none" onclick="alternarRoboConversa()">🤖 Robô</button>
-<button id="btnFichaMobile" onclick="alternarFichaMobile()">👤 Ficha</button>
-<button id="btnMenu" onclick="alternarMenu(event)" aria-label="Menu da conversa" title="Menu">☰</button>
-<span id="menuTopo">
-<button id="btnArquivar" onclick="fecharMenu();alternarArquivar()" style="display:none">🗄️ Arquivar</button>
-<button id="btnFecharConversa" onclick="fecharMenu();abrirFecharConversa()" style="display:none;background:#e53935">🔒 Fechar conversa</button>
-<button id="btnConcluirTarefa" onclick="fecharMenu();concluirTarefa()" style="display:none;background:#fb8c00">✔️ Concluir tarefa</button>
-<button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
-<button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
-<button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
-<button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
-</span></span></div>
+</div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
 <div id="rodape">
@@ -6192,6 +6195,28 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 </section>
 <section class="telaPlataforma" id="telaConfiguracoes">
 <div class="telaCabecalho"><h1>Configurações</h1><p>Robô de atendimento e atalhos do painel. O robô só responde sozinho depois que você ligar aqui embaixo — enquanto estiver desligado, nenhuma mensagem automática é enviada.</p></div>
+<div class="cartaoTela"><button id="btnA1" onclick="alternarA1()" aria-expanded="false" aria-controls="a1Painel">A1</button>
+<div id="a1Painel">
+<p style="margin-top:12px">Tudo que ficava no topo da conversa (menu ☰, etiqueta, contagem da janela de 24h, relógio e robô) mora aqui agora, pra tela da conversa ficar limpa.</p>
+<div id="a1AvisoConversa">Nenhuma conversa aberta. Volta no Atendimento, abre uma conversa e depois usa o A1: os botões daqui agem na conversa que estiver aberta.</div>
+<div class="a1Rotulo">Janela de 24h, relógio e robô da conversa</div>
+<div class="a1Linha"><span id="relogioDigital" style="font-size:20px;font-weight:bold;background:#000;color:#fff;padding:6px 12px;border-radius:6px">00:00:00</span>
+<button id="btnRoboConversa" style="display:none" onclick="alternarRoboConversa()">🤖 Robô</button></div>
+<div class="a1Rotulo">Etiqueta da conversa</div>
+<div class="a1Linha"><span id="caixaEtiqueta" style="position:relative"><button id="etiquetaConversa" onclick="alternarListaEtiquetas()" style="display:none"></button><span id="listaEtiquetasConversa" class="listaEtiquetas listaTopo"></span></span>
+<span id="caixaSub10" style="position:relative"><button id="sub10Conversa" onclick="alternarListaSub10()" style="display:none"></button><span id="listaSub10Conversa" class="listaEtiquetas listaTopo"></span></span>
+<button id="btnFichaMobile" onclick="abrirFichaA1()">👤 Ficha do cliente</button></div>
+<div class="a1Rotulo">Ações</div>
+<span id="menuTopo">
+<button id="btnArquivar" onclick="fecharMenu();alternarArquivar();atualizarA1()" style="display:none">🗄️ Arquivar</button>
+<button id="btnFecharConversa" onclick="fecharMenu();abrirFecharConversa();atualizarA1()" style="display:none;background:#e53935">🔒 Fechar conversa</button>
+<button id="btnConcluirTarefa" onclick="fecharMenu();concluirTarefa();atualizarA1()" style="display:none;background:#fb8c00">✔️ Concluir tarefa</button>
+<button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
+<button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
+<button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
+<button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
+</span>
+</div></div>
 <div class="cartaoTela"><h2>🤖 Robô de atendimento</h2>
 <div id="roboAviso" class="roboAviso desligado">⏸️ Carregando o estado do robô...</div>
 <label class="roboLiga"><input type="checkbox" id="roboLigado" onchange="roboDigitou()"> <span><b>Ligar o robô</b> — ele passa a responder automaticamente quem chamar no WhatsApp (boas-vindas, menu, fora de horário e palavras-chave). Desligado, ele não manda nada.</span></label>
@@ -6281,7 +6306,7 @@ Oi, tudo bem?</div>
 <button style="background:#999" onclick="executarFechar('','')">Fechar sem tarefa</button>
 <button onclick="fecharComTarefa()">Fechar e agendar</button></div></div></div>
 <div id="modalEtiquetas" class="modal"><div class="caixa"><h2>🏷️ Minhas 10 etiquetas</h2>
-<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e clica no botão de etiquetas no topo, do lado do relógio.</p>
+<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e usa o botão de etiqueta em Configurações, dentro do A1.</p>
 <div id="camposEtiquetas"></div><label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p><div id="camposSub10"></div>
 <div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button><button onclick="salvarEtiquetas()">Salvar nomes</button></div></div></div>
@@ -6938,11 +6963,46 @@ function mostrarTela(nome) {
   if (nome === 'contatos') carregarContatosPlataforma();
   if (nome === 'relatorios') renderizarRelatorios();
   if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
-  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); carregarBackup(); }
+  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); carregarBackup(); atualizarA1(); if (atual) atualizarRoboFicha(true); }
   try {
     if (window.location.hash !== '#/' + nome)
       window.history.pushState(null, '', '#/' + nome);
   } catch (e) {}
+}
+
+/* ===== A1 (Configuracoes): tudo que saiu do topo da conversa =====
+   Os elementos sao os mesmos de antes (mesmos ids e funcoes), so
+   mudaram de lugar: menu, etiqueta, relogio/timer 24h e robo.
+   Agem sempre sobre a conversa aberta (variavel atual). */
+function alternarA1() {
+  var painel = document.getElementById('a1Painel');
+  var btn = document.getElementById('btnA1');
+  if (!painel) return;
+  var abrir = !painel.classList.contains('aberto');
+  painel.classList.toggle('aberto', abrir);
+  if (btn) btn.setAttribute('aria-expanded', abrir ? 'true' : 'false');
+  if (abrir) { atualizarA1(); if (atual) atualizarRoboFicha(true); }
+}
+function atualizarA1() {
+  var aviso = document.getElementById('a1AvisoConversa');
+  if (!aviso) return;
+  if (typeof atualizarBtnArquivar === 'function') atualizarBtnArquivar();
+  if (typeof atualizarBtnFechar === 'function') atualizarBtnFechar();
+  if (typeof montarSelectConversa === 'function') montarSelectConversa();
+  if (!atual) {
+    aviso.className = 'semConversa';
+    aviso.textContent = 'Nenhuma conversa aberta. Volta no Atendimento, abre uma conversa e depois usa o A1: arquivar, fechar, etiqueta, janela de 24h e robô agem na conversa que estiver aberta. Os outros botões (funil, sirene, etiquetas, caixa de entrada, lista negra e resgate) funcionam mesmo sem conversa.';
+    return;
+  }
+  var c = listaAtual.find(function(x) { return x.telefone === atual; });
+  var nome = (c && c.nome) || document.getElementById('titulo').textContent || atual;
+  aviso.className = '';
+  aviso.textContent = 'Conversa selecionada: ' + nome + ' — ' + formatarTelefoneFicha(atual) + '. Os botões abaixo agem nesta conversa.';
+}
+function abrirFichaA1() {
+  if (!atual) { atualizarA1(); alert('Nenhuma conversa aberta. Abre uma conversa no Atendimento primeiro.'); return; }
+  mostrarTela('atendimento');
+  if (!document.body.classList.contains('ficha-aberta')) alternarFichaMobile();
 }
 function telaDoHash() {
   const h = String(window.location.hash || '').replace('#/', '');
