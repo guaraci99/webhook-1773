@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-erro-4s-1';
+const VERSAO_PAINEL = '2026-12-31-ficha-manual-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6085,14 +6085,16 @@ body[data-tela="atendimento"]:not(.sem-conversa) #abinhaDireita{display:flex}
 body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!important}
 body.direita-fechada #abinhaDireita{right:0}
 }
+/* Ficha manual em qualquer largura: fechada vence overlay antigo. */
+body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!important}
 /* ===== Etiqueta discreta ao lado do nome, no topo da conversa ===== */
 #caixaEtiquetaTopo{position:relative;order:3;flex-shrink:1;min-width:0}
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
-</style></head><body data-tela="atendimento" class="sem-conversa">
+</style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
-<button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Fechar ficha do cliente" aria-label="Fechar ficha do cliente" aria-expanded="true">›</button>
+<button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
 
 <nav id="menuPlataforma" aria-label="Menu principal">
 <div class="marcaVivaz"><div class="marcaSimbolo">VH</div><div class="marcaTexto"><div class="marcaNome">VIVAZ HOUSE</div><div class="marcaSub">Painel WhatsApp</div></div></div>
@@ -6373,10 +6375,15 @@ function alternarFiltroAguardando(){filtroAguardando=!filtroAguardando;assinatur
 function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;assinaturaLista=''}}
 /* Preferencia da esquerda e SO do menu Vivaz House (chave nova). A chave
    antiga 'abinhaesquerda' fechava menu+lista: e apagada na leitura/gravacao
-   pra ninguem ficar com a lista de conversas escondida sem querer. */
-function chaveAbinha(lado){return lado==='esquerda'?'abinhaMenuVivaz':'abinha'+lado}
-function abinhaFechada(lado){try{if(lado==='esquerda')localStorage.removeItem('abinhaesquerda');return localStorage.getItem(chaveAbinha(lado))==='fechada'}catch(e){return false}}
-function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);try{if(lado==='esquerda')localStorage.removeItem('abinhaesquerda');localStorage.setItem(chaveAbinha(lado),fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
+   pra ninguem ficar com a lista de conversas escondida sem querer.
+   Ficha do cliente e MANUAL: nasce fechada e clicar/trocar de conversa
+   nunca abre a aba da direita sozinha. So abre quando o Guaraci clica na
+   abinha da direita, pede a ficha no A1 ou usa os dois toques. A chave
+   nova ignora a preferencia antiga 'abinhadireita' (que podia ter ficado
+   'aberta' sem ele pedir a ficha) e so respeita abertura explicita nova. */
+function chaveAbinha(lado){return lado==='esquerda'?'abinhaMenuVivaz':'abinhaFichaManual'}
+function abinhaFechada(lado){try{if(lado==='esquerda'){localStorage.removeItem('abinhaesquerda');return localStorage.getItem(chaveAbinha(lado))==='fechada'}localStorage.removeItem('abinhadireita');return localStorage.getItem(chaveAbinha(lado))!=='aberta'}catch(e){return lado==='direita'}}
+function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);if(lado==='direita'&&fechada)document.body.classList.remove('ficha-aberta');try{if(lado==='esquerda')localStorage.removeItem('abinhaesquerda');else localStorage.removeItem('abinhadireita');localStorage.setItem(chaveAbinha(lado),fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
 function alternarAbinha(lado){definirAbinha(lado,!document.body.classList.contains(lado+'-fechada'))}
 function reposicionarAbinhas(){
 /* Ancora cada abinha na borda real da coluna (vale pra qualquer largura/zoom
@@ -6392,7 +6399,7 @@ const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abi
 if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu Vivaz House':'Fechar menu Vivaz House';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
 if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}
 reposicionarAbinhas();requestAnimationFrame(reposicionarAbinhas)}
-function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));document.body.classList.toggle('direita-fechada',abinhaFechada('direita'));atualizarAbinhas()}
+function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));const fichaFechada=abinhaFechada('direita');document.body.classList.toggle('direita-fechada',fichaFechada);if(fichaFechada)document.body.classList.remove('ficha-aberta');atualizarAbinhas()}
 /* Um toque/clique so alterna. Handler unico por delegacao (sobrevive a
    re-render da lista e troca de conversa); pointerup + click com trava de
    400ms por lado pra nunca alternar duas vezes no mesmo toque, e pra nao
@@ -7237,7 +7244,12 @@ function fichaMudouFoco(dentro) {
 }
 function alternarFichaMobile() {
   document.body.classList.toggle('ficha-aberta');
-  if (document.body.classList.contains('ficha-aberta')) atualizarFichaCliente(true);
+  var aberta = document.body.classList.contains('ficha-aberta');
+  /* Sincroniza o overlay do celular com a preferencia manual: fechar no
+     botao Fechar grava fechada, pra proxima conversa nao mostrar a ficha
+     sozinha; abrir explicitamente grava aberta. */
+  try { definirAbinha('direita', !aberta); } catch (e) {}
+  if (aberta) atualizarFichaCliente(true);
 }
 async function carregarFicha(tel) {
   if (!tel || fichaCarregandoTel === tel) return;
