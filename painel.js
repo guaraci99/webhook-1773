@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-abinha-menu-1';
+const VERSAO_PAINEL = '2026-12-31-toques-modelo-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6396,10 +6396,15 @@ document.addEventListener('click',toqueAbinha,true);
 window.addEventListener('resize',reposicionarAbinhas);
 setInterval(reposicionarAbinhas,700);
 /* ===== Dois toques/cliques em area neutra: volta ao normal sem recarregar ===== */
-let ultimaRestauracaoTela=0,ultimoToqueNeutro={t:0,x:0,y:0};
+let ultimaRestauracaoTela=0,ultimoToqueNeutro={t:0,x:0,y:0},inicioToqueNeutro=null,ultimoPointerUpNeutro=0;
 function alvoNeutroDoisToques(alvo){
 if(!alvo||!alvo.closest)return false;
-if(alvo.closest('button,a,input,textarea,select,label,audio,video,img,[onclick],.balao,.item,#seletorReacao,#painelEmojis,.listaEtiquetas,#bannerErro,#menuTopo,.modal .caixa'))return false;
+/* Area neutra bem ampla: fundo da conversa, topo, fundo da lista, menu,
+   ficha, margens e ate o fundo do banner de erro. So nao vale em cima de
+   botao, campo, link, midia, mensagem (reacao/selecao) ou conversa da
+   lista. A exclusao antiga de [onclick] e a selecao da palavra do duplo
+   clique bloqueavam quase tudo na pratica. */
+if(alvo.closest('button,a,input,textarea,select,label,audio,video,img,[contenteditable],.balao,.item,#seletorReacao,.listaEtiquetas'))return false;
 return true}
 function avisoTelaRestaurada(){
 let el=document.getElementById('avisoTelaRestaurada');
@@ -6426,19 +6431,43 @@ window.scrollTo(0,0);
 avisoTelaRestaurada()}
 function gestoDoisToques(alvo){
 if(!alvoNeutroDoisToques(alvo))return false;
+/* Selecao longa (arrastar pra selecionar) nao dispara; a palavrinha que o
+   proprio duplo clique seleciona nao pode bloquear o gesto. */
 const selecao=window.getSelection?String(window.getSelection()):'';
-if(selecao&&selecao.trim())return false;
-restaurarTela();return true}
-document.addEventListener('dblclick',function(e){gestoDoisToques(e.target)});
-document.addEventListener('touchend',function(e){
-if(!e.changedTouches||e.changedTouches.length!==1)return;
-const t=e.changedTouches[0],agora=Date.now();
-const perto=Math.abs(t.clientX-ultimoToqueNeutro.x)<48&&Math.abs(t.clientY-ultimoToqueNeutro.y)<48;
-if(agora-ultimoToqueNeutro.t<380&&perto){
+if(selecao&&selecao.trim().length>30)return false;
+restaurarTela();
+try{const sel=window.getSelection&&window.getSelection();if(sel&&sel.removeAllRanges)sel.removeAllRanges()}catch(e){}
+return true}
+/* Deteccao propria dos dois toques/cliques: nao depender so do dblclick
+   nativo (janela curta do sistema; dois toquinhos no ritmo dele nao
+   disparavam). Janela generosa de 650ms, perto do mesmo ponto, toque
+   curto e sem arrastar (arrastar = selecionar/rolar, nao conta). */
+function registrarToqueNeutro(alvo,x,y){
+if(!alvoNeutroDoisToques(alvo)){ultimoToqueNeutro={t:0,x:0,y:0};return false}
+const agora=Date.now();
+const perto=Math.abs(x-ultimoToqueNeutro.x)<80&&Math.abs(y-ultimoToqueNeutro.y)<80;
+if(agora-ultimoToqueNeutro.t<650&&perto){
 ultimoToqueNeutro={t:0,x:0,y:0};
-if(gestoDoisToques(e.target)&&e.cancelable)e.preventDefault();
-}else ultimoToqueNeutro={t:agora,x:t.clientX,y:t.clientY};
-},{passive:false});
+return gestoDoisToques(alvo);
+}
+ultimoToqueNeutro={t:agora,x:x,y:y};return false}
+document.addEventListener('pointerdown',function(e){
+inicioToqueNeutro={t:Date.now(),x:e.clientX||0,y:e.clientY||0};
+},true);
+document.addEventListener('pointerup',function(e){
+const ini=inicioToqueNeutro;inicioToqueNeutro=null;
+const x=e.clientX||0,y=e.clientY||0;
+if(ini&&(Math.abs(x-ini.x)>12||Math.abs(y-ini.y)>12||Date.now()-ini.t>500)){ultimoToqueNeutro={t:0,x:0,y:0};return}
+ultimoPointerUpNeutro=Date.now();
+if(registrarToqueNeutro(e.target,x,y)&&e.cancelable)e.preventDefault();
+},true);
+/* Fallback: navegador sem pointer events (ou clique sintetico). Ignora o
+   click que vem logo depois do pointerup do mesmo toque. */
+document.addEventListener('click',function(e){
+if(Date.now()-ultimoPointerUpNeutro<120)return;
+registrarToqueNeutro(e.target,e.clientX||0,e.clientY||0);
+},true);
+document.addEventListener('dblclick',function(e){gestoDoisToques(e.target)},true);
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -6875,9 +6904,20 @@ return alert('Falta preencher: '+faltando.map(function(v){return v.rotulo}).join
 const btn=document.getElementById('btnEnviarModelo');btn.disabled=true;btn.textContent='Enviando...';
 try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido,idioma:modeloObj?modeloObj.idioma:undefined,variaveis:valores})})).json();
-if(d.erro)alert(d.erro);else{abrir(telefone);carregarLista()}}
+if(d.erro)alert(d.erro);else{fecharAreaModelo();abrir(telefone);carregarLista()}}
 catch(e){alert('Erro ao enviar o modelo: '+e.message)}
 btn.disabled=false;btn.textContent='Enviar modelo'}
+/* Enviou o modelo: a area do modelo (variaveis, previa, foto) fecha
+   sozinha e volta ao composer normal. Se falhar, continua aberta com o
+   erro na tela pra corrigir e tentar de novo. */
+function fecharAreaModelo(){
+try{if(typeof removerMidiaModelo==='function')removerMidiaModelo('varModelo')}catch(e){}
+modeloEscolhido='';modeloObj=null;
+const btnModelo=document.getElementById('modeloBtn');if(btnModelo)btnModelo.textContent='Modelo ▾';
+const lista=document.getElementById('listaModelos');if(lista)lista.classList.remove('aberta');
+try{esconderPrevia()}catch(e){}
+const caixa=document.getElementById('caixaVariaveisModelo');
+if(caixa){caixa.style.display='none';caixa.innerHTML=''}}
 async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!arq)return;
 const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
 const legenda=document.getElementById('texto').value.trim();
