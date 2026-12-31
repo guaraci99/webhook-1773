@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-modelo-inline-4';
+const VERSAO_PAINEL = '2026-12-31-contato-mascara-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -16876,7 +16876,9 @@ function alternarFormularioContato(abrir) {
   }
 }
 function mascararTelefoneContato(campo) {
-  let d = campo.value.replace(/\D/g, '');
+  // [^0-9] sem escape: dentro do template da pagina, barra-D perde a
+  // barra e vira letra D, quebrando a mascara ("((0 0 0- 0-").
+  let d = campo.value.replace(/[^0-9]/g, '');
   if ((d.length === 12 || d.length === 13) && d.indexOf('55') === 0) d = d.slice(2);
   d = d.slice(0, 11);
   campo.value = d.length <= 2 ? d
@@ -16887,7 +16889,7 @@ function mascararTelefoneContato(campo) {
   if (btn) { delete btn.dataset.confirmado; btn.textContent = 'Salvar contato'; }
 }
 function normalizarTelefoneContato(bruto) {
-  let d = String(bruto || '').replace(/\D/g, '');
+  let d = String(bruto || '').replace(/[^0-9]/g, '');
   if (d.indexOf('00') === 0) d = d.slice(2);
   if (d.length === 10 || d.length === 11) d = '55' + d;
   if (d.length !== 12 && d.length !== 13) return { erro: 'confere o DDD e o número (ex.: (11) 99999-9999)' };
