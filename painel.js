@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-funil-cores-1';
+const VERSAO_PAINEL = '2026-12-31-botoes-etiqueta-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -13414,8 +13414,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #btnAguardando{width:100%;box-sizing:border-box;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
 .qtdAguardando{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;margin-left:4px;border-radius:999px;background:#e5e7eb;color:#4b5563;font-size:13px;font-weight:800;vertical-align:middle}
 #qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
-#coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:8px 14px!important;gap:8px!important;background:#fff}
-#btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
+#coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important;background:#fff}
+#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{padding:6px 4px!important;font-size:12px!important;border-radius:999px!important;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #lista{flex:1;overflow-y:auto;overflow-x:hidden;background:#fff}
 #chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#efeae2}
 .item{padding:10px 14px 0 14px;cursor:pointer;display:flex;align-items:flex-start;gap:13px}
@@ -13918,6 +13918,9 @@ body.direita-fechada #abinhaDireita{right:0}
 body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!important}
 /* ===== Etiqueta discreta ao lado do nome, no topo da conversa ===== */
 #caixaEtiquetaTopo{position:relative;order:3;flex-shrink:1;min-width:0}
+#colunaEtiquetaTopo{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+#btnArquivarTopo{background:transparent;color:#667781;border:1px solid #d1d7db;padding:2px 9px!important;border-radius:999px;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap}
+#btnArquivarTopo:hover{background:#e9edef;color:#3b4a54}
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
@@ -13970,7 +13973,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #btnVoltarMobile{width:44px!important;height:44px!important;flex-basis:44px!important}
 #btnEmoji,#btnAnexar{width:44px!important;height:44px!important;flex-basis:44px!important}
 #modeloBtn,#btnEnviarModelo,#btnAtualizarModelos{min-height:40px}
-#btnAbertas,#btnFechadas{min-height:40px}
+#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:38px}
 #acoesConversaMobile button{min-height:40px}
 #btnSinoCelular{min-height:40px}
 .opcaoEtiqueta{min-height:44px}
@@ -14005,9 +14008,9 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
-</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
+</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button type="button" id="btnAbertas" onclick="alternarVerFechadas(false)" style="background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button type="button" id="btnFechadas" onclick="alternarVerFechadas(true)" style="background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button><button type="button" id="btnSemEtiqueta" onclick="escolherFiltro('sem')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Sem etiqueta</button><button type="button" id="btnComEtiqueta" onclick="escolherFiltro('com')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Com etiqueta</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><button type="button" id="btnArquivarTopo" onclick="alternarArquivar()" style="display:none">🗄️ Arquivar</button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
 </div>
 <div id="acoesConversaMobile" aria-label="Ações da conversa"><span id="timer24hMobile" title="Janela de 24h">⏳ 24h: --:--:--</span><button type="button" id="btnArquivarMobile" onclick="alternarArquivar()">🗄️ Arquivar</button><button type="button" id="btnFecharMobile" onclick="abrirFecharConversa()">🔒 Fechar conversa</button><button type="button" id="btnFichaConversaMobile" onclick="alternarFichaMobile()">👤 Ficha</button></div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
@@ -14646,7 +14649,10 @@ function atualizarBotoesFechadas(){const cont=contagensFiltro();
 document.getElementById('btnAbertas').textContent='🔴 Abertas ('+cont.abertas+')';
 document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+cont.fechadas+')';
 document.getElementById('btnAbertas').style.background=verFechadas?'#5b6770':'#c81e1e';
-document.getElementById('btnFechadas').style.background=verFechadas?'#c81e1e':'#5b6770'}
+document.getElementById('btnFechadas').style.background=verFechadas?'#c81e1e':'#5b6770';
+const btnSem=document.getElementById('btnSemEtiqueta'),btnCom=document.getElementById('btnComEtiqueta');
+if(btnSem){btnSem.textContent='Sem etiqueta ('+cont.sem+')';btnSem.style.background=filtroValor==='sem'?'#c81e1e':'#5b6770';btnSem.setAttribute('aria-pressed',filtroValor==='sem'?'true':'false')}
+if(btnCom){btnCom.textContent='Com etiqueta ('+cont.com+')';btnCom.style.background=filtroValor==='com'?'#c81e1e':'#5b6770';btnCom.setAttribute('aria-pressed',filtroValor==='com'?'true':'false')}}
 function atualizarBtnFechar(){const f=atual?cacheFechadas[atual]:null,b=document.getElementById('btnFecharConversa');
 b.style.display=atual?'':'none';b.textContent=f&&f.fechada?'🔓 Reabrir conversa':'🔒 Fechar conversa';
 b.style.background=f&&f.fechada?'#c81e1e':'#e53935';
@@ -15071,7 +15077,7 @@ const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cach
 if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
 else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
-function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
+function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bt=document.getElementById('btnArquivarTopo');if(bt){bt.style.display=atual?'':'none';bt.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 let ultimoToqueArquivar=0;
 function alternarArquivar(){if(!atual)return;const agora=Date.now();if(agora-ultimoToqueArquivar<500)return;ultimoToqueArquivar=agora;
 const telArquivar=atual;
@@ -15121,13 +15127,13 @@ const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.repl
 const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,verFechadas,filtroAguardando,filtroValor,filtroSubValor].join('|');
 if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
 const arq=arquivadasConversas();
-const cont={todas:0,sem:0,etiquetas:[0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0};
+const cont={todas:0,sem:0,com:0,etiquetas:[0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0};
 for(const c of listaAtual){
 const buscaOk=!busca||semAcento(c.nome).indexOf(busca)!==-1||(buscaNum&&c.telefone.indexOf(buscaNum)!==-1);
 if(!buscaOk)continue;
 const idx=cacheMapa[c.telefone],sub=cacheSub[c.telefone];
 const fechada=!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada);
-const etiquetaOk=filtroValor==='sem'?idx===undefined:filtroValor!=='todas'?idx===Number(filtroValor):true;
+const etiquetaOk=filtroValor==='sem'?idx===undefined:filtroValor==='com'?idx!==undefined:filtroValor!=='todas'?idx===Number(filtroValor):true;
 const subOk=filtroValor!=='9'||filtroSubValor==='todas'||(filtroSubValor==='sem'?sub===undefined:sub===Number(filtroSubValor));
 // Abertas/Fechadas: previsao do clique (sai de arquivadas/aguardando), com busca+etiqueta atuais
 if(!arq[c.telefone]&&etiquetaOk&&subOk){if(fechada)cont.fechadas++;else cont.abertas++}
@@ -15138,7 +15144,7 @@ if(filtroAguardando){if(arq[c.telefone]||!conversaAguardando(c))continue}
 else if(!!arq[c.telefone]!==verArquivadas)continue;
 if(fechada!==verFechadas)continue;
 cont.todas++;
-if(idx===undefined)cont.sem++;else if(idx>=0&&idx<10)cont.etiquetas[idx]++;
+if(idx===undefined)cont.sem++;else{cont.com++;if(idx>=0&&idx<10)cont.etiquetas[idx]++}
 if(idx===9){cont.subTodas++;if(sub===undefined)cont.subSem++;else if(sub>=0&&sub<10)cont.sub[sub]++}
 }
 cacheContagensFiltro=cont;chaveContagensFiltro=chave;return cont}
@@ -15146,6 +15152,7 @@ function contagemFiltroEtiqueta(v,subV){
 const cont=contagensFiltro();
 if(v==='todas')return cont.todas;
 if(v==='sem')return cont.sem;
+if(v==='com')return cont.com;
 if(v==='9'&&subV!==undefined){
 if(subV==='todas')return cont.subTodas;
 if(subV==='sem')return cont.subSem;
@@ -15159,8 +15166,8 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 /* Etiqueta marcada em outro aparelho entra sem recarregar a pagina. */
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
-btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'com\\')">🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+')'+(filtroValor==='com'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 /* Clicar de novo na etiqueta ja escolhida limpa o filtro. */
@@ -15260,7 +15267,8 @@ if(!filtroAguardando&&!!arq[c.telefone]!==verArquivadas)return false;
 if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)return false;
 if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
-if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
+if(filtroValor==='com'&&cacheMapa[c.telefone]===undefined)return false;
+if(filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
@@ -15300,11 +15308,11 @@ let ancoraTelLista='',ancoraDeltaLista=0;
 if(rolagemLista>8){const itensAntes=elLista.querySelectorAll('.item[data-telefone]');
 for(let i=0;i<itensAntes.length;i++){const it=itensAntes[i];
 if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('data-telefone')||'';ancoraDeltaLista=rolagemLista-it.offsetTop;break}}}
-const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
+const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor==='com'?'Com etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
 const nomeFiltroSub=filtroValor==='9'&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da 10':'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
-const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'');
+const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(filtroValor==='sem'?' sem etiqueta':filtroValor==='com'?' com etiqueta':nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'');
 const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
-redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
+redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">'+(filtroValor==='sem'?'Nenhum cliente sem etiqueta aqui':filtroValor==='com'?'Nenhum cliente com etiqueta aqui':'Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui')+'</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
 if(ancoraTelLista){const alvoLista=elLista.querySelector('.item[data-telefone="'+ancoraTelLista+'"]');
 elLista.scrollTop=alvoLista?Math.max(0,alvoLista.offsetTop+ancoraDeltaLista):rolagemLista}
 else elLista.scrollTop=rolagemLista;
