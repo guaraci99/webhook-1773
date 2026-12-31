@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-ordem-botoes-1';
+const VERSAO_PAINEL = '2026-12-31-tamanho-original-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -14017,16 +14017,16 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 .balao{max-width:80%}
 }
 /* ===== Ordem do topo da lista (31/12): busca, etiquetas, aguardando,
-   Abertas|Fechadas, Sem|Com etiqueta. Tudo do mesmo tamanho: 44px de
-   altura e fonte 16px (16px tambem evita o zoom do iPhone ao buscar).
-   Seletores com 2 ids pra vencer os estilos injetados depois. ===== */
-#filtroEtiqueta{padding:10px 10px 0!important}
-#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando,#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:44px!important;min-height:44px!important;box-sizing:border-box!important;font-size:16px!important;line-height:1.2!important}
-#coluna #busca{margin:0 0 8px!important;padding:0 12px!important}
+   Abertas|Fechadas, Sem|Com etiqueta. Tamanho de antes (38px, fonte
+   13px nos botoes), tudo igual; busca com fonte 16px pra nao dar zoom
+   no iPhone. Seletores com 2 ids pra vencer estilos injetados depois. ===== */
+#filtroEtiqueta{padding:8px 10px 0!important}
+#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando,#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:38px!important;min-height:38px!important;box-sizing:border-box!important;font-size:13px!important;line-height:1.2!important}
+#coluna #busca{margin:0 0 6px!important;padding:0 12px!important;font-size:16px!important}
 #filtroEtiqueta #filtroBtn{margin:0!important;padding:0 12px!important}
-#filtroEtiqueta #filtroSub10Btn{margin:8px 0 0!important;padding:0 12px!important}
-#filtroEtiqueta #btnAguardando{margin:8px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#coluna>div:has(>#btnAbertas){padding:8px 10px 10px!important;gap:8px!important}
+#filtroEtiqueta #filtroSub10Btn{margin:6px 0 0!important;padding:0 12px!important}
+#filtroEtiqueta #btnAguardando{margin:6px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
 #coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{padding:0 6px!important}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
