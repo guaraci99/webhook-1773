@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-dois-toques-1';
+const VERSAO_PAINEL = '2026-12-31-abinhas-fix-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6050,8 +6050,11 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 /* ===== Abinhas laterais (desktop): fechar menu+lista / ficha ===== */
 #avisoTelaRestaurada{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99998;background:#4a0d10;color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:999px;box-shadow:0 8px 28px rgba(11,20,26,.35);opacity:0;transition:opacity .25s;pointer-events:none}
 body{touch-action:manipulation}
-.abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:35;width:22px;height:66px;padding:0;border:1px solid rgba(74,13,16,.28);background:linear-gradient(180deg,#ffffff,#fef2f2);color:#7f1d1d;font-size:19px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 2px 10px rgba(11,20,26,.24);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s}
-.abinhaLateral:hover{background:linear-gradient(180deg,#fef2f2,#fee2e2)}
+.abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:9990;width:36px;height:88px;padding:0;border:2px solid #c9a227;background:linear-gradient(180deg,#b91c1c,#7f1d1d);color:#fff;font-size:26px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 4px 16px rgba(11,20,26,.38);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none}
+.abinhaLateral:hover{background:linear-gradient(180deg,#dc2626,#991b1b);filter:none}
+/* Sem isto, o button:active global (transform:scale) apagava o translateY(-50%)
+   e a abinha pulava pra baixo no meio do clique: o clique se perdia. */
+.abinhaLateral:active{transform:translateY(-50%) scale(.94)}
 #abinhaEsquerda{left:566px;border-radius:0 12px 12px 0;border-left:0}
 #abinhaDireita{right:292px;border-radius:12px 0 0 12px;border-right:0}
 @media(max-width:1280px){#abinhaEsquerda{left:526px}#abinhaDireita{right:262px}}
@@ -6072,8 +6075,8 @@ body.direita-fechada #abinhaDireita{right:0}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
 </style></head><body data-tela="atendimento" class="sem-conversa">
-<button type="button" id="abinhaEsquerda" class="abinhaLateral" onclick="alternarAbinha('esquerda')" title="Fechar menu e lista de conversas" aria-label="Fechar menu e lista de conversas" aria-expanded="true">‹</button>
-<button type="button" id="abinhaDireita" class="abinhaLateral" onclick="alternarAbinha('direita')" title="Fechar ficha do cliente" aria-label="Fechar ficha do cliente" aria-expanded="true">›</button>
+<button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu e lista de conversas" aria-label="Fechar menu e lista de conversas" aria-expanded="true">‹</button>
+<button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Fechar ficha do cliente" aria-label="Fechar ficha do cliente" aria-expanded="true">›</button>
 
 <nav id="menuPlataforma" aria-label="Menu principal">
 <div class="marcaVivaz"><div class="marcaSimbolo">VH</div><div class="marcaTexto"><div class="marcaNome">VIVAZ HOUSE</div><div class="marcaSub">Painel WhatsApp</div></div></div>
@@ -6355,11 +6358,38 @@ function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;
 function abinhaFechada(lado){try{return localStorage.getItem('abinha'+lado)==='fechada'}catch(e){return false}}
 function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);try{localStorage.setItem('abinha'+lado,fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
 function alternarAbinha(lado){definirAbinha(lado,!document.body.classList.contains(lado+'-fechada'))}
+function reposicionarAbinhas(){
+/* Ancora cada abinha na borda real da coluna (vale pra qualquer largura/zoom
+   do notebook, nao so pras larguras previstas no CSS). Fechada: encosta na
+   borda da tela, visivel pra reabrir com um toque. */
+try{
+const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
+if(e){let x=0;if(!document.body.classList.contains('esquerda-fechada')){const c=document.getElementById('coluna');if(c&&c.offsetParent!==null)x=Math.max(0,Math.round(c.getBoundingClientRect().right))}e.style.left=x+'px'}
+if(d){let x=0;if(!document.body.classList.contains('direita-fechada')){const f=document.getElementById('fichaCliente');if(f&&f.offsetParent!==null)x=Math.max(0,Math.round(window.innerWidth-f.getBoundingClientRect().left))}d.style.right=x+'px'}
+}catch(err){}}
 function atualizarAbinhas(){
 const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
 if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu e lista de conversas':'Fechar menu e lista de conversas';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
-if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}}
+if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}
+reposicionarAbinhas();requestAnimationFrame(reposicionarAbinhas)}
 function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));document.body.classList.toggle('direita-fechada',abinhaFechada('direita'));atualizarAbinhas()}
+/* Um toque/clique so alterna. Handler unico por delegacao (sobrevive a
+   re-render da lista e troca de conversa); pointerup + click com trava de
+   400ms por lado pra nunca alternar duas vezes no mesmo toque, e pra nao
+   depender so do click (que se perdia quando a abinha pulava no :active).
+   Nao conflita com os dois toques: alvo button ja e excluido do gesto. */
+let ultimoToqueAbinha={esquerda:0,direita:0};
+function toqueAbinha(e){
+const alvo=e.target&&e.target.closest?e.target.closest('.abinhaLateral'):null;
+if(!alvo)return;
+const lado=alvo.getAttribute('data-lado');if(lado!=='esquerda'&&lado!=='direita')return;
+e.preventDefault();e.stopPropagation();
+const agora=Date.now();if(agora-ultimoToqueAbinha[lado]<400)return;ultimoToqueAbinha[lado]=agora;
+alternarAbinha(lado)}
+document.addEventListener('pointerup',toqueAbinha,true);
+document.addEventListener('click',toqueAbinha,true);
+window.addEventListener('resize',reposicionarAbinhas);
+setInterval(reposicionarAbinhas,700);
 /* ===== Dois toques/cliques em area neutra: volta ao normal sem recarregar ===== */
 let ultimaRestauracaoTela=0,ultimoToqueNeutro={t:0,x:0,y:0};
 function alvoNeutroDoisToques(alvo){
@@ -6758,7 +6788,7 @@ elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
-async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;
+async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;try{atualizarAbinhas()}catch(e){}
 const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
 document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
 const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
@@ -6949,7 +6979,7 @@ setInterval(function(){if(document.hidden)return;carregarLista();if(atual)abrir(
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa')}
+function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
