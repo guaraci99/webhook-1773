@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-backup-1';
+const VERSAO_PAINEL = '2026-12-30-assinatura-curta-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -4849,14 +4849,18 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
 }
 // ===== ASSINATURA AUTOMATICA =====
 // Mensagem de texto que o operador digita e envia manualmente sai assinada:
-//   *Guaraci Mariano | Vivaz:*
+//   Guaraci | Vivaz:
 //   <texto>
+// Sem negrito (era o negrito que deixava a assinatura grande no WhatsApp
+// do cliente, onde nao existe tamanho de fonte). Nome curto a pedido do
+// Guaraci; se o banco ainda tiver o padrao antigo 'Guaraci Mariano | Vivaz'
+// (nao editado por ele), migra sozinho pro curto. Nome editado e respeitado.
 // Nasce LIGADA com esse nome; interruptor e nome editavel em Configuracoes,
 // guardados na tabela config (chave 'assinatura'). NAO assina modelo/
 // template, campanha nem robo (eles nao passam por aqui). Midia com legenda
 // (foto/video) assina a legenda; midia sem legenda e documento, nao.
 // Se ele ja comecar a mensagem com a assinatura, nao duplica.
-let assinaturaConfig = { ligada: true, nome: 'Guaraci Mariano | Vivaz' };
+let assinaturaConfig = { ligada: true, nome: 'Guaraci | Vivaz' };
 let promessaAssinatura = null;
 function garantirAssinatura() {
   if (!promessaAssinatura) {
@@ -4867,10 +4871,16 @@ function garantirAssinatura() {
       if (r.rows.length) {
         try {
           const salvo = JSON.parse(r.rows[0].valor);
+          const nomeSalvo = String(salvo.nome || '').trim().slice(0, 80);
           assinaturaConfig = {
             ligada: salvo.ligada !== false,
-            nome: String(salvo.nome || '').trim().slice(0, 80) || 'Guaraci Mariano | Vivaz'
+            nome: (!nomeSalvo || nomeSalvo === 'Guaraci Mariano | Vivaz') ? 'Guaraci | Vivaz' : nomeSalvo
           };
+          if (nomeSalvo === 'Guaraci Mariano | Vivaz') {
+            // migra o padrao antigo pro nome curto e ja grava
+            await banco.query("INSERT INTO config (chave, valor) VALUES ('assinatura',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+              [JSON.stringify(assinaturaConfig)]);
+          }
         } catch (e) {}
       }
       return assinaturaConfig;
@@ -4884,9 +4894,12 @@ function aplicarAssinatura(texto) {
   const nome = String(assinaturaConfig.nome || '').trim();
   if (!assinaturaConfig.ligada || !nome || !original.trim()) return original;
   const comeco = original.trimStart().toLowerCase();
-  if (comeco.startsWith(('*' + nome + ':*').toLowerCase()) ||
-      comeco.startsWith((nome + ':').toLowerCase())) return original;
-  return '*' + nome + ':*\n' + original;
+  const nomes = [nome, 'Guaraci | Vivaz', 'Guaraci Mariano | Vivaz'];
+  for (const n of nomes) {
+    if (comeco.startsWith(('*' + n + ':*').toLowerCase()) ||
+        comeco.startsWith((n + ':').toLowerCase())) return original;
+  }
+  return nome + ':\n' + original;
 }
 app.get('/api/assinatura', async (req, res) => {
   await garantirAssinatura();
@@ -5247,6 +5260,7 @@ app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https:
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
 const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}
 .balao.comReacao{margin-bottom:15px}
+.assinaturaBalao{font-size:.85em;color:#667781;line-height:1.35;margin-bottom:2px}
 .reacaoBalao{position:absolute;bottom:-11px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:1px 6px;font-size:13px;line-height:1.35;box-shadow:0 1px 2px rgba(11,20,26,.2);z-index:2}
 .cliente .reacaoBalao{left:8px}.eu .reacaoBalao{right:8px}
 #seletorReacao{position:fixed;z-index:60;display:flex;align-items:center;gap:2px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:5px 8px;box-shadow:0 8px 28px rgba(11,20,26,.28)}
@@ -5305,14 +5319,29 @@ function atributosBalao(m){
   if(!m.wamid||m.status==='failed')return '';
   return ' data-wamid="'+esc(m.wamid)+'" data-reacao="'+esc(m.reacaoOperador||'')+'"';
 }
+function textoBalao(m){
+  var texto=String(m.texto==null?'':m.texto);
+  if(m.de!=='eu')return esc(texto);
+  var linhas=texto.split(String.fromCharCode(10));
+  if(linhas.length<2)return esc(texto);
+  var primeira=linhas[0].trim();
+  var conhecidas=['Guaraci | Vivaz:','*Guaraci | Vivaz:*','Guaraci Mariano | Vivaz:','*Guaraci Mariano | Vivaz:*'];
+  var ehAssinatura=conhecidas.indexOf(primeira)>=0||(primeira.length>3&&primeira.charAt(0)==='*'&&primeira.slice(-2)===':*');
+  if(!ehAssinatura)return esc(texto);
+  var nome=primeira;
+  if(nome.charAt(0)==='*')nome=nome.slice(1);
+  if(nome.slice(-2)===':*')nome=nome.slice(0,-2);
+  else if(nome.slice(-1)===':')nome=nome.slice(0,-1);
+  return '<div class="assinaturaBalao">'+esc(nome)+':</div>'+esc(linhas.slice(1).join(String.fromCharCode(10)));
+}
 function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   const rodape=rodapeBalao(m)+seloReacaoBalao(m);
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+rodape;
-  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto)+rodape;
-  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto)+rodape;
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+rodape;
+  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+rodape;
   if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
-  return cab+esc(m.texto)+rodape;
+  return cab+textoBalao(m)+rodape;
 }
 var reacaoAlvo=null;
 function telefoneDaConversaAberta(){
@@ -6202,11 +6231,11 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 </div>
 <div class="cartaoTela"><h2>✍️ Assinatura automática</h2>
 <p>Toda mensagem de texto que você digitar e enviar manualmente sai assinada assim:</p>
-<div id="previaAssinatura" style="background:#ffe4e6;border-radius:10px;padding:12px 14px;white-space:pre-wrap;font-size:14px;line-height:1.45;margin-bottom:12px">*Guaraci Mariano | Vivaz:*
+<div id="previaAssinatura" style="background:#ffe4e6;border-radius:10px;padding:12px 14px;white-space:pre-wrap;font-size:14px;line-height:1.45;margin-bottom:12px"><span style="font-size:12px;color:#667781">Guaraci | Vivaz:</span>
 Oi, tudo bem?</div>
 <label class="roboLiga"><input type="checkbox" id="assinaturaLigada" checked onchange="atualizarPreviaAssinatura()"> <span><b>Assinar minhas mensagens</b> — vale pra texto que você digita e pra legenda de foto/vídeo. Modelo, campanha e robô não são assinados.</span></label>
 <label class="roboRotulo" for="assinaturaNome">Nome da assinatura</label>
-<input id="assinaturaNome" class="campoRobo" maxlength="80" value="Guaraci Mariano | Vivaz" oninput="atualizarPreviaAssinatura()">
+<input id="assinaturaNome" class="campoRobo" maxlength="80" value="Guaraci | Vivaz" oninput="atualizarPreviaAssinatura()">
 <div style="margin-top:14px"><button class="botaoTela" id="btnSalvarAssinatura" onclick="salvarAssinatura()">Salvar assinatura</button></div>
 <div id="assinaturaFeedback" class="fichaFeedback"></div>
 </div>
@@ -7568,10 +7597,10 @@ function atualizarPreviaAssinatura() {
   const nomeEl = document.getElementById('assinaturaNome');
   const previa = document.getElementById('previaAssinatura');
   if (!previa || !nomeEl) return;
-  const nome = nomeEl.value.trim() || 'Guaraci Mariano | Vivaz';
-  previa.textContent = (ligada && !ligada.checked)
-    ? 'Oi, tudo bem? (sem assinatura)'
-    : '*' + nome + ':*' + String.fromCharCode(10) + 'Oi, tudo bem?';
+  const nome = nomeEl.value.trim() || 'Guaraci | Vivaz';
+  if (ligada && !ligada.checked) { previa.textContent = 'Oi, tudo bem? (sem assinatura)'; return; }
+  previa.innerHTML = '<span style="font-size:12px;color:#667781">' + esc(nome) + ':</span>' +
+    String.fromCharCode(10) + 'Oi, tudo bem?';
 }
 async function carregarAssinatura() {
   try {
@@ -7601,7 +7630,7 @@ async function salvarAssinatura() {
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao salvar');
     if (f) {
-      f.textContent = (d.ligada ? '✍️ Assinatura ligada: *' + d.nome + ':*' : '⏸️ Assinatura desligada.') +
+      f.textContent = (d.ligada ? '✍️ Assinatura ligada: ' + d.nome + ':' : '⏸️ Assinatura desligada.') +
         (d.semBanco ? ' (sem banco: vale até o servidor reiniciar)' : '');
       f.className = 'fichaFeedback ok';
     }
