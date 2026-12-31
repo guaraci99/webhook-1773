@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-cronometro-item-1';
+const VERSAO_PAINEL = '2026-12-31-alertas-notificacao-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -14272,6 +14272,8 @@ Oi, tudo bem?</div>
 <div class="cartaoTela"><h2>🔔 Notificação no computador</h2>
 <p>Quando um cliente mandar mensagem, o painel toca um sonzinho igual ao WhatsApp Web, mostra um avisinho no canto da tela e conta as não lidas no título da aba — mesmo se você estiver em outra aba ou em outra tela do painel.</p>
 <label class="roboLiga"><input type="checkbox" id="notifPcLigada" checked onchange="alternarNotificacaoPC(this)"> <span><b>Notificação no computador</b> — sonzinho, avisinho na tela e aviso do navegador quando chegar mensagem nova de cliente. Isto é separado da sirene de aguardando, que toca quando uma conversa passa de 2 minutos aguardando resposta.</span></label>
+<label class="roboLiga"><input type="checkbox" id="alertasLigados" checked onchange="alternarAlertas(this)"> <span><b>Alertas de aguardando</b> — sirene quando uma conversa passa de 2 minutos sem resposta, alarme quando faltam 4 horas pra fechar a janela de 24h, com avisinho na tela e aviso do navegador. Desligando aqui, não toca nem avisa; o cronômetro e o fundo vermelho continuam.</span></label>
+<p id="alertasFeedback"></p>
 <p id="notifPcStatus">Carregando o estado da notificação...</p>
 <p>Pra o aviso aparecer fora da aba do painel (igual WhatsApp Web), o navegador pede sua permissão uma vez. Toque no botão abaixo e depois em <b>Permitir</b> na janelinha do navegador. Se você já bloqueou antes, libere nas configurações do site no navegador.</p>
 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px"><button class="botaoTela" id="btnPermissaoNotifPC" onclick="pedirPermissaoNotificacaoPC()">Permitir notificações no navegador</button>
@@ -14320,7 +14322,7 @@ Oi, tudo bem?</div>
 <script src="/OpusMediaRecorder.js?v=0.8.0" onerror="window.__opusFalhou=true"></script>
 <script>
 const OPERADOR='${req.operador}';
-let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
+let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0,ultimaNotifSirene=0;
 /* Um de cada vez: '', 'abertas', 'fechadas', 'sem' ou 'com'. Clicar no ativo volta pra lista normal (todas). Busca e Aguardando filtram por cima, sem acender outro dos 4. */
 let filtroBotaoLista='';
 let filtroAguardando=false;
@@ -15115,6 +15117,42 @@ const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='
 if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},60000);
 }}
+function alertasLigados(){try{return localStorage.getItem('alertasAguardando')!=='0'}catch(e){return true}}
+function alternarAlertas(caixa){try{localStorage.setItem('alertasAguardando',caixa&&caixa.checked?'1':'0')}catch(e){}
+const fb=document.getElementById('alertasFeedback');
+if(fb)fb.textContent=alertasLigados()?'Alertas ligados: sirene de 2 minutos, alarme de 4 horas e avisos na tela.':'Alertas desligados: sem sirene, sem alarme e sem aviso. O cronômetro e o fundo vermelho continuam.';
+if(!alertasLigados()){const caixaToasts=document.getElementById('toastsNotifPC');if(caixaToasts)caixaToasts.innerHTML=''}}
+function notificarAlerta(titulo,texto,tel){
+/* Avisinho visual do alerta: mesmo visual/caixa do toast de mensagem
+   nova, mas quem manda e a chavinha dos alertas (nao a da notificacao
+   no computador). Clicar abre a conversa. */
+if(!alertasLigados())return false;
+try{
+let caixa=document.getElementById('toastsNotifPC');
+if(!caixa){caixa=document.createElement('div');caixa.id='toastsNotifPC';document.body.appendChild(caixa)}
+while(caixa.children.length>=3)caixa.removeChild(caixa.firstChild);
+const toast=document.createElement('div');toast.className='toastNotifPC';toast.setAttribute('role','alert');
+toast.style.borderLeftColor='#dc2626';
+const nome=document.createElement('b');nome.textContent=titulo;
+const previa=document.createElement('span');previa.textContent=texto;
+const fechar=document.createElement('button');fechar.type='button';fechar.textContent='×';fechar.title='Fechar aviso';
+fechar.onclick=function(ev){ev.stopPropagation();if(toast.parentNode)toast.parentNode.removeChild(toast)};
+toast.appendChild(nome);toast.appendChild(previa);toast.appendChild(fechar);
+toast.onclick=function(){if(toast.parentNode)toast.parentNode.removeChild(toast);
+try{window.focus()}catch(e){}
+if(typeof mostrarTela==='function')mostrarTela('atendimento');
+if(tel&&typeof abrir==='function')abrir(tel)};
+caixa.appendChild(toast);
+setTimeout(function(){if(toast.parentNode)toast.parentNode.removeChild(toast)},10000);
+}catch(e){}
+try{
+if(window.Notification&&Notification.permission==='granted'){
+const n=new Notification(titulo,{body:texto,icon:'/icon-192.png',tag:'alerta-'+(tel||'painel'),renotify:true});
+n.onclick=function(){try{window.focus()}catch(e){}
+if(typeof mostrarTela==='function')mostrarTela('atendimento');
+if(tel&&typeof abrir==='function')abrir(tel);n.close()};
+}}catch(e){}
+return true}
 function tocarSirene(){/* sirene RELIGADA a pedido do Guaraci em 31/12/2026: aguardando ha mais de 2 min */
 try{
 const ctx=(typeof audioCtx!=='undefined'&&audioCtx)?audioCtx:(window.__notifAudioCtx||null);
@@ -15136,15 +15174,23 @@ function verificarSirene(){
 /* Mesma definicao de aguardando do botao/badge; conversa aberta na
    tela nao toca. Cruza 2 min: toca. Continua aguardando: repete a
    cada 1 min. Abriu/respondeu: para (sai do aguardando). */
-const atrasada=listaAtual.some(function(c){return c.telefone!==atual&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000});
-if(atrasada&&Date.now()-ultimaSirene>=60*1000&&tocarSirene())ultimaSirene=Date.now()}
+if(!alertasLigados())return;
+const atrasada=listaAtual.find(function(c){return c.telefone!==atual&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000});
+if(!atrasada)return;
+/* Aviso visual nao depende do audio liberado: sai ao cruzar os 2 min
+   e repete no maximo de minuto em minuto, igual a sirene. */
+if(Date.now()-ultimaNotifSirene>=60*1000){ultimaNotifSirene=Date.now();
+notificarAlerta('🚨 Conversa sem resposta há 2 minutos',(atrasada.nome||atrasada.telefone)+' está aguardando resposta.',atrasada.telefone)}
+if(Date.now()-ultimaSirene>=60*1000&&tocarSirene())ultimaSirene=Date.now()}
 setInterval(verificarSirene,5000);/* tambem com a aba em segundo plano */
-const alarmes4h={};
+(function(){const caixa=document.getElementById('alertasLigados');if(caixa)caixa.checked=alertasLigados()})();
+const alarmes4h={},alarmes4hNotif={};
 function verificarAlarme4h(){
 /* Faltam 4h pra fechar a janela de 24h (ultima msg do cliente ha 20h)
    e sem resposta dele: alarme uma vez por conversa, repete no maximo
    de hora em hora enquanto estiver nas ultimas 4h sem resposta.
    Mesmo som da sirene; audio bloqueado nao marca e tenta de novo. */
+if(!alertasLigados())return;
 const agora=Date.now();
 for(const c of listaAtual){
 if(!c.ultimaClienteTs)continue;
@@ -15154,6 +15200,8 @@ if(c.ultimoAtendimentoTs&&c.ultimoAtendimentoTs>=c.ultimaClienteTs)continue;
 if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))continue;
 if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)continue;
 const chave=c.telefone+':'+c.ultimaClienteTs;
+if(!alarmes4hNotif[chave]||agora-alarmes4hNotif[chave]>=60*60*1000){alarmes4hNotif[chave]=agora;
+notificarAlerta('⏳ Faltam 4 horas pra fechar',(c.nome||c.telefone)+' — a janela de 24h fecha em menos de 4 horas e ainda não teve resposta.',c.telefone)}
 if(alarmes4h[chave]&&agora-alarmes4h[chave]<60*60*1000)continue;
 if(tocarSirene()){alarmes4h[chave]=agora;break}
 }}
