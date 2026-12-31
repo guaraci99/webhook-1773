@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-toques-modelo-1';
+const VERSAO_PAINEL = '2026-12-31-abinhas-discretas-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6051,13 +6051,20 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
    A lista de conversas (#coluna) NUNCA fecha: fica sempre visivel no desktop. */
 #avisoTelaRestaurada{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99998;background:#4a0d10;color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:999px;box-shadow:0 8px 28px rgba(11,20,26,.35);opacity:0;transition:opacity .25s;pointer-events:none}
 body{touch-action:manipulation}
-.abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:9990;width:36px;height:88px;padding:0;border:2px solid #c9a227;background:linear-gradient(180deg,#b91c1c,#7f1d1d);color:#fff;font-size:26px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 4px 16px rgba(11,20,26,.38);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none}
-.abinhaLateral:hover{background:linear-gradient(180deg,#dc2626,#991b1b);filter:none}
+/* Visual discreto: o botao mantem area de toque generosa (36x88), mas o
+   desenho e so uma pilulazinha clara e semi-transparente (::before),
+   que ganha destaque ao passar o mouse / tocar / focar. */
+.abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:9990;width:36px;height:88px;padding:0;border:0;background:transparent;color:rgba(74,13,16,.55);font-size:15px;font-weight:600;line-height:1;cursor:pointer;box-shadow:none;align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,color .15s;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none}
+.abinhaLateral::before{content:"";position:absolute;top:50%;transform:translateY(-50%);width:15px;height:46px;background:rgba(255,255,255,.5);border:1px solid rgba(74,13,16,.10);box-shadow:0 1px 5px rgba(11,20,26,.10);z-index:-1;transition:width .15s ease,background .15s ease,border-color .15s ease}
+#abinhaEsquerda::before{left:0;border-left:0;border-radius:0 9px 9px 0}
+#abinhaDireita::before{right:0;border-right:0;border-radius:9px 0 0 9px}
+.abinhaLateral:hover,.abinhaLateral:focus-visible,.abinhaLateral:active{color:#7f1d1d;filter:none}
+.abinhaLateral:hover::before,.abinhaLateral:focus-visible::before,.abinhaLateral:active::before{width:20px;background:rgba(255,255,255,.92);border-color:rgba(127,29,29,.28)}
 /* Sem isto, o button:active global (transform:scale) apagava o translateY(-50%)
    e a abinha pulava pra baixo no meio do clique: o clique se perdia. */
 .abinhaLateral:active{transform:translateY(-50%) scale(.94)}
-#abinhaEsquerda{left:216px;border-radius:0 12px 12px 0;border-left:0}
-#abinhaDireita{right:292px;border-radius:12px 0 0 12px;border-right:0}
+#abinhaEsquerda{left:216px;justify-content:flex-start;padding-left:3px}
+#abinhaDireita{right:292px;justify-content:flex-end;padding-right:3px}
 @media(max-width:1280px){#abinhaEsquerda{left:196px}#abinhaDireita{right:262px}}
 @media(max-width:1100px){#abinhaEsquerda{left:78px}}
 @media(min-width:769px){
