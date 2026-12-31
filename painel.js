@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-vermelho-1';
+const VERSAO_PAINEL = '2026-12-30-reacao-assinatura-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -2312,6 +2312,8 @@ function garantirColunasStatus() {
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status TEXT');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS erro_status TEXT');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status_ts BIGINT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reacao_operador TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reacao_cliente TEXT');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_wamid_idx ON mensagens (wamid)');
     })().catch(e => { promessaColunasStatus = null; throw e; });
   }
@@ -2352,15 +2354,38 @@ async function atualizarStatusMensagem(s) {
   if (banco) await gravarStatusNoBanco({ wamid: wamid, status: novo, erroStatus: erro, statusTs: tsStatus });
   try { cacheConversas.ts = 0; } catch (e) {}
 }
+// ===== REACAO COM EMOJI (estilo WhatsApp) =====
+// Operador reage pela tela (POST /api/reagir envia pra Meta) e o cliente
+// reage pelo webhook (type 'reaction'). As duas ficam guardadas na propria
+// mensagem (colunas reacao_operador/reacao_cliente), pelo wamid, e voltam
+// ao reabrir a conversa e depois de restart/deploy. Emoji vazio = removeu.
+async function aplicarReacao(wamid, quem, emoji) {
+  if (!wamid || !['operador', 'cliente'].includes(quem)) return false;
+  const valor = emoji ? String(emoji) : null;
+  const achada = mensagensPorWamid.get(wamid);
+  if (achada) {
+    if (quem === 'operador') achada.mensagem.reacaoOperador = valor;
+    else achada.mensagem.reacaoCliente = valor;
+  }
+  if (banco) {
+    await garantirColunasStatus();
+    const coluna = quem === 'operador' ? 'reacao_operador' : 'reacao_cliente';
+    const r = await banco.query('UPDATE mensagens SET ' + coluna + '=$1 WHERE wamid=$2', [valor, wamid]);
+    if (!achada && r.rowCount === 0) return false;
+  } else if (!achada) return false;
+  try { cacheConversas.ts = 0; } catch (e) {}
+  return true;
+}
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
   let inseriu = false;
   try {
     await garantirColunasStatus();
     const statusCapturado = m.status || null, erroCapturado = m.erroStatus || null;
-    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
       [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null,
-       m.wamid || null, statusCapturado, erroCapturado, m.statusTs || null]);
+       m.wamid || null, statusCapturado, erroCapturado, m.statusTs || null,
+       m.reacaoOperador || null, m.reacaoCliente || null]);
     inseriu = true;
     // O status pode ter avancado (webhook) enquanto o INSERT rodava.
     if (m.wamid && ((m.status || null) !== statusCapturado || (m.erroStatus || null) !== erroCapturado))
@@ -2402,7 +2427,8 @@ async function carregarBanco() {
     for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({
       de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
       wamid: l.wamid || null, status: l.status || null, erroStatus: l.erro_status || null,
-      statusTs: l.status_ts ? Number(l.status_ts) : null
+      statusTs: l.status_ts ? Number(l.status_ts) : null,
+      reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null
     });
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
@@ -4016,6 +4042,7 @@ app.post('/webhook', (req, res, next) => {
     }
     for (const msg of mensagens) {
       try {
+        if (msg.type === 'reaction') continue; // reacao nao e resposta de campanha
         let texto = '';
         if (msg.type === 'text') texto = (msg.text && msg.text.body) || '';
         if (msg.type === 'button') texto = (msg.button && (msg.button.text || msg.button.payload)) || '';
@@ -4732,6 +4759,15 @@ app.post('/webhook', (req, res) => {
     const value = req.body.entry?.[0]?.changes?.[0]?.value;
     if (!value) return;
     for (const msg of value.messages || []) {
+      if (msg.type === 'reaction') {
+        // Cliente reagiu (ou tirou a reacao) de uma mensagem: guarda na
+        // mensagem certa pelo wamid, sem virar mensagem nova na conversa.
+        const alvo = msg.reaction && msg.reaction.message_id;
+        const emojiCliente = (msg.reaction && msg.reaction.emoji) || '';
+        if (alvo) aplicarReacao(alvo, 'cliente', emojiCliente)
+          .catch(e => console.log('erro gravando reacao do cliente', e.message));
+        continue;
+      }
       const contato = (value.contacts || []).find(c => c.wa_id === msg.from);
       const conversa = pegarConversa(msg.from, contato?.profile?.name);
       let texto = '[' + msg.type + ']', midiaId = null;
@@ -4744,7 +4780,7 @@ app.post('/webhook', (req, res) => {
       if (msg.type === 'location') texto = '📍 Localização';
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
-      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Number(msg.timestamp) * 1000 || Date.now() });
+      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Number(msg.timestamp) * 1000 || Date.now(), wamid: msg.id || null });
       notificarPushCliente({ id: msg.id, telefone: msg.from, nome: contato?.profile?.name || conversa.nome, texto, tipo: msg.type });
     }
   } catch (e) { console.log('erro no webhook', e.message); }
@@ -4811,17 +4847,108 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
   }
   return dados.id;
 }
+// ===== ASSINATURA AUTOMATICA =====
+// Mensagem de texto que o operador digita e envia manualmente sai assinada:
+//   *Guaraci Mariano | Vivaz:*
+//   <texto>
+// Nasce LIGADA com esse nome; interruptor e nome editavel em Configuracoes,
+// guardados na tabela config (chave 'assinatura'). NAO assina modelo/
+// template, campanha nem robo (eles nao passam por aqui). Midia com legenda
+// (foto/video) assina a legenda; midia sem legenda e documento, nao.
+// Se ele ja comecar a mensagem com a assinatura, nao duplica.
+let assinaturaConfig = { ligada: true, nome: 'Guaraci Mariano | Vivaz' };
+let promessaAssinatura = null;
+function garantirAssinatura() {
+  if (!promessaAssinatura) {
+    promessaAssinatura = (async () => {
+      if (!banco) return assinaturaConfig;
+      await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+      const r = await banco.query("SELECT valor FROM config WHERE chave = 'assinatura'");
+      if (r.rows.length) {
+        try {
+          const salvo = JSON.parse(r.rows[0].valor);
+          assinaturaConfig = {
+            ligada: salvo.ligada !== false,
+            nome: String(salvo.nome || '').trim().slice(0, 80) || 'Guaraci Mariano | Vivaz'
+          };
+        } catch (e) {}
+      }
+      return assinaturaConfig;
+    })().catch(e => { promessaAssinatura = null; console.log('erro carregando assinatura', e.message); return assinaturaConfig; });
+  }
+  return promessaAssinatura;
+}
+garantirAssinatura();
+function aplicarAssinatura(texto) {
+  const original = String(texto == null ? '' : texto);
+  const nome = String(assinaturaConfig.nome || '').trim();
+  if (!assinaturaConfig.ligada || !nome || !original.trim()) return original;
+  const comeco = original.trimStart().toLowerCase();
+  if (comeco.startsWith(('*' + nome + ':*').toLowerCase()) ||
+      comeco.startsWith((nome + ':').toLowerCase())) return original;
+  return '*' + nome + ':*\n' + original;
+}
+app.get('/api/assinatura', async (req, res) => {
+  await garantirAssinatura();
+  res.json({ ligada: assinaturaConfig.ligada, nome: assinaturaConfig.nome, semBanco: !banco });
+});
+app.post('/api/assinatura', async (req, res) => {
+  if (req.operador !== 'Guaraci Mariano')
+    return res.status(403).json({ erro: 'Só o Guaraci pode mudar a assinatura.' });
+  const nome = String((req.body && req.body.nome) || '').trim().slice(0, 80);
+  if (!nome) return res.status(400).json({ erro: 'Escreve o nome da assinatura.' });
+  assinaturaConfig = { ligada: !!(req.body && req.body.ligada), nome: nome };
+  promessaAssinatura = Promise.resolve(assinaturaConfig);
+  let semBanco = !banco;
+  try {
+    if (banco) {
+      await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+      await banco.query("INSERT INTO config (chave, valor) VALUES ('assinatura',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+        [JSON.stringify(assinaturaConfig)]);
+    }
+  } catch (e) { semBanco = true; console.log('erro salvando assinatura', e.message); }
+  res.json({ ok: true, ligada: assinaturaConfig.ligada, nome: assinaturaConfig.nome, semBanco: semBanco });
+});
 app.post('/api/enviar', async (req, res) => {
   const c = pegarConversa(req.body.telefone);
+  await garantirAssinatura();
+  const textoFinal = aplicarAssinatura(req.body.texto);
   try {
-    const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: req.body.texto } });
+    const resultado = await enviarWhats({ messaging_product: 'whatsapp', to: req.body.telefone, type: 'text', text: { body: textoFinal } });
     const wamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
-    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
-    res.json({ ok: true, status: 'sent', wamid: wamid });
+    c.mensagens.push({ de: 'eu', texto: textoFinal, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
+    res.json({ ok: true, status: 'sent', wamid: wamid, texto: textoFinal });
   } catch (e) {
-    c.mensagens.push({ de: 'eu', texto: req.body.texto, ts: Date.now(), operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now() });
+    c.mensagens.push({ de: 'eu', texto: textoFinal, ts: Date.now(), operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now() });
     res.status(400).json({ erro: e.message });
   }
+});
+// Reagir com emoji numa mensagem da conversa (igual ao WhatsApp).
+// Emoji vazio remove a reacao. So funciona em mensagem com wamid (as
+// antigas, de antes dos ticks, nao tem: a tela nem mostra o botao nelas).
+const EMOJIS_REACAO = ['❤️', '👍', '😂', '😮', '😢', '🙏'];
+app.post('/api/reagir', async (req, res) => {
+  const telefone = String((req.body && req.body.telefone) || '').replace(/\D/g, '');
+  const wamid = String((req.body && req.body.wamid) || '');
+  const emoji = String((req.body && req.body.emoji) || '');
+  if (!telefone || !wamid) return res.status(400).json({ erro: 'Faltou a conversa ou a mensagem pra reagir.' });
+  if (emoji && !EMOJIS_REACAO.includes(emoji))
+    return res.status(400).json({ erro: 'Escolhe um dos emojis da listinha pra reagir.' });
+  const achada = mensagensPorWamid.get(wamid);
+  if (!achada || String(achada.telefone).replace(/\D/g, '') !== telefone)
+    return res.status(404).json({ erro: 'Essa mensagem é antiga e não aceita reação. Reage numa mensagem mais nova.' });
+  if (achada.mensagem.status === 'failed')
+    return res.status(400).json({ erro: 'Essa mensagem não foi entregue, então não dá pra reagir nela.' });
+  try {
+    await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'reaction',
+      reaction: { message_id: wamid, emoji: emoji } });
+  } catch (e) {
+    // enviarWhats ja traduz o erro da Meta pro portugues.
+    return res.status(400).json({ erro: 'Não consegui ' + (emoji ? 'reagir' : 'tirar a reação') + ': ' + e.message });
+  }
+  try { await aplicarReacao(wamid, 'operador', emoji); }
+  catch (e) { console.log('erro gravando reacao do operador', e.message); }
+  res.json({ ok: true, emoji: emoji || null });
 });
 app.get('/api/fechadas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {} });
@@ -4869,7 +4996,9 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
 });
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
-    const telefone = req.query.telefone, nome = req.query.nome || 'arquivo', legenda = req.query.legenda || '';
+    const telefone = req.query.telefone, nome = req.query.nome || 'arquivo';
+    await garantirAssinatura();
+    const legenda = req.query.legenda ? aplicarAssinatura(req.query.legenda) : '';
     const tipoMime = req.headers['content-type'] || 'application/octet-stream';
     if (!telefone) throw new Error('sem telefone');
     if (!req.body || !req.body.length) throw new Error('arquivo vazio');
@@ -4893,7 +5022,19 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
 });
 app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
 app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
-const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}`;
+const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;border-radius:6px;display:block}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}
+.balao.comReacao{margin-bottom:15px}
+.reacaoBalao{position:absolute;bottom:-11px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:1px 6px;font-size:13px;line-height:1.35;box-shadow:0 1px 2px rgba(11,20,26,.2);z-index:2}
+.cliente .reacaoBalao{left:8px}.eu .reacaoBalao{right:8px}
+.btnReagir{position:absolute;top:-13px;width:28px;height:28px;padding:0;border:1px solid #e9edef;border-radius:50%;background:#fff;font-size:14px;line-height:1;cursor:pointer;box-shadow:0 1px 3px rgba(11,20,26,.22);opacity:0;transition:opacity .15s;z-index:3}
+.cliente .btnReagir{right:-10px}.eu .btnReagir{left:-10px}
+.balao:hover .btnReagir,.btnReagir:focus-visible{opacity:1}
+@media (hover:none){.btnReagir{opacity:.6}}
+#seletorReacao{position:fixed;z-index:60;display:flex;align-items:center;gap:2px;background:#fff;border:1px solid #e9edef;border-radius:999px;padding:5px 8px;box-shadow:0 8px 28px rgba(11,20,26,.28)}
+#seletorReacao button{border:0;background:transparent;font-size:22px;line-height:1;padding:5px;cursor:pointer;border-radius:50%}
+#seletorReacao button:hover{background:#ffe4e6;transform:scale(1.15)}
+#seletorReacao button.atual{background:#ffe4e6;outline:2px solid #dc2626}
+#seletorReacao .tirarReacao{font-size:13px;font-weight:700;color:#b91c1c;padding:7px 9px;border-radius:999px}`;
 const JS_BALAO = `function tsBalao(m){
   const candidatos=[m.ts,m.criado_em,m.created_at,m.data,m.hora,m.statusTs];
   for(let i=0;i<candidatos.length;i++){
@@ -4925,15 +5066,82 @@ function rodapeBalao(m){
   if(m.de==='eu'&&m.status==='failed')html+='<div class="erroEnvio">⚠️ Não entregou'+(m.erroStatus?': '+esc(m.erroStatus):'')+'</div>';
   return html;
 }
+function seloReacaoBalao(m){
+  const partes=[];
+  if(m.reacaoCliente)partes.push('<span title="Reação do cliente">'+esc(m.reacaoCliente)+'</span>');
+  if(m.reacaoOperador)partes.push('<span title="Sua reação">'+esc(m.reacaoOperador)+'</span>');
+  return partes.length?'<span class="reacaoBalao">'+partes.join('')+'</span>':'';
+}
+function botaoReagirBalao(m){
+  if(!m.wamid||m.status==='failed')return '';
+  return '<button type="button" class="btnReagir" title="Reagir com emoji" aria-label="Reagir com emoji" data-wamid="'+esc(m.wamid)+'" data-reacao="'+esc(m.reacaoOperador||'')+'" onclick="abrirSeletorReacao(event,this)">🙂</button>';
+}
 function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
-  const rodape=rodapeBalao(m);
+  const rodape=rodapeBalao(m)+seloReacaoBalao(m)+botaoReagirBalao(m);
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+rodape;
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+esc(m.texto)+rodape;
   if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+esc(m.texto)+rodape;
   if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
   return cab+esc(m.texto)+rodape;
 }
+var reacaoAlvo=null;
+function telefoneDaConversaAberta(){
+  try{if(typeof atual!=='undefined'&&atual)return atual}catch(e){}
+  try{if(typeof chatAtual!=='undefined'&&chatAtual)return chatAtual}catch(e){}
+  const campo=document.getElementById('telefone');
+  return campo?campo.value.trim():'';
+}
+function fecharSeletorReacao(){const s=document.getElementById('seletorReacao');if(s)s.remove();reacaoAlvo=null}
+function abrirSeletorReacao(ev,btn){
+  if(ev){ev.stopPropagation();ev.preventDefault()}
+  const wamid=btn&&btn.dataset?btn.dataset.wamid:'';
+  if(!wamid)return;
+  const jaAberto=document.getElementById('seletorReacao');
+  if(jaAberto&&reacaoAlvo&&reacaoAlvo.wamid===wamid){fecharSeletorReacao();return}
+  fecharSeletorReacao();
+  reacaoAlvo={wamid:wamid,telefone:telefoneDaConversaAberta(),atual:(btn.dataset.reacao||'')};
+  const emojis=['❤️','👍','😂','😮','😢','🙏'];
+  const caixa=document.createElement('div');caixa.id='seletorReacao';
+  caixa.innerHTML=emojis.map(function(e){
+    return '<button type="button" class="'+(e===reacaoAlvo.atual?'atual':'')+'" title="Reagir com '+e+'" onclick="enviarReacao(this.textContent)">'+e+'</button>';
+  }).join('')+(reacaoAlvo.atual?'<button type="button" class="tirarReacao" onclick="enviarReacao()">Remover</button>':'');
+  document.body.appendChild(caixa);
+  const r=btn.getBoundingClientRect(),largura=caixa.offsetWidth,altura=caixa.offsetHeight;
+  let x=Math.min(Math.max(8,r.left+r.width/2-largura/2),window.innerWidth-largura-8);
+  let y=r.top-altura-8;if(y<8)y=r.bottom+8;
+  caixa.style.left=x+'px';caixa.style.top=y+'px';
+}
+async function enviarReacao(emoji){
+  emoji=emoji||'';
+  if(!reacaoAlvo)return;
+  const alvo=reacaoAlvo;fecharSeletorReacao();
+  if(emoji&&emoji===alvo.atual)emoji=''; // tocar no mesmo emoji tira a reacao
+  try{
+    const r=await fetch('/api/reagir',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({telefone:alvo.telefone,wamid:alvo.wamid,emoji:emoji})});
+    const d=await r.json().catch(function(){return{}});
+    if(!r.ok||d.erro){alert(d.erro||'Não consegui reagir agora. Tenta de novo.');return}
+  }catch(e){alert('Não consegui reagir agora: '+e.message);return}
+  try{if(typeof abrir==='function'&&alvo.telefone){abrir(alvo.telefone,false);return}}catch(e){}
+  try{if(typeof carregarChatFunil==='function')carregarChatFunil()}catch(e){}
+}
+document.addEventListener('click',function(e){
+  if(!e.target.closest('#seletorReacao,.btnReagir'))fecharSeletorReacao();
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')fecharSeletorReacao()});
+// Toque longo na mensagem abre o seletor (igual segurar no WhatsApp).
+var timerToqueLongo=null;
+document.addEventListener('pointerdown',function(e){
+  const balao=e.target.closest?e.target.closest('.balao'):null;
+  const btn=balao?balao.querySelector('.btnReagir'):null;
+  if(!btn||e.target.closest('.btnReagir,#seletorReacao,audio,video,a,button'))return;
+  clearTimeout(timerToqueLongo);
+  timerToqueLongo=setTimeout(function(){abrirSeletorReacao(null,btn)},550);
+});
+['pointerup','pointercancel','pointermove'].forEach(function(tipo){
+  document.addEventListener(tipo,function(){clearTimeout(timerToqueLongo)});
+});
 // SEM recarga automatica por versao: recarregar em loop no PWA do
 // iOS pode deixar a tela branca. Pagina nova chega pelos headers
 // anti-cache (no-store) ao fechar/reabrir o aplicativo.`;
@@ -5014,8 +5222,8 @@ arrastandoTel='';carregarFunil()})});}
 ${JS_BALAO}
 async function carregarChatFunil(){if(!chatAtual)return;const c=await(await fetch('/api/conversas/'+chatAtual,{cache:'no-store'})).json();
 document.getElementById('tituloChat').textContent=c.nome+' ('+c.telefone+')';
-const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')}).join(',');
-if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
+const a=chatAtual+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
+if(a!==assinaturaChat){assinaturaChat=a;document.getElementById('msgsFunil').innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'">'+conteudoBalao(m)+'</div>'}).join('');
 const b=document.getElementById('msgsFunil');b.scrollTop=b.scrollHeight;}}
 function abrirCliente(t){chatAtual=t;assinaturaChat='';document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
 function fecharChatFunil(){chatAtual='';document.getElementById('modalChat').style.display='none';carregarFunil()}
@@ -5657,6 +5865,16 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 <div style="margin-top:14px"><button class="botaoTela" id="btnSalvarRobo" onclick="salvarRoboConfig()">Salvar configuração do robô</button></div>
 <div id="roboFeedback" class="fichaFeedback"></div>
 </div>
+<div class="cartaoTela"><h2>✍️ Assinatura automática</h2>
+<p>Toda mensagem de texto que você digitar e enviar manualmente sai assinada assim:</p>
+<div id="previaAssinatura" style="background:#ffe4e6;border-radius:10px;padding:12px 14px;white-space:pre-wrap;font-size:14px;line-height:1.45;margin-bottom:12px">*Guaraci Mariano | Vivaz:*
+Oi, tudo bem?</div>
+<label class="roboLiga"><input type="checkbox" id="assinaturaLigada" checked onchange="atualizarPreviaAssinatura()"> <span><b>Assinar minhas mensagens</b> — vale pra texto que você digita e pra legenda de foto/vídeo. Modelo, campanha e robô não são assinados.</span></label>
+<label class="roboRotulo" for="assinaturaNome">Nome da assinatura</label>
+<input id="assinaturaNome" class="campoRobo" maxlength="80" value="Guaraci Mariano | Vivaz" oninput="atualizarPreviaAssinatura()">
+<div style="margin-top:14px"><button class="botaoTela" id="btnSalvarAssinatura" onclick="salvarAssinatura()">Salvar assinatura</button></div>
+<div id="assinaturaFeedback" class="fichaFeedback"></div>
+</div>
 <div class="cartaoTela"><h2>Conta</h2>
 <div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#b91c1c;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#c81e1e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
 <div id="qualidadeNumero">Qualidade do número: carregando...</div>
@@ -6053,9 +6271,9 @@ const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'
 atualizarBtnArquivar();atualizarBtnFechar();
 const ultimaTs=c.mensagens.length?c.mensagens[c.mensagens.length-1].ts:0,lidas=lidasConversas();
 if((lidas[tel]||0)<ultimaTs){lidas[tel]=ultimaTs;localStorage.setItem('lidasConversas',JSON.stringify(lidas));carregarLista()}
-const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')}).join(',');
+const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
 if(a!==assinaturaAtual){const b=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=b.scrollHeight-b.scrollTop-b.clientHeight<120,rolagem=b.scrollTop;
-assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+'">'+conteudoBalao(m)+'</div>'}).join('');
+assinaturaAtual=a;b.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'">'+conteudoBalao(m)+'</div>'}).join('');
 b.scrollTop=(trocaConversa||estavaNoFim)?b.scrollHeight:rolagem}
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
@@ -6336,7 +6554,7 @@ function mostrarTela(nome) {
   if (nome === 'contatos') carregarContatosPlataforma();
   if (nome === 'relatorios') renderizarRelatorios();
   if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
-  if (nome === 'configuracoes') carregarRoboConfig();
+  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); }
   try {
     if (window.location.hash !== '#/' + nome)
       window.history.pushState(null, '', '#/' + nome);
@@ -6988,6 +7206,55 @@ async function salvarRoboConfig() {
   } finally {
     roboSalvando = false;
     if (btn) { btn.disabled = false; btn.textContent = 'Salvar configuração do robô'; }
+  }
+}
+function atualizarPreviaAssinatura() {
+  const ligada = document.getElementById('assinaturaLigada');
+  const nomeEl = document.getElementById('assinaturaNome');
+  const previa = document.getElementById('previaAssinatura');
+  if (!previa || !nomeEl) return;
+  const nome = nomeEl.value.trim() || 'Guaraci Mariano | Vivaz';
+  previa.textContent = (ligada && !ligada.checked)
+    ? 'Oi, tudo bem? (sem assinatura)'
+    : '*' + nome + ':*' + String.fromCharCode(10) + 'Oi, tudo bem?';
+}
+async function carregarAssinatura() {
+  try {
+    const r = await fetch('/api/assinatura', { cache: 'no-store' });
+    const d = await r.json();
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao carregar');
+    const ligada = document.getElementById('assinaturaLigada');
+    const nomeEl = document.getElementById('assinaturaNome');
+    if (ligada) ligada.checked = d.ligada !== false;
+    if (nomeEl && d.nome) nomeEl.value = d.nome;
+    atualizarPreviaAssinatura();
+  } catch (e) {
+    const f = document.getElementById('assinaturaFeedback');
+    if (f) { f.textContent = '⚠️ Não consegui carregar a assinatura: ' + e.message; f.className = 'fichaFeedback erro'; }
+  }
+}
+async function salvarAssinatura() {
+  const ligada = document.getElementById('assinaturaLigada');
+  const nomeEl = document.getElementById('assinaturaNome');
+  const btn = document.getElementById('btnSalvarAssinatura');
+  const f = document.getElementById('assinaturaFeedback');
+  if (btn) { btn.disabled = true; btn.textContent = 'Salvando...'; }
+  try {
+    const r = await fetch('/api/assinatura', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ligada: !!(ligada && ligada.checked), nome: nomeEl ? nomeEl.value.trim() : '' }) });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao salvar');
+    if (f) {
+      f.textContent = (d.ligada ? '✍️ Assinatura ligada: *' + d.nome + ':*' : '⏸️ Assinatura desligada.') +
+        (d.semBanco ? ' (sem banco: vale até o servidor reiniciar)' : '');
+      f.className = 'fichaFeedback ok';
+    }
+    atualizarPreviaAssinatura();
+  } catch (e) {
+    if (f) { f.textContent = '⚠️ Não salvou: ' + e.message; f.className = 'fichaFeedback erro'; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Salvar assinatura'; }
   }
 }
 function pintarRoboFicha() {
