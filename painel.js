@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-tudo-1';
+const VERSAO_PAINEL = '2026-12-31-audio-fix-1';
 app.disable('etag');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
 // (ultimo da cadeia), nao o primeiro x-forwarded-for que pode ser forjado.
@@ -7972,9 +7972,30 @@ function conteudoBibliotecaAudioValido(arquivo, buf) {
   if (/^\s*</.test(amostra)) return false; // HTML de erro nao e biblioteca
   return /opus|encoder|MediaRecorder/i.test(amostra);
 }
+// Criacao da tabela serializada numa promessa unica: o pre-aquecimento
+// busca os 3 arquivos ao mesmo tempo e CREATE TABLE IF NOT EXISTS
+// concorrente no Postgres pode estourar "duplicate key ... pg_type"
+// mesmo com IF NOT EXISTS. Uma promessa so = uma criacao so; se outra
+// instancia do servidor criar junto, duplicate key conta como sucesso
+// (a tabela existe, que e o que importa) e segue pra leitura/gravacao.
+let tabelaBibliotecaAudioPronta = null;
+function garantirTabelaBibliotecaAudio() {
+  if (!tabelaBibliotecaAudioPronta) {
+    tabelaBibliotecaAudioPronta = banco.query(
+      'CREATE TABLE IF NOT EXISTS biblioteca_audio (arquivo TEXT PRIMARY KEY, versao TEXT, sha256 TEXT, conteudo TEXT, guardado_em BIGINT)'
+    ).then(() => true).catch(e => {
+      if (e && (e.code === '23505' || e.code === '42P06' ||
+          /duplicate key|already exists/i.test(e.message || '')))
+        return true; // outra instancia criou primeiro: sucesso
+      tabelaBibliotecaAudioPronta = null; // falha de verdade: tenta de novo depois
+      throw e;
+    });
+  }
+  return tabelaBibliotecaAudioPronta;
+}
 async function lerBibliotecaAudioDoBanco(arquivo) {
   if (!banco) return null;
-  await banco.query('CREATE TABLE IF NOT EXISTS biblioteca_audio (arquivo TEXT PRIMARY KEY, versao TEXT, sha256 TEXT, conteudo TEXT, guardado_em BIGINT)');
+  await garantirTabelaBibliotecaAudio();
   const r = await banco.query(
     'SELECT versao, sha256, conteudo FROM biblioteca_audio WHERE arquivo = $1', [arquivo]);
   if (!r.rows.length || r.rows[0].versao !== VERSAO_BIBLIOTECA_AUDIO) return null;
@@ -7988,7 +8009,7 @@ async function lerBibliotecaAudioDoBanco(arquivo) {
 }
 async function guardarBibliotecaAudioNoBanco(arquivo, buf) {
   if (!banco) return;
-  await banco.query('CREATE TABLE IF NOT EXISTS biblioteca_audio (arquivo TEXT PRIMARY KEY, versao TEXT, sha256 TEXT, conteudo TEXT, guardado_em BIGINT)');
+  await garantirTabelaBibliotecaAudio();
   await banco.query(
     'INSERT INTO biblioteca_audio (arquivo, versao, sha256, conteudo, guardado_em) VALUES ($1,$2,$3,$4,$5) ' +
     'ON CONFLICT (arquivo) DO UPDATE SET versao = $2, sha256 = $3, conteudo = $4, guardado_em = $5',
