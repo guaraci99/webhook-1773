@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-nome-direita-1';
+const VERSAO_PAINEL = '2026-12-31-nome-celular-esquerda-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -5532,6 +5532,7 @@ body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0
 #topoChat{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:13px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600}
 #tituloChat{margin-left:auto;text-align:right;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #btnFecharChat{order:-1}
+@media(max-width:768px){#topoChat{justify-content:flex-start}#tituloChat{margin-left:0;text-align:left;order:0}#btnFecharChat{order:1;margin-left:auto}}
 #btnFecharChat{border:0;background:#e53935;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;font-size:16px;font-weight:bold;flex-shrink:0}
 #msgsFunil{flex:1;overflow-y:auto;overflow-x:hidden;padding:18px 6%;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgsFunil>.balao:first-child{margin-top:auto}
@@ -6044,6 +6045,8 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #tituloCaixa{order:1;text-align:right}
 #fotoTopo{order:2}
 #titulo,#subtituloTopo{text-align:right}
+/* No celular volta ao padrao WhatsApp: voltar, avatar, nome e numero na esquerda. */
+@media(max-width:768px){#topoIdentidade{justify-content:flex-start}#btnVoltarMobile{margin-right:0;order:0}#fotoTopo{order:1}#tituloCaixa{order:2;text-align:left}#titulo,#subtituloTopo{text-align:left}}
 #btnA1{width:100%;box-sizing:border-box;background:linear-gradient(180deg,#7f1d1d,#4a0d10);color:#fff;border:2px solid var(--vh-dourado);border-radius:14px;padding:16px;font-size:20px;font-weight:800;letter-spacing:1px;cursor:pointer}
 #a1Painel{display:none;margin-top:14px}
 #a1Painel.aberto{display:block}
