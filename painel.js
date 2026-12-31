@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-modelo-inline-1';
+const VERSAO_PAINEL = '2026-12-31-modelo-inline-2';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -1906,7 +1906,7 @@ function traduzirErroMeta(codigo, mensagemOriginal) {
 }
 function tokensVariaveis(texto) {
   const achados = [];
-  const re = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
+  const re = /\{\{[\s\u200b-\u200d\ufeff]*([A-Za-z0-9_]+)[\s\u200b-\u200d\ufeff]*\}\}/g;
   let m;
   while ((m = re.exec(String(texto || ''))) !== null) if (!achados.includes(m[1])) achados.push(m[1]);
   if (achados.every(t => /^\d+$/.test(t))) {
@@ -1932,7 +1932,10 @@ function exemploVariavel(componente, token, indice) {
 function analisarModelo(m) {
   const componentes = (Array.isArray(m.components) ? m.components : [])
     .filter(c => c && typeof c === 'object')
-    .map(c => Object.assign({}, c, { type: String(c.type || '').toUpperCase() }));
+    .map(c => Object.assign({}, c, {
+      type: String(c.type || '').toUpperCase(),
+      text: c.text != null ? c.text : (c.body != null ? c.body : (c.texto != null ? c.texto : c.text))
+    }));
   const botoesNorm = componentes.find(c => c.type === 'BUTTONS');
   if (botoesNorm) botoesNorm.buttons = (Array.isArray(botoesNorm.buttons) ? botoesNorm.buttons : [])
     .filter(b => b && typeof b === 'object')
@@ -1948,7 +1951,9 @@ function analisarModelo(m) {
     });
   });
   const cab = componentes.find(c => c.type === 'HEADER');
-  let corpo = componentes.find(c => c.type === 'BODY');
+  let corpo = componentes.find(c => c.type === 'BODY') ||
+    componentes.find(c => !['HEADER', 'FOOTER', 'BUTTONS'].includes(c.type) && c.text && tokensVariaveis(c.text).length) ||
+    componentes.find(c => !['HEADER', 'FOOTER', 'BUTTONS'].includes(c.type) && c.text);
   const rodape = componentes.find(c => c.type === 'FOOTER');
   const botoesComp = componentes.find(c => c.type === 'BUTTONS');
   const variaveis = [];
@@ -2004,19 +2009,27 @@ function analisarModelo(m) {
   });
   if (variavelExagerada && !naoSuportado)
     naoSuportado = 'Esse modelo tem variável numerada fora do normal e o painel não sabe enviar com segurança. Usa outro modelo.';
-  if (!corpo && !variaveis.length) {
+  if (!corpo || !tokensVariaveis(corpo.text).length) {
     // Estrutura incompleta (cache antigo ou resposta estranha da Meta):
     // se o texto guardado tem {{n}}, ele vira o corpo e as variaveis
     // aparecem pra preencher, em vez de o modelo ficar sem campo.
-    const textoSolto = String(m.texto || m.text || '')
+    let textoSolto = String(m.texto || m.text || '')
       .replace(/\n\n(?:\[ [^\]]* \](?:  \[ [^\]]* \])*)\s*$/, '').trim();
+    if (cab && cab.text && textoSolto.startsWith(String(cab.text).trim()))
+      textoSolto = textoSolto.slice(String(cab.text).trim().length).replace(/^\s+/, '');
+    const rodapeTmp = componentes.find(c => c.type === 'FOOTER');
+    if (rodapeTmp && rodapeTmp.text && textoSolto.endsWith(String(rodapeTmp.text).trim()))
+      textoSolto = textoSolto.slice(0, -String(rodapeTmp.text).trim().length).replace(/\s+$/, '');
     if (textoSolto && tokensVariaveis(textoSolto).length) {
-      corpo = { type: 'BODY', text: textoSolto };
-      componentes.push(corpo);
-      tokensVariaveis(textoSolto).forEach((token, i) => variaveis.push({
-        chave: 'body:' + token, componente: 'body', token: token, tipo: 'text',
-        rotulo: 'Texto {{' + token + '}}', exemplo: ''
-      }));
+      if (!corpo) { corpo = { type: 'BODY', text: textoSolto }; componentes.push(corpo); }
+      else if (!tokensVariaveis(corpo.text).length) corpo.text = textoSolto;
+      tokensVariaveis(textoSolto).forEach((token, i) => {
+        if (!variaveis.some(v => v.chave === 'body:' + token))
+          variaveis.push({
+            chave: 'body:' + token, componente: 'body', token: token, tipo: 'text',
+            rotulo: 'Texto {{' + token + '}}', exemplo: ''
+          });
+      });
     }
   }
   let texto = '';
@@ -2392,7 +2405,7 @@ function parametroTextoModelo(token, valor) {
   return p;
 }
 function substituirVariaveis(texto, valores, prefixo) {
-  return String(texto || '').replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (inteiro, token) => {
+  return String(texto || '').replace(/\{\{[\s\u200b-\u200d\ufeff]*([A-Za-z0-9_]+)[\s\u200b-\u200d\ufeff]*\}\}/g, (inteiro, token) => {
     const v = valores[prefixo + ':' + token];
     return v ? v : inteiro;
   });
@@ -2429,7 +2442,8 @@ function montarComponentesModelo(info, valores) {
       }
     }
   }
-  const corpo = info.componentes.find(c => c.type === 'BODY');
+  const corpo = info.componentes.find(c => c.type === 'BODY') ||
+    info.componentes.find(c => !['HEADER', 'FOOTER', 'BUTTONS'].includes(c.type) && c.text && tokensVariaveis(c.text).length);
   if (corpo) {
     const tokens = tokensVariaveis(corpo.text);
     if (tokens.length) components.push({
@@ -13288,6 +13302,8 @@ button{padding:10px 16px;border:0;border-radius:8px;background:#dc2626;color:#ff
 .linkMidiaModelo summary{cursor:pointer}
 .linkMidiaModelo input{margin-top:8px}
 .caixaVariaveisModelo .tituloVariaveis{font-weight:700;font-size:13px;color:#b91c1c;margin-bottom:8px;overflow-wrap:anywhere}
+.fecharAreaModelo{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:8px;padding:0;border:1px solid #e5b4b4;border-radius:50%;background:#fff;color:#b91c1c;font-size:14px;font-weight:700;line-height:1;cursor:pointer;vertical-align:middle}
+.fecharAreaModelo:hover{background:#fdecec}
 .caixaVariaveisModelo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
 .caixaVariaveisModelo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
 .caixaVariaveisModelo input:focus{outline:none;border-color:#dc2626;box-shadow:0 0 0 2px #ffe4e6}
@@ -14509,15 +14525,26 @@ function nomeClienteAtual(){const c=listaAtual.find(function(x){return x.telefon
 const bruto=c&&c.nome&&!/^\\d+$/.test(c.nome.trim())?c.nome.trim():'';
 if(!bruto)return 'tudo bem';const primeiro=bruto.split(/\\s+/)[0].replace(/[^\\p{L}'-]/gu,'');
 return primeiro?primeiro.charAt(0).toUpperCase()+primeiro.slice(1).toLowerCase():'tudo bem'}
-function substituirTextoModelo(texto,valores,prefixo){return String(texto||'').replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g,function(inteiro,token){
+function substituirTextoModelo(texto,valores,prefixo){return String(texto||'').replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
 const v=valores[prefixo+':'+token];return v?v:inteiro})}
-function componentesModelo(m){const comps=(m&&m.componentes)||[];
+function componentesModelo(m){const comps=((m&&m.componentes)||[]).map(function(c){
+return Object.assign({},c,{text:c.text!=null?c.text:(c.body!=null?c.body:(c.texto!=null?c.texto:c.text))})});
 function acha(t){return comps.find(function(c){return String(c.type||'').toUpperCase()===t})}
 let cab=acha('HEADER'),corpo=acha('BODY'),rodape=acha('FOOTER'),botoes=acha('BUTTONS');
-if(!corpo&&m&&m.texto&&/\\{\\{/.test(m.texto)&&!((m.variaveis||[]).length))
-corpo={type:'BODY',text:String(m.texto).replace(/\\n\\n(?:\\[ [^\\]]* \\](?:  \\[ [^\\]]* \\])*)\\s*$/,'')};
+if(!corpo)corpo=comps.find(function(c){const t=String(c.type||'').toUpperCase();
+return t!=='HEADER'&&t!=='FOOTER'&&t!=='BUTTONS'&&c.text&&tokensTextoModelo(c.text).length})||
+comps.find(function(c){const t=String(c.type||'').toUpperCase();
+return t!=='HEADER'&&t!=='FOOTER'&&t!=='BUTTONS'&&c.text});
+if((!corpo||!tokensTextoModelo(corpo.text).length)&&m&&m.texto&&tokensTextoModelo(m.texto).length){
+let textoSolto=String(m.texto).replace(/\\n\\n(?:\\[ [^\\]]* \\](?:  \\[ [^\\]]* \\])*)\\s*$/,'').trim();
+if(cab&&cab.text&&textoSolto.indexOf(String(cab.text).trim())===0)
+textoSolto=textoSolto.slice(String(cab.text).trim().length).replace(/^\\s+/,'');
+if(rodape&&rodape.text&&textoSolto.slice(-String(rodape.text).trim().length)===String(rodape.text).trim())
+textoSolto=textoSolto.slice(0,-String(rodape.text).trim().length).replace(/\\s+$/,'');
+if(textoSolto&&tokensTextoModelo(textoSolto).length){
+if(!corpo)corpo={type:'BODY',text:textoSolto};else corpo=Object.assign({},corpo,{text:textoSolto})}}
 return{cab:cab,corpo:corpo,rodape:rodape,botoes:botoes}}
-function tokensTextoModelo(texto){const achados=[];const re=/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g;let mm;
+function tokensTextoModelo(texto){const achados=[];const re=/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g;let mm;
 while((mm=re.exec(String(texto||'')))!==null)if(achados.indexOf(mm[1])<0)achados.push(mm[1]);
 if(achados.length&&achados.every(function(t){return /^\\d+$/.test(t)})){
 const maior=Math.max.apply(null,achados.map(Number));
@@ -14544,6 +14571,11 @@ if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(
 tokensTextoModelo(url).forEach(function(t){poe({chave:'button:'+i+':'+t,componente:'button',token:t,tipo:'text',indiceBotao:i,rotulo:'Botão "'+(b.text||'link')+'" — parte variável do link {{'+t+'}}',exemplo:''})})}
 else if(tb==='COPY_CODE')poe({chave:'button:'+i+':codigo',componente:'button',token:'codigo',tipo:'coupon_code',indiceBotao:i,rotulo:'Botão "'+(b.text||'copiar código')+'" — código do cupom',exemplo:''})});
 (m.variaveis||[]).forEach(poe);
+/* Garantia final: se o texto guardado/exibido tem {{...}} e nenhum
+   campo cobre, cria o campo do corpo. Nunca {{1}} cru sem campinho. */
+tokensTextoModelo(m&&m.texto).forEach(function(t){
+if(!vars.some(function(v){return v.token===t&&v.tipo==='text'}))
+poe({chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''})});
 return vars}
 function textoPreviaModelo(m,valores){if(!m)return '';valores=valores||{};
 const c=componentesModelo(m);let saida='';
@@ -14588,9 +14620,21 @@ return '<input class="campoInlineModelo" id="'+prefixo+i+(oc>1?'_'+oc:'')+'" dat
 (i===primeiroCorpo&&!disparo?' data-auto-nome="1"'+(nomeEditadoAntes?' data-editado="1"':''):'')+
 ' value="'+esc(valor)+'" placeholder="'+esc(dica)+'" maxlength="1000"'+
 ' oninput="if(this.dataset.autoNome)this.dataset.editado=\\'1\\';sincronizarCampoInlineModelo(this);ajustarCampoInlineModelo(this);'+aoDigitar+'">'}
-function textoComCampos(texto,chaveDe){return esc(texto).replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g,function(inteiro,token){
-const v=porChave[chaveDe(token)];return v?campoInline(v):inteiro})}
-let html='<div class="tituloVariaveis">📋 Modelo: '+esc(m.nome)+'</div>';
+function textoComCampos(texto,chaveDe){return esc(texto).replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
+let v=porChave[chaveDe(token)];
+if(!v){const chave=chaveDe(token);const comp=chave.split(':')[0];
+v={chave:chave,componente:comp,token:token,tipo:'text',rotulo:'Texto {{'+token+'}}',exemplo:''};
+if(comp==='button')v.indiceBotao=Number(chave.split(':')[1])||0;
+vars.push(v);porChave[chave]=v}
+return campoInline(v)})}
+/* Deriva do texto que vai ser exibido ANTES de decidir a mensagem:
+   se a previa mostra {{...}}, tem campinho e nunca diz sem variaveis. */
+[c.cab&&c.cab.text,c.corpo&&c.corpo.text,c.rodape&&c.rodape.text,m.texto].forEach(function(txt){
+tokensTextoModelo(txt).forEach(function(t){
+if(!vars.some(function(v){return v.token===t&&v.tipo==='text'})){
+const v={chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''};
+vars.push(v);porChave[v.chave]=v}})});
+let html='<div class="tituloVariaveis"><button type="button" class="fecharAreaModelo" onclick="fecharAreaModeloBotao(\\''+prefixo+'\\')" aria-label="Fechar modelo" title="Fechar modelo">✕</button>📋 Modelo: '+esc(m.nome)+'</div>';
 if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSuportado)+'</div>';
 else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
 else html+='<div style="font-size:13px;color:#667781;margin-bottom:4px">Preenche direto nos campinhos dentro do texto:</div>';
@@ -14614,8 +14658,8 @@ html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 let previa='';
 if(c.cab&&c.cab.text)previa+='<div class="cabecalhoModeloPrevia">'+textoComCampos(c.cab.text,function(t){return 'header:'+t})+'</div>';
 if(c.corpo&&c.corpo.text)previa+=textoComCampos(c.corpo.text,function(t){return 'body:'+t});
-if(!previa&&m.texto)previa=esc(m.texto);
-if(c.rodape&&c.rodape.text)previa+='<div class="rodapeModeloPrevia">'+esc(c.rodape.text)+'</div>';
+if(!previa&&m.texto)previa=textoComCampos(m.texto,function(t){return 'body:'+t});
+if(c.rodape&&c.rodape.text)previa+='<div class="rodapeModeloPrevia">'+textoComCampos(c.rodape.text,function(t){return 'body:'+t})+'</div>';
 const botoes=(c.botoes&&c.botoes.buttons)||[];
 if(botoes.length){let botoesHtml='';
 botoes.forEach(function(b,i){const tb=String(b.type||'').toUpperCase();let extra='';
@@ -15509,6 +15553,18 @@ if(btnEnvModelo){btnEnvModelo.disabled=false;btnEnvModelo.textContent='Enviar mo
 /* Enviou o modelo: a area do modelo (variaveis, previa, foto) fecha
    sozinha e volta ao composer normal. Se falhar, continua aberta com o
    erro na tela pra corrigir e tentar de novo. */
+function fecharAreaModeloBotao(prefixo){
+if(prefixo==='varCampanha'){try{removerMidiaModelo('varCampanha')}catch(e){}
+modeloCampanhaEscolhido='';modeloCampanhaObj=null;
+const b=document.getElementById('modeloCampanhaBtn');if(b)b.textContent='Escolhe o modelo ▾';
+const cx=document.getElementById('variaveisModeloCampanha');if(cx){cx.style.display='none';cx.innerHTML=''}
+if(typeof atualizarPreviaCampanha==='function')try{atualizarPreviaCampanha()}catch(e){}
+return}
+if(prefixo==='varDisparo'){try{removerMidiaModelo('varDisparo')}catch(e){}
+modeloDisparoEscolhido='';modeloDisparoObj=null;
+const cx2=document.getElementById('variaveisModeloDisparo');if(cx2){cx2.style.display='none';cx2.innerHTML=''}
+return}
+fecharAreaModelo()}
 function fecharAreaModelo(){
 try{if(typeof removerMidiaModelo==='function')removerMidiaModelo('varModelo')}catch(e){}
 modeloEscolhido='';modeloObj=null;
