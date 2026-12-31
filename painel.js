@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-seta-descer-1';
+const VERSAO_PAINEL = '2026-12-30-reacao-cliente-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -5036,7 +5036,8 @@ const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px
 .btnDescerFim:hover{background:#f5f6f6}
 .btnDescerFim svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .seloNovasFim{position:absolute;top:-7px;right:-5px;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:999px;background:#dc2626;color:#fff;font-size:11.5px;font-weight:700;line-height:20px;text-align:center;box-shadow:0 1px 3px rgba(11,20,26,.3);pointer-events:none}
-body.sem-conversa .btnDescerFim{display:none!important}`;
+body.sem-conversa .btnDescerFim{display:none!important}
+@media (hover:none){.balao{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}`;
 const JS_BALAO = `function tsBalao(m){
   const candidatos=[m.ts,m.criado_em,m.created_at,m.data,m.hora,m.statusTs];
   for(let i=0;i<candidatos.length;i++){
@@ -5142,9 +5143,13 @@ var ignorarCliqueReacao=false;
 function ehAparelhoDeToque(){
   try{return !!(window.matchMedia&&window.matchMedia('(hover: none)').matches)}catch(e){return false}
 }
-function balaoReagivelDe(alvo){
+function balaoReagivelDe(alvo,permitirMidia){
   if(!alvo||!alvo.closest)return null;
-  if(alvo.closest('#seletorReacao,audio,video,a,button,input,textarea,select'))return null;
+  // Clique (desktop) em controle de audio/video, link ou botao nao abre a
+  // barrinha; mas o toque longo (celular) vale tambem em cima da midia
+  // recebida (audio, video, foto, documento), igual ao WhatsApp.
+  const bloqueio=permitirMidia?'#seletorReacao,input,textarea,select':'#seletorReacao,audio,video,a,button,input,textarea,select';
+  if(alvo.closest(bloqueio))return null;
   const balao=alvo.closest('.balao');
   return balao&&balao.dataset&&balao.dataset.wamid?balao:null;
 }
@@ -5162,18 +5167,26 @@ document.addEventListener('keydown',function(e){if(e.key==='Escape')fecharSeleto
 // Rolar a conversa fecha a barrinha (capture pega a rolagem interna).
 document.addEventListener('scroll',function(){fecharSeletorReacao()},true);
 // Toque longo na mensagem abre o seletor (igual segurar no WhatsApp).
-var timerToqueLongo=null;
+var timerToqueLongo=null,inicioToqueLongo=null;
 document.addEventListener('pointerdown',function(e){
-  const balao=balaoReagivelDe(e.target);
+  const balao=balaoReagivelDe(e.target,true);
   if(!balao)return;
   clearTimeout(timerToqueLongo);
+  inicioToqueLongo={x:e.clientX||0,y:e.clientY||0};
   timerToqueLongo=setTimeout(function(){
     ignorarCliqueReacao=true;
     abrirSeletorReacao(null,balao);
   },550);
 });
-['pointerup','pointercancel','pointermove'].forEach(function(tipo){
-  document.addEventListener(tipo,function(){clearTimeout(timerToqueLongo)});
+document.addEventListener('pointermove',function(e){
+  // Tremidinha do dedo nao cancela; rolar a conversa (passou de 12px) cancela.
+  if(!inicioToqueLongo)return;
+  if(Math.abs((e.clientX||0)-inicioToqueLongo.x)>12||Math.abs((e.clientY||0)-inicioToqueLongo.y)>12){
+    clearTimeout(timerToqueLongo);inicioToqueLongo=null;
+  }
+});
+['pointerup','pointercancel'].forEach(function(tipo){
+  document.addEventListener(tipo,function(){clearTimeout(timerToqueLongo);inicioToqueLongo=null});
 });
 // ===== Setinha de descer pra ultima mensagem (igual WhatsApp) =====
 // Botao circular branco no canto inferior direito da area de mensagens:
