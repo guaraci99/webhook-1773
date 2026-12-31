@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-tudo-esquerda-1';
+const VERSAO_PAINEL = '2026-12-31-abinhas-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1775,11 +1775,11 @@ app.use((req, res, next) => {
 // ===== SINO AGUARDANDO RESPOSTA =====
 const SCRIPT_SINO = `<script>
 (function() {
-  var aguardandoAtivo = false;
   var vistos = {};
   var primeiraVez = true;
   function aguardando(c) {
-    return c.ultima && c.ultima.de === 'cliente' && (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts) &&
+    if (typeof conversaAguardando === 'function') return conversaAguardando(c);
+    return c.ultima && c.ultima.de === 'cliente' &&
       !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
   }
   function tocarSino() {
@@ -1806,8 +1806,8 @@ const SCRIPT_SINO = `<script>
     b.textContent = '🔔 Aguardando resposta (0)';
     b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left';
     b.onclick = function() {
-      aguardandoAtivo = !aguardandoAtivo;
       if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+      if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
       atualizarSino();
     };
     caixa.insertBefore(b, caixa.firstChild);
@@ -1817,9 +1817,10 @@ const SCRIPT_SINO = `<script>
     var b = document.getElementById('btnAguardando');
     if (!b || typeof listaAtual === 'undefined') return;
     var lista = listaAtual.filter(aguardando);
-    b.textContent = '🔔 Aguardando resposta (' + lista.length + ')' + (aguardandoAtivo ? ' ✔️ filtrando' : '');
-    b.style.background = aguardandoAtivo ? '#e8a13a' : (lista.length ? '#fff8e6' : '#fff');
-    b.style.color = aguardandoAtivo ? '#fff' : '#333';
+    var filtrando = typeof filtroAguardando !== 'undefined' && filtroAguardando;
+    b.textContent = '🔔 Aguardando resposta (' + lista.length + ')' + (filtrando ? ' ✔️ filtrando' : '');
+    b.style.background = filtrando ? '#e8a13a' : (lista.length ? '#fff8e6' : '#fff');
+    b.style.color = filtrando ? '#fff' : '#333';
     b.style.borderColor = lista.length ? '#e8a13a' : '#d1d7db';
     var novos = [];
     lista.forEach(function(c) {
@@ -1841,14 +1842,6 @@ const SCRIPT_SINO = `<script>
         });
       }
     }
-    if (aguardandoAtivo) {
-      var tels = {};
-      lista.forEach(function(c) { tels[c.telefone] = true; });
-      document.querySelectorAll('#lista .item').forEach(function(el) {
-        var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
-        el.style.display = (m && tels[m[0]]) ? '' : 'none';
-      });
-    }
   }
   setInterval(atualizarSino, 2000);
 })();
@@ -1869,7 +1862,7 @@ app.use((req, res, next) => {
 const SCRIPT_QUALIDADE = `<script>
 (function() {
   var nota = { GREEN: 3, YELLOW: 2, RED: 1 };
-  var nome = { GREEN: '🔴 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+  var nome = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
   function sirene() {
     if (typeof tocarSirene === 'function') { tocarSirene(); return; }
     try {
@@ -2098,6 +2091,7 @@ const SCRIPT_FECHADA = `<script>
     verArquivadas = false;
     filtroValor = 'todas';
     filtroSubValor = 'todas';
+    if (typeof filtroAguardando !== 'undefined' && filtroAguardando) filtroAguardando = false;
     if (typeof alternarFiltroOperador === 'function') alternarFiltroOperador('todos');
     else if (typeof carregarLista === 'function') carregarLista();
   };
@@ -2115,20 +2109,7 @@ const SCRIPT_FECHADA = `<script>
       if (typeof atualizarBtnFechar === 'function') atualizarBtnFechar();
       if (typeof carregarLista === 'function') carregarLista();
     }
-    document.querySelectorAll('#lista .item').forEach(function(el) {
-      var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
-      if (!m) return;
-      var bolinha = el.querySelector('.bolinhaStatus');
-      if (!bolinha) {
-        bolinha = document.createElement('span');
-        bolinha.className = 'bolinhaStatus';
-        bolinha.textContent = '● ';
-        var nome = el.querySelector('.nome');
-        if (nome) nome.insertBefore(bolinha, nome.firstChild); else el.insertBefore(bolinha, el.firstChild);
-      }
-      var cor = fechada(m[0]) ? '#e53935' : '#ef4444';
-      if (bolinha.style.color !== cor) bolinha.style.color = cor;
-    });
+    document.querySelectorAll('#lista .bolinhaStatus').forEach(function(el) { el.remove(); });
     var rodape = document.getElementById('rodape');
     if (!rodape) return;
     var btn = document.getElementById('btnReabrirConversa');
@@ -4801,13 +4782,14 @@ app.get('/api/conversas', (req, res) => {
   const agora = Date.now();
   if (agora - cacheConversas.ts > 1500) {
     const lista = [...conversas.values()].map(c => {
-      let ultimaClienteTs = null, operador = null;
-      for (let i = c.mensagens.length - 1; i >= 0 && (ultimaClienteTs === null || operador === null); i--) {
-        const m = c.mensagens[i];
-        if (ultimaClienteTs === null && m.de === 'cliente') ultimaClienteTs = m.ts;
-        if (operador === null && m.de === 'eu') operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
+      let operador = null;
+      const clienteTs = [];
+      for (const m of c.mensagens) {
+        if (m.de === 'cliente') clienteTs.push(m.ts);
+        if (m.de === 'eu') operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
       }
-      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs, operador };
+      const ultimaClienteTs = clienteTs.length ? clienteTs[clienteTs.length - 1] : null;
+      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs, clienteTs, operador };
     });
     lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
     cacheConversas = { ts: agora, json: JSON.stringify(lista), gz: null };
@@ -5629,7 +5611,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .nome{font-weight:600;font-size:16px;color:#111b21;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .numero{color:#667781;font-size:13px;margin-top:1px}
 .ultima{color:#667781;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-.naoLida{width:19px;height:19px;border-radius:50%;background:#ef4444;flex-shrink:0;margin-top:6px;margin-left:6px;box-shadow:0 0 0 3px #ffe4e6}
+.naoLida{min-width:21px;height:21px;padding:0 6px;border-radius:999px;background:#e53935;color:#fff;font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:5px;margin-left:6px;box-shadow:0 0 0 3px #ffe4e6}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
 @keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
 .prazo{font-size:12px;font-weight:600;margin-top:3px}.parada{color:#e65100}.falta{color:#b91c1c}.vencido{color:#c62828}
@@ -6059,7 +6041,31 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #a1Painel #btnArquivar{order:1}#a1Painel #btnFecharConversa{order:2}#a1Painel #btnConcluirTarefa{order:3}
 #a1Painel #btnFunil{order:4}#a1Painel #btnSirene{order:5}#a1Painel #btnEtiquetas{order:6}
 #a1Painel .listaTopo{left:0;right:auto}
+/* ===== Abinhas laterais (desktop): fechar menu+lista / ficha ===== */
+.abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:35;width:22px;height:66px;padding:0;border:1px solid rgba(74,13,16,.28);background:linear-gradient(180deg,#ffffff,#fef2f2);color:#7f1d1d;font-size:19px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 2px 10px rgba(11,20,26,.24);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s}
+.abinhaLateral:hover{background:linear-gradient(180deg,#fef2f2,#fee2e2)}
+#abinhaEsquerda{left:566px;border-radius:0 12px 12px 0;border-left:0}
+#abinhaDireita{right:292px;border-radius:12px 0 0 12px;border-right:0}
+@media(max-width:1280px){#abinhaEsquerda{left:526px}#abinhaDireita{right:262px}}
+@media(max-width:1100px){#abinhaEsquerda{left:380px}}
+@media(min-width:769px){
+body[data-tela="atendimento"] #abinhaEsquerda{display:flex}
+body.esquerda-fechada[data-tela="atendimento"] #menuPlataforma,body.esquerda-fechada[data-tela="atendimento"] #coluna{display:none!important}
+body.esquerda-fechada #abinhaEsquerda{left:0}
+}
+@media(min-width:1025px){
+body[data-tela="atendimento"]:not(.sem-conversa) #abinhaDireita{display:flex}
+body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!important}
+body.direita-fechada #abinhaDireita{right:0}
+}
+/* ===== Etiqueta discreta ao lado do nome, no topo da conversa ===== */
+#caixaEtiquetaTopo{position:relative;order:3;flex-shrink:1;min-width:0}
+#etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
+#listaEtiquetasTopo{left:0;right:auto}
+@media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
 </style></head><body data-tela="atendimento" class="sem-conversa">
+<button type="button" id="abinhaEsquerda" class="abinhaLateral" onclick="alternarAbinha('esquerda')" title="Fechar menu e lista de conversas" aria-label="Fechar menu e lista de conversas" aria-expanded="true">‹</button>
+<button type="button" id="abinhaDireita" class="abinhaLateral" onclick="alternarAbinha('direita')" title="Fechar ficha do cliente" aria-label="Fechar ficha do cliente" aria-expanded="true">›</button>
 
 <nav id="menuPlataforma" aria-label="Menu principal">
 <div class="marcaVivaz"><div class="marcaSimbolo">VH</div><div class="marcaTexto"><div class="marcaNome">VIVAZ HOUSE</div><div class="marcaSub">Painel WhatsApp</div></div></div>
@@ -6077,7 +6083,7 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
 </div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
 </div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
 <div id="caixaVariaveisModelo" class="caixaVariaveisModelo"></div>
@@ -6334,6 +6340,18 @@ Oi, tudo bem?</div>
 <script>
 const OPERADOR='${req.operador}';
 let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
+let filtroAguardando=false;
+function conversaAguardando(c){return !!(c&&c.ultima&&c.ultima.de==='cliente'&&!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada))}
+function alternarFiltroAguardando(){filtroAguardando=!filtroAguardando;assinaturaLista='';desenharLista(listaAtual)}
+function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;assinaturaLista=''}}
+function abinhaFechada(lado){try{return localStorage.getItem('abinha'+lado)==='fechada'}catch(e){return false}}
+function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);try{localStorage.setItem('abinha'+lado,fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
+function alternarAbinha(lado){definirAbinha(lado,!document.body.classList.contains(lado+'-fechada'))}
+function atualizarAbinhas(){
+const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
+if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu e lista de conversas':'Fechar menu e lista de conversas';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
+if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}}
+function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));document.body.classList.toggle('direita-fechada',abinhaFechada('direita'));atualizarAbinhas()}
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
@@ -6351,7 +6369,7 @@ if(Object.keys(d.mapa||{}).length){cacheFechadas=d.mapa;localStorage.setItem('fe
 else if(Object.keys(cacheFechadas).length)salvarFechadas();carregarLista()}catch(e){}}
 function salvarFechadas(){localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas));
 fetch('/api/fechadas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheFechadas})}).catch(function(){})}
-function alternarVerFechadas(v){verFechadas=v;carregarLista()}
+function alternarVerFechadas(v){verFechadas=v;desligarFiltroAguardando();carregarLista()}
 function atualizarBotoesFechadas(){const q=listaAtual.filter(function(c){return cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada}).length;
 document.getElementById('btnAbertas').textContent='🔴 Abertas ('+(listaAtual.length-q)+')';
 document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+q+')';
@@ -6381,6 +6399,7 @@ const menu=document.getElementById('menuTopo');
 if(menu.classList.contains('aberto')&&!e.target.closest('#menuTopo')&&!e.target.closest('#btnMenu'))menu.classList.remove('aberto');
 if(!e.target.closest('#filtroEtiqueta')){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.remove('aberta')}
 if(!e.target.closest('#caixaEtiqueta'))document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+if(!e.target.closest('#caixaEtiquetaTopo'))document.getElementById('listaEtiquetasTopo').classList.remove('aberta');
 if(!e.target.closest('#caixaSub10'))document.getElementById('listaSub10Conversa').classList.remove('aberta');
 if(!e.target.closest('#caixaModelo')){document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
 if(!e.target.closest('#caixaModeloDisparo'))document.getElementById('listaModelosDisparo').classList.remove('aberta');
@@ -6388,6 +6407,7 @@ if(!e.target.closest('#caixaModeloCampanha'))document.getElementById('listaModel
 function alternarMenu(e){e.stopPropagation();document.getElementById('menuTopo').classList.toggle('aberto')}
 function fecharMenu(){document.getElementById('menuTopo').classList.remove('aberto');document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta')}
 function alternarListaEtiquetas(){document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasConversa').classList.toggle('aberta')}
+function alternarListaEtiquetasTopo(e){if(e)e.stopPropagation();document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.toggle('aberta')}
 function alternarListaSub10(){document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.toggle('aberta')}
 function alternarListaFiltro(){document.getElementById('listaFiltroSub10').classList.remove('aberta');document.getElementById('listaFiltro').classList.toggle('aberta')}
 function alternarListaFiltroSub10(){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.toggle('aberta')}
@@ -6558,8 +6578,8 @@ const timer=ctrl?setTimeout(function(){ctrl.abort()},10000):null;
 let d;
 try{d=await(await fetch('/api/qualidade',{signal:ctrl?ctrl.signal:undefined})).json()}finally{if(timer)clearTimeout(timer)}
 if(d.erro)throw new Error(d.erro);
-const mapa={GREEN:'🔴 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
-el.textContent='Qualidade do número: '+(mapa[d.qualidade]||d.qualidade);const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+(mapa[d.qualidade]||d.qualidade);
+const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
+const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));el.textContent='Qualidade do número: '+rotuloQ;const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
 }catch(e){
 if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ buscando...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},30000);
@@ -6591,7 +6611,7 @@ function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById
 btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ▾':bolinha(CORES[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ▾';
 document.getElementById('listaFiltro').innerHTML=opcoesEtiquetas('escolherFiltro','<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta</button>');
 montarFiltroSub10()}
-function escolherFiltro(v){filtroValor=String(v);document.getElementById('listaFiltro').classList.remove('aberta');montarFiltro();carregarLista()}
+function escolherFiltro(v){filtroValor=String(v);if(filtroValor==='todas')desligarFiltroAguardando();document.getElementById('listaFiltro').classList.remove('aberta');montarFiltro();carregarLista()}
 function montarFiltroSub10(){const nomes=nomesSub10(),btn=document.getElementById('filtroSub10Btn');
 btn.innerHTML=filtroSubValor==='todas'?'↳ Todas de dentro da 10 ▾':filtroSubValor==='sem'?bolinha('#ccc')+'Sem marcação dentro da 10 ▾':bolinha(CORES[Number(filtroSubValor)])+esc(nomes[Number(filtroSubValor)])+' ▾';
 document.getElementById('listaFiltroSub10').innerHTML='<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10</button><button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">'+bolinha('#ccc')+'Sem marcação dentro da 10</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('');
@@ -6600,7 +6620,10 @@ function escolherFiltroSub10(v){filtroSubValor=String(v);document.getElementById
 function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa'),idx=atual?cacheMapa[atual]:undefined;
 btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
 btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
+const chipTopo=document.getElementById('etiquetaTopo');
+if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chipTopo.style.background=CORES[idx];chipTopo.style.color=idx===2?'#111b21':'#fff';chipTopo.innerHTML='<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)';chipTopo.setAttribute('aria-label',chipTopo.title)}else{chipTopo.style.display='none';document.getElementById('listaEtiquetasTopo').classList.remove('aberta')}}
 document.getElementById('listaEtiquetasConversa').innerHTML=opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>');
+document.getElementById('listaEtiquetasTopo').innerHTML=opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Sem etiqueta</button>');
 montarSelectSub10()}
 function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?cacheSub[atual]:undefined;
 btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesSub10()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Marcação</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Marcação: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher marcação';btn.setAttribute('aria-label',btn.title);
@@ -6608,7 +6631,7 @@ const eh10=atual&&cacheMapa[atual]===9;btn.style.display=eh10?'':'none';if(!eh10
 document.getElementById('listaSub10Conversa').innerHTML='<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('')}
 function escolherEtiqueta(v){if(!atual)return;if(v==='')delete cacheMapa[atual];else cacheMapa[atual]=Number(v);backupEtiquetasLocal();
 postEtiquetas('/api/etiquetas/conversa',{telefone:atual,etiqueta:v===''?null:Number(v)});
-document.getElementById('listaEtiquetasConversa').classList.remove('aberta');montarSelectConversa();carregarLista()}
+document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.remove('aberta');montarSelectConversa();carregarLista()}
 function escolherSub10(v){if(!atual)return;if(v==='')delete cacheSub[atual];else cacheSub[atual]=Number(v);backupEtiquetasLocal();
 postEtiquetas('/api/etiquetas/sub10',{telefone:atual,sub10:v===''?null:Number(v)});
 document.getElementById('listaSub10Conversa').classList.remove('aberta');montarSelectSub10();carregarLista()}
@@ -6646,7 +6669,8 @@ if(el&&!listaAtual.length)el.innerHTML='<div style="padding:18px 14px;color:#c62
 function desenharLista(lista){
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
-const filtrada=lista.filter(function(c){
+let filtrada=lista.filter(function(c){
+if(filtroAguardando)return conversaAguardando(c);
 if(!!arq[c.telefone]!==verArquivadas)return false;
 if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)return false;
 if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
@@ -6655,7 +6679,8 @@ if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(fi
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
-const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+verFechadas;
+if(filtroAguardando)filtrada=filtrada.slice().sort(function(a,b){return (a.ultima?a.ultima.ts:0)-(b.ultima?b.ultima.ts:0)});
+const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+verFechadas+'|'+(filtroAguardando?'aguardando':'');
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
@@ -6667,15 +6692,16 @@ let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[i
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
-const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.telefone]||0)<c.ultima.ts;
+const qtdNaoLidas=c.telefone===atual?0:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>(lidas[c.telefone]||0)}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>(lidas[c.telefone]||0)?1:0));
+const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
-return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
+return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
-const filtrandoEtiqueta=filtroValor!=='todas';
+const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
-elLista.innerHTML=(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtrandoEtiqueta?'':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':'');
+elLista.innerHTML=(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtrandoEtiqueta?'':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':'');
 elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
@@ -7011,6 +7037,7 @@ function atualizarA1() {
 function abrirFichaA1() {
   if (!atual) { atualizarA1(); alert('Nenhuma conversa aberta. Abre uma conversa no Atendimento primeiro.'); return; }
   mostrarTela('atendimento');
+  definirAbinha('direita', false);
   if (!document.body.classList.contains('ficha-aberta')) alternarFichaMobile();
 }
 function telaDoHash() {
@@ -7216,12 +7243,7 @@ function atualizarFichaCliente(forcar) {
 function atualizarBadgeMenu() {
   const badge = document.getElementById('badgeAguardando');
   if (!badge) return;
-  const lidas = lidasConversas();
-  const q = listaAtual.filter(function(c) {
-    return c.ultima && c.ultima.de === 'cliente' && c.telefone !== atual &&
-      (lidas[c.telefone] || 0) < c.ultima.ts &&
-      !(cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
-  }).length;
+  const q = listaAtual.filter(conversaAguardando).length;
   badge.textContent = q > 99 ? '99+' : String(q);
   badge.style.display = q ? 'inline-flex' : 'none';
 }
@@ -7376,10 +7398,10 @@ async function carregarQualidadeRelatorio() {
     const r = await fetch('/api/qualidade', { cache: 'no-store' });
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao buscar qualidade');
-    const nomes = { GREEN: '🔴 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+    const nomes = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
     const nome = nomes[d.qualidade];
     caixa.innerHTML = '<div class="qualidadeRelatorio">' +
-      (nome ? esc(nome) : 'sem dados') + '</div>' +
+      (nome ? esc(nome) : '⚪ sem dados') + '</div>' +
       '<div class="qualidadeDetalhe">' +
       (d.numero ? 'Número ' + esc(d.numero) : 'Número não informado pela Meta') +
       (d.limite ? ' · limite de mensagens: ' + esc(d.limite) : '') +
@@ -8248,6 +8270,7 @@ setInterval(function() {
   carregarListaCampanhas();
 }, 3000);
 (function iniciarPlataforma() {
+  aplicarAbinhas();
   const temTel = new URLSearchParams(window.location.search).get('tel');
   mostrarTela(temTel ? 'atendimento' : telaDoHash());
   atualizarFichaCliente(true);
