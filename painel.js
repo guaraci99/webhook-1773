@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-aguardando-abrir-1';
+const VERSAO_PAINEL = '2026-12-31-graves-auditoria-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -20,6 +20,57 @@ app.use((req, res, next) => {
 app.get('/api/versao', (req, res) => res.json({ versao: VERSAO_PAINEL }));
 app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false }));
+// ===== WEBHOOK SEGURO + TIMEOUT DA META (auditoria 2026-12-31) =====
+// A assinatura da Meta e conferida AQUI, antes de qualquer tratador de
+// webhook (erros, lista negra, ticks, robo, campanhas, mensagens).
+// POST sem assinatura valida nao processa nada. Sem APP_SECRET no
+// servidor, tambem nao processa (fail-closed) e avisa no log sem
+// revelar segredo; o servidor continua de pe e o GET de verificacao
+// do webhook segue funcionando.
+let avisoSemAppSecret = false;
+app.use('/webhook', (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  if (!process.env.APP_SECRET) {
+    if (!avisoSemAppSecret) {
+      avisoSemAppSecret = true;
+      console.log('AVISO: APP_SECRET nao configurado no servidor - webhook recusado por seguranca. Configure a variavel APP_SECRET (chave secreta do aplicativo na Meta) pra voltar a receber mensagens.');
+    }
+    return res.sendStatus(403);
+  }
+  const assinatura = String(req.headers['x-hub-signature-256'] || '');
+  const esperada = 'sha256=' + cryptoLogin.createHmac('sha256', process.env.APP_SECRET)
+    .update(req.rawBody || '').digest('hex');
+  const valida = assinatura.length === esperada.length &&
+    cryptoLogin.timingSafeEqual(Buffer.from(assinatura), Buffer.from(esperada));
+  if (!valida) {
+    console.log('webhook recusado: assinatura invalida (nada foi processado)');
+    return res.sendStatus(403);
+  }
+  next();
+});
+// Todos os eventos do aviso (a Meta pode agrupar varios entry/changes).
+function valoresWebhook(req) {
+  const valores = [];
+  for (const entry of (req.body && req.body.entry) || [])
+    for (const change of (entry && entry.changes) || [])
+      if (change && change.value) valores.push(change.value);
+  return valores;
+}
+// Toda chamada a Meta tem tempo limite: nada fica pendurado pra sempre
+// (nem o envio, nem a fila de campanha). META_TIMEOUT_MS so pra teste.
+async function fetchMeta(url, opcoes, timeoutMs) {
+  const limite = Number(process.env.META_TIMEOUT_MS) || timeoutMs || 20000;
+  try {
+    return await fetch(url, Object.assign({}, opcoes || {}, { signal: AbortSignal.timeout(limite) }));
+  } catch (e) {
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      const erro = new Error('A Meta demorou pra responder, tenta de novo daqui a pouco.');
+      erro.codigoMeta = 'timeout';
+      throw erro;
+    }
+    throw e;
+  }
+}
 
 // ===== LOGIN PROPRIO (cookie de sessao) =====
 // O iOS nao mostra a janelinha do Basic Auth dentro do PWA instalado e a
@@ -852,13 +903,14 @@ function registrarErro(telefone, codigo, titulo, detalhe) {
 }
 app.post('/webhook', (req, res, next) => {
   try {
-    const v = req.body.entry?.[0]?.changes?.[0]?.value;
-    for (const s of v?.statuses || []) {
-      if (s.errors && s.errors.length) {
-        for (const e of s.errors) registrarErro(s.recipient_id, e.code, e.title, (e.error_data && e.error_data.details) || e.message);
-      } else if (s.status === 'delivered' || s.status === 'read') delete errosMeta[s.recipient_id];
+    for (const v of valoresWebhook(req)) {
+      for (const s of v.statuses || []) {
+        if (s.errors && s.errors.length) {
+          for (const e of s.errors) registrarErro(s.recipient_id, e.code, e.title, (e.error_data && e.error_data.details) || e.message);
+        } else if (s.status === 'delivered' || s.status === 'read') delete errosMeta[s.recipient_id];
+      }
+      if (v.errors) for (const e of v.errors) registrarErro('conta', e.code, e.title, e.message);
     }
-    if (v && v.errors) for (const e of v.errors) registrarErro('conta', e.code, e.title, e.message);
   } catch (e) {}
   next();
 });
@@ -872,7 +924,7 @@ app.post('/api/erros-meta/limpar', (req, res) => {
   res.json({ ok:true });
 });
 async function enviarWhats(payload) {
-  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
+  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
     method:'POST', headers:{'Authorization':'Bearer '+WHATSAPP_TOKEN,'Content-Type':'application/json'},
     body:JSON.stringify(payload)
   });
@@ -1162,7 +1214,7 @@ async function consultarModelosMeta() {
         '/message_templates?fields=name,language,status,category,components&limit=100';
       const todos = [];
       for (let pagina = 0; pagina < 5 && url; pagina++) {
-        const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+        const r = await fetchMeta(url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 15000);
         const dados = await r.json().catch(() => ({}));
         if (!r.ok) {
           const e = dados.error || {};
@@ -1581,7 +1633,7 @@ async function enviarWhats(payload) {
       throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
     }
   }
-  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
+  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -1644,11 +1696,11 @@ const SCRIPT_MENU4 = '<script>(function(){' +
 'b.style.cssText="background:"+cor+";color:#fff;font-weight:bold;padding:12px 4px;border:0;border-radius:8px;cursor:pointer;font-size:14px";' +
 'b.onclick=acao;barra.appendChild(b);}' +
 'botao("📥 Caixa de Entrada","#7f1d1d",function(){location.href="/"});' +
-'botao("📣 Disparo","#f57c00",function(){if(window.abrirDisparo)abrirDisparo();else location.href="/?disparo=1"});' +
+'botao("📣 Campanhas","#f57c00",function(){if(window.mostrarTela)mostrarTela("campanhas");else location.href="/#/campanhas"});' +
 'botao("🚫 Lista Negra","#c62828",function(){location.href="/lista-negra"});' +
 'botao("🛟 Resgate Disparo","#1565c0",function(){location.href="/disparos"});' +
 'if(coluna===document.body)document.body.prepend(barra);else coluna.prepend(barra);' +
-'if(location.search.includes("disparo=1")&&window.abrirDisparo)setTimeout(abrirDisparo,500);' +
+'if(location.search.includes("disparo=1")&&window.mostrarTela)setTimeout(function(){mostrarTela("campanhas")},500);' +
 '}' +
 'setInterval(criar,2500);criar();' +
 '})();</' + 'script>';
@@ -1807,8 +1859,8 @@ const FRASES_LISTA_NEGRA = [
 app.post('/webhook', (req, res, next) => {
   (async () => {
     try {
-      const v = req.body.entry?.[0]?.changes?.[0]?.value;
-      for (const msg of v?.messages || []) {
+      for (const v of valoresWebhook(req))
+      for (const msg of v.messages || []) {
         const tel = String(msg.from || '').replace(/\D/g, '');
         let texto = '';
         if (msg.type === 'text') texto = msg.text.body;
@@ -2581,8 +2633,8 @@ app.use((req, res, next) => {
 const leituras = {};
 app.post('/webhook', (req, res, next) => {
   try {
-    const value = req.body.entry?.[0]?.changes?.[0]?.value;
-    for (const s of value?.statuses || []) {
+    for (const value of valoresWebhook(req))
+    for (const s of value.statuses || []) {
       // Ultimo status por telefone (aviso "leu"), sem regredir read->delivered.
       const ordem = { sent: 1, delivered: 2, read: 3, failed: 4 };
       const anterior = leituras[s.recipient_id];
@@ -2676,14 +2728,8 @@ function exigirSenha(req, res, next) {
   return res.status(401).json({ erro: 'nao autorizado' });
 }
 app.use(exigirSenha);
-app.use('/webhook', (req, res, next) => {
-  if (req.method !== 'POST' || !process.env.APP_SECRET) return next();
-  const assinatura = req.headers['x-hub-signature-256'] || '';
-  const esperada = 'sha256=' + crypto.createHmac('sha256', process.env.APP_SECRET).update(req.rawBody || '').digest('hex');
-  const valida = assinatura.length === esperada.length && crypto.timingSafeEqual(Buffer.from(assinatura), Buffer.from(esperada));
-  if (!valida) { console.log('webhook recusado: assinatura invalida'); return res.sendStatus(200); }
-  next();
-});
+// (A assinatura do webhook ja foi conferida no topo do arquivo, antes
+// de todos os tratadores - ver WEBHOOK SEGURO.)
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID;
@@ -2776,6 +2822,8 @@ function garantirColunasStatus() {
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS status_ts BIGINT');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reacao_operador TEXT');
       await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reacao_cliente TEXT');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS encaminhada BOOLEAN');
+      await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS localizacao TEXT');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_wamid_idx ON mensagens (wamid)');
     })().catch(e => { promessaColunasStatus = null; throw e; });
   }
@@ -2844,10 +2892,10 @@ async function salvarNoBanco(telefone, nome, m) {
   try {
     await garantirColunasStatus();
     const statusCapturado = m.status || null, erroCapturado = m.erroStatus || null;
-    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
+    await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',
       [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null,
        m.wamid || null, statusCapturado, erroCapturado, m.statusTs || null,
-       m.reacaoOperador || null, m.reacaoCliente || null]);
+       m.reacaoOperador || null, m.reacaoCliente || null, m.encaminhada ? true : null, m.localizacao ? JSON.stringify(m.localizacao) : null]);
     inseriu = true;
     // O status pode ter avancado (webhook) enquanto o INSERT rodava.
     if (m.wamid && ((m.status || null) !== statusCapturado || (m.erroStatus || null) !== erroCapturado))
@@ -2893,7 +2941,9 @@ async function carregarBanco() {
       de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
       wamid: l.wamid || null, status: l.status || null, erroStatus: l.erro_status || null,
       statusTs: l.status_ts ? Number(l.status_ts) : null,
-      reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null
+      reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null,
+      encaminhada: !!l.encaminhada,
+      localizacao: (() => { try { return l.localizacao ? JSON.parse(l.localizacao) : null; } catch (e) { return null; } })()
     });
     carregandoBanco = false;
     console.log('banco carregado:', r.rows.length, 'mensagens');
@@ -3848,7 +3898,7 @@ async function processarMensagemRobo(info) {
 app.post('/webhook', (req, res, next) => {
   let pendentes = [];
   try {
-    const value = req.body.entry?.[0]?.changes?.[0]?.value;
+    for (const value of valoresWebhook(req)) {
     const numeroEmpresa = String((value && value.metadata && value.metadata.display_phone_number) || '').replace(/\D/g, '');
     for (const msg of (value && value.messages) || []) {
       const tel = String(msg.from || '').replace(/\D/g, '');
@@ -3863,6 +3913,7 @@ app.post('/webhook', (req, res, next) => {
         tinhaConversa: !!(conversa && conversa.mensagens.length),
         ultimaClienteAnteriorTs
       });
+    }
     }
   } catch (e) { pendentes = []; }
   next();
@@ -4494,9 +4545,10 @@ async function registrarRespostaCampanha(telefone, texto, tsMsg) {
 app.post('/webhook', (req, res, next) => {
   let statuses = [], mensagens = [];
   try {
-    const value = req.body.entry?.[0]?.changes?.[0]?.value;
-    statuses = (value && value.statuses) || [];
-    mensagens = (value && value.messages) || [];
+    for (const value of valoresWebhook(req)) {
+      statuses.push(...(value.statuses || []));
+      mensagens.push(...(value.messages || []));
+    }
   } catch (e) {}
   next();
   if (!statuses.length && !mensagens.length) return;
@@ -5134,10 +5186,9 @@ async function consultarQualidadeMeta() {
     cacheQualidade.tentativa = Date.now();
     await persistirCacheQualidade();
     try {
-      const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
+      const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
         '?fields=quality_rating,display_phone_number,messaging_limit_tier',
-        { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
-          signal: AbortSignal.timeout(8000) });
+        { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 15000);
       const dados = await r.json().catch(() => ({}));
       if (!r.ok) {
         const e = dados.error || {};
@@ -5301,9 +5352,12 @@ app.get('/webhook', (req, res) => {
 app.post('/webhook', (req, res) => {
   res.sendStatus(200);
   try {
-    const value = req.body.entry?.[0]?.changes?.[0]?.value;
-    if (!value) return;
+    for (const value of valoresWebhook(req))
     for (const msg of value.messages || []) {
+      // Anti-duplicacao: reenvio da Meta com o mesmo wamid nao entra
+      // duas vezes (conversa, banco, push). Reacao e idempotente por
+      // natureza (mesmo emoji de novo nao muda nada).
+      if (msg.type !== 'reaction' && msg.id && mensagensPorWamid.has(msg.id)) continue;
       if (msg.type === 'reaction') {
         // Cliente reagiu (ou tirou a reacao) de uma mensagem: guarda na
         // mensagem certa pelo wamid, sem virar mensagem nova na conversa.
@@ -5322,10 +5376,16 @@ app.post('/webhook', (req, res) => {
       if (msg.type === 'video') { texto = msg.video.caption || '🎥 Vídeo'; midiaId = msg.video.id; }
       if (msg.type === 'document') { texto = '📄 ' + (msg.document.filename || 'Documento'); midiaId = msg.document.id; }
       if (msg.type === 'sticker') { texto = 'Figurinha'; midiaId = msg.sticker.id; }
-      if (msg.type === 'location') texto = '📍 Localização';
+      let localizacao = null;
+      if (msg.type === 'location') {
+        texto = '📍 ' + ((msg.location && (msg.location.name || msg.location.address)) || 'Localização');
+        if (msg.location && msg.location.latitude != null && msg.location.longitude != null)
+          localizacao = { latitude: Number(msg.location.latitude), longitude: Number(msg.location.longitude),
+            name: msg.location.name || '', address: msg.location.address || '' };
+      }
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
-      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, ts: Number(msg.timestamp) * 1000 || Date.now(), wamid: msg.id || null });
+      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, localizacao, ts: Number(msg.timestamp) * 1000 || Date.now(), wamid: msg.id || null });
       notificarPushCliente({ id: msg.id, telefone: msg.from, nome: contato?.profile?.name || conversa.nome, texto, tipo: msg.type });
     }
   } catch (e) { console.log('erro no webhook', e.message); }
@@ -5364,7 +5424,7 @@ async function buscarUrlMidiaMeta(id) {
   if (buscaMidiaEmAndamento.has(id)) return buscaMidiaEmAndamento.get(id);
   const busca = (async () => {
     try {
-      const r = await fetch('https://graph.facebook.com/v21.0/' + id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+      const r = await fetchMeta('https://graph.facebook.com/v21.0/' + id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 15000);
       const dados = await r.json().catch(() => ({}));
       if (!r.ok || !dados.url) {
         const e = dados.error || {};
@@ -5397,7 +5457,7 @@ app.get('/api/midia/:id', async (req, res) => {
   const id = String(req.params.id || '').replace(/[^A-Za-z0-9_-]/g, '');
   try {
     const info = await buscarUrlMidiaMeta(id);
-    const arquivo = await fetch(info.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    const arquivo = await fetchMeta(info.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 30000);
     if (!arquivo.ok) {
       cacheUrlMidia.delete(id);
       const expirada = new Error('Essa mídia já expirou na Meta (passou de uns 30 dias) e não dá mais pra baixar. Pede pro cliente mandar de novo.');
@@ -5473,7 +5533,7 @@ app.post('/api/conversa-vista', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 async function enviarWhats(payload) {
-  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const dados = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = dados.error || {};
@@ -5487,7 +5547,7 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
   form.append('messaging_product', 'whatsapp'); form.append('type', tipoMime);
   form.append('file', new Blob([buffer], { type: tipoMime }), nomeArquivo);
-  const up = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form });
+  const up = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/media', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN }, body: form }, 60000);
   const dados = await up.json().catch(() => ({}));
   if (!up.ok) {
     const e = dados.error || {};
@@ -5845,6 +5905,145 @@ app.post('/api/reagir', async (req, res) => {
   catch (e) { console.log('erro gravando reacao do operador', e.message); }
   res.json({ ok: true, emoji: emoji || null });
 });
+
+// ===== ENCAMINHAR MENSAGEM (igual WhatsApp) =====
+// Encaminha texto/foto/video/audio/documento/figurinha/localizacao de uma
+// conversa pra ate 5 outras. Midia reaproveita o media id (sem baixar e
+// subir de novo); se a Meta recusar o id, baixa e sobe uma copia e tenta
+// de novo. SEM assinatura do Guaraci (e mensagem de outro) e com selo
+// "Encaminhada" na bolha do destino. Destino fora da janela de 24h nao
+// recebe: avisa em portugues que pra ele so modelo aprovado.
+function textoSemAssinaturaEncaminhar(texto) {
+  let t = String(texto == null ? '' : texto);
+  const modelo = t.match(/^\[modelo: [^\]]+\]\s?/);
+  if (modelo) t = t.slice(modelo[0].length);
+  const linhas = t.split('\n');
+  if (linhas.length >= 2) {
+    const primeira = linhas[0].trim();
+    const conhecidas = ['Guaraci | Vivaz:', '*Guaraci | Vivaz:*', 'Guaraci Mariano | Vivaz:', '*Guaraci Mariano | Vivaz:*'];
+    if (conhecidas.includes(primeira) ||
+        (primeira.length > 3 && primeira.startsWith('*') && primeira.endsWith(':*')))
+      t = linhas.slice(1).join('\n');
+  }
+  return t.trim();
+}
+const PLACEHOLDERS_MIDIA = ['📷 Foto', '📷 Foto enviada', '🎥 Vídeo', '🎥 Vídeo enviado',
+  '🎤 Áudio', '🎤 Áudio enviado', 'Figurinha'];
+function montarEncaminhada(m, destino) {
+  const tipo = String(m.tipo || 'text');
+  const textoLimpo = textoSemAssinaturaEncaminhar(m.texto);
+  if (m.midiaId && ['image', 'video', 'audio', 'document', 'sticker'].includes(tipo)) {
+    const payload = { messaging_product: 'whatsapp', to: destino, type: tipo };
+    const corpo = { id: m.midiaId };
+    let textoRegistro = m.texto;
+    if (tipo === 'image' || tipo === 'video') {
+      const legenda = PLACEHOLDERS_MIDIA.includes(String(m.texto || '').trim()) ? '' : textoLimpo;
+      if (legenda) corpo.caption = legenda;
+      textoRegistro = legenda || (tipo === 'image' ? '📷 Foto' : '🎥 Vídeo');
+    }
+    if (tipo === 'audio') { corpo.voice = true; textoRegistro = '🎤 Áudio'; }
+    if (tipo === 'sticker') textoRegistro = 'Figurinha';
+    if (tipo === 'document') {
+      const nome = String(m.texto || '').replace(/^📄\s*/, '').trim() || 'documento';
+      corpo.filename = nome;
+      textoRegistro = '📄 ' + nome;
+    }
+    payload[tipo] = corpo;
+    return { payload, textoRegistro, tipoRegistro: tipo, midiaId: m.midiaId };
+  }
+  if (tipo === 'location' && m.localizacao &&
+      Number.isFinite(Number(m.localizacao.latitude)) && Number.isFinite(Number(m.localizacao.longitude))) {
+    return {
+      payload: { messaging_product: 'whatsapp', to: destino, type: 'location',
+        location: { latitude: Number(m.localizacao.latitude), longitude: Number(m.localizacao.longitude),
+          name: m.localizacao.name || '', address: m.localizacao.address || '' } },
+      textoRegistro: m.texto || '📍 Localização', tipoRegistro: 'location', midiaId: null,
+      localizacao: m.localizacao
+    };
+  }
+  if (!textoLimpo) return null;
+  return {
+    payload: { messaging_product: 'whatsapp', to: destino, type: 'text', text: { body: textoLimpo } },
+    textoRegistro: textoLimpo, tipoRegistro: 'text', midiaId: null
+  };
+}
+async function enviarEncaminhadaComFallback(montada, m) {
+  try {
+    return await enviarWhats(montada.payload);
+  } catch (e) {
+    // Media id recusado/expirado: baixa o arquivo da Meta e sobe uma
+    // copia nova, depois reenvia uma vez. Sem midia, erro sobe direto.
+    if (!montada.midiaId) throw e;
+    const info = await buscarUrlMidiaMeta(montada.midiaId);
+    const arquivo = await fetchMeta(info.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 30000);
+    if (!arquivo.ok) throw e;
+    const mime = info.mime || arquivo.headers.get('content-type') || 'application/octet-stream';
+    const nome = (montada.payload.document && montada.payload.document.filename) ||
+      ('encaminhada.' + (EXTENSAO_MIDIA[String(mime).split(';')[0].trim()] || 'bin'));
+    const novoId = await subirMidia(Buffer.from(await arquivo.arrayBuffer()), mime, nome);
+    const payload = JSON.parse(JSON.stringify(montada.payload));
+    payload[payload.type].id = novoId;
+    const resultado = await enviarWhats(payload);
+    montada.midiaId = novoId;
+    return resultado;
+  }
+}
+app.post('/api/encaminhar', async (req, res) => {
+  const corpo = req.body || {};
+  const origem = String(corpo.origem || '').replace(/\D/g, '');
+  const wamid = String(corpo.wamid || '');
+  const ts = Number(corpo.ts) || 0;
+  const destinos = [...new Set((Array.isArray(corpo.destinos) ? corpo.destinos : [])
+    .map(t => String(t || '').replace(/\D/g, '')).filter(Boolean))].slice(0, 5);
+  if (!origem || !destinos.length)
+    return res.status(400).json({ erro: 'Escolhe pelo menos um cliente pra encaminhar.' });
+  let mensagem = null;
+  if (wamid) {
+    const achada = mensagensPorWamid.get(wamid);
+    if (achada && String(achada.telefone).replace(/\D/g, '') === origem) mensagem = achada.mensagem;
+  }
+  if (!mensagem && ts) {
+    const conversaOrigem = conversas.get(origem);
+    if (conversaOrigem) mensagem = conversaOrigem.mensagens.find(m => Number(m.ts) === ts) || null;
+  }
+  if (!mensagem)
+    return res.status(404).json({ erro: 'Não achei essa mensagem pra encaminhar. Atualiza a conversa e tenta de novo.' });
+  if (mensagem.status === 'failed')
+    return res.status(400).json({ erro: 'Essa mensagem não foi entregue, então não dá pra encaminhar.' });
+  if (!montarEncaminhada(mensagem, destinos[0]))
+    return res.status(400).json({ erro: 'Essa mensagem não tem conteúdo pra encaminhar.' });
+  const resultados = [];
+  for (const destino of destinos) {
+    const conversaDestino = conversas.get(destino);
+    let ultimaClienteTs = 0;
+    if (conversaDestino)
+      for (const m of conversaDestino.mensagens)
+        if (m.de === 'cliente' && Number(m.ts) > ultimaClienteTs) ultimaClienteTs = Number(m.ts);
+    const nomeDestino = (conversaDestino && conversaDestino.nome) || destino;
+    if (!ultimaClienteTs || Date.now() - ultimaClienteTs > 24 * 60 * 60 * 1000) {
+      resultados.push({ telefone: destino, nome: nomeDestino, ok: false, janelaFechada: true,
+        erro: 'Pra ' + nomeDestino + ' a janela de 24h está fechada: só modelo aprovado. Não encaminhei.' });
+      continue;
+    }
+    const montada = montarEncaminhada(mensagem, destino);
+    try {
+      const resultado = await enviarEncaminhadaComFallback(montada, mensagem);
+      const novoWamid = (resultado && resultado.messages && resultado.messages[0] && resultado.messages[0].id) || null;
+      pegarConversa(destino).mensagens.push({ de: 'eu', texto: montada.textoRegistro,
+        tipo: montada.tipoRegistro, midiaId: montada.midiaId, localizacao: montada.localizacao || null,
+        encaminhada: true, ts: Date.now(), operador: req.operador,
+        wamid: novoWamid, status: 'sent', statusTs: Date.now() });
+      resultados.push({ telefone: destino, nome: nomeDestino, ok: true, wamid: novoWamid });
+    } catch (e) {
+      pegarConversa(destino).mensagens.push({ de: 'eu', texto: montada.textoRegistro,
+        tipo: montada.tipoRegistro, midiaId: montada.midiaId, localizacao: montada.localizacao || null,
+        encaminhada: true, ts: Date.now(), operador: req.operador,
+        status: 'failed', erroStatus: e.message, statusTs: Date.now() });
+      resultados.push({ telefone: destino, nome: nomeDestino, ok: false, erro: e.message });
+    }
+  }
+  res.json({ ok: resultados.some(r => r.ok), resultados });
+});
 app.get('/api/fechadas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {} });
   try {
@@ -5933,6 +6132,29 @@ const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px
 #seletorReacao button:hover{background:#ffe4e6;transform:scale(1.15)}
 #seletorReacao button.atual{background:#ffe4e6;outline:2px solid #dc2626}
 #seletorReacao .tirarReacao{font-size:13px;font-weight:700;color:#b91c1c;padding:7px 9px;border-radius:999px}
+#seletorReacao .btnEncaminhar{font-size:13px;font-weight:700;color:#7a1220;padding:7px 10px;border-radius:999px;background:#fff1f2}
+.seloEncaminhada{font-size:11.5px;font-style:italic;color:#8696a0;margin-bottom:2px}
+#modalEncaminhar{position:fixed;inset:0;z-index:90;background:rgba(11,20,26,.45);display:flex;align-items:flex-end;justify-content:center}
+#caixaEncaminhar{background:#fff;width:min(440px,100vw);max-height:82vh;display:flex;flex-direction:column;border-radius:16px 16px 0 0;box-shadow:0 -8px 32px rgba(11,20,26,.3)}
+@media(min-width:769px){#modalEncaminhar{align-items:center}#caixaEncaminhar{border-radius:16px}}
+#caixaEncaminhar .cabEncaminhar{padding:16px 18px 8px;font-size:16px;font-weight:700;color:#111b21}
+#caixaEncaminhar .subEncaminhar{padding:0 18px 10px;font-size:13px;color:#667781}
+#buscaEncaminhar{margin:0 18px 10px;padding:10px 14px;font-size:15px;border:1px solid #d1d7db;border-radius:999px;font-family:inherit}
+#listaEncaminhar{overflow-y:auto;padding:0 8px}
+.itemEncaminhar{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;padding:10px;border:0;background:transparent;text-align:left;cursor:pointer;border-radius:10px;font-family:inherit}
+.itemEncaminhar:hover{background:#f5f6f6}
+.itemEncaminhar .avatarEnc{width:42px;height:42px;border-radius:50%;background:#dfe5e7;color:#54656f;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0}
+.itemEncaminhar .nomeEnc{font-size:15px;color:#111b21}
+.itemEncaminhar .telEnc{font-size:12.5px;color:#8696a0}
+.itemEncaminhar .janelaEnc{font-size:11px;font-weight:700;color:#b45309}
+.itemEncaminhar .marcaEnc{margin-left:auto;width:24px;height:24px;border-radius:50%;border:2px solid #cbd5d1;color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+.itemEncaminhar.selecionado .marcaEnc{background:#16a34a;border-color:#16a34a}
+#rodapeEncaminhar{display:flex;gap:10px;padding:14px 18px calc(14px + env(safe-area-inset-bottom))}
+#rodapeEncaminhar button{flex:1;padding:12px;border-radius:999px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit}
+#btnCancelarEncaminhar{background:#f0f2f5;color:#3b4a54;border:0}
+#btnEnviarEncaminhar{background:#16a34a;color:#fff;border:0}
+#btnEnviarEncaminhar:disabled{background:#a7d7b5;cursor:default}
+#avisoEncaminhar{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:100001;max-width:min(560px,calc(100vw - 24px));color:#fff;font-size:13.5px;font-weight:600;line-height:1.35;padding:10px 16px;border-radius:12px;box-shadow:0 10px 32px rgba(11,20,26,.35);opacity:0;transition:opacity .35s ease;text-align:center;pointer-events:none}
 .areaMsgs{flex:1;display:flex;flex-direction:column;position:relative;min-height:0}
 .btnDescerFim{position:absolute;right:16px;bottom:16px;width:42px;height:42px;padding:0;border:0;border-radius:50%;background:#fff;color:#3b4a54;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(11,20,26,.28),0 0 0 1px rgba(11,20,26,.04);z-index:5}
 .btnDescerFim:hover{background:#f5f6f6}
@@ -5981,8 +6203,10 @@ function seloReacaoBalao(m){
 // vao escondidos no proprio balao e a barrinha so abre no clique
 // (desktop) ou no toque longo (celular).
 function atributosBalao(m){
-  if(!m.wamid||m.status==='failed')return '';
-  return ' data-wamid="'+esc(m.wamid)+'" data-reacao="'+esc(m.reacaoOperador||'')+'"';
+  if(m.status==='failed')return '';
+  var temConteudo=!!(m.midiaId||String(m.texto||'').trim());
+  if(!m.wamid&&!temConteudo)return '';
+  return ' data-wamid="'+esc(m.wamid||'')+'" data-reacao="'+esc(m.reacaoOperador||'')+'" data-ts="'+(Number(m.ts)||0)+'"'+(temConteudo?' data-encaminhavel="1"':'');
 }
 function textoBalao(m){
   var texto=String(m.texto==null?'':m.texto);
@@ -6007,7 +6231,8 @@ function linkBaixarMidia(m){
   return '<a class="baixarMidia" href="/api/midia/'+encodeURIComponent(m.midiaId)+'?baixar=1&nome='+encodeURIComponent(nome)+'" download>⬇ Baixar</a>';
 }
 function conteudoBalao(m){
-  const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
+  const cab=(m.encaminhada?'<div class="seloEncaminhada">↪ Encaminhada</div>':'')+(m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'');
+  if(m.tipo==='location'&&m.localizacao)return cab+'<a href="https://www.google.com/maps?q='+Number(m.localizacao.latitude)+','+Number(m.localizacao.longitude)+'" target="_blank" rel="noopener">'+esc(m.texto||'📍 Localização')+'</a>'+rodapeBalao(m)+seloReacaoBalao(m);
   const rodape=rodapeBalao(m)+seloReacaoBalao(m);
   if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+linkBaixarMidia(m)+rodape;
   if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+linkBaixarMidia(m)+rodape;
@@ -6026,16 +6251,18 @@ function fecharSeletorReacao(){const s=document.getElementById('seletorReacao');
 function abrirSeletorReacao(ev,balao){
   if(ev){ev.stopPropagation();ev.preventDefault()}
   const wamid=balao&&balao.dataset?balao.dataset.wamid:'';
-  if(!wamid)return;
+  const encaminhavel=balao&&balao.dataset&&balao.dataset.encaminhavel==='1';
+  if(!wamid&&!encaminhavel)return;
   const jaAberto=document.getElementById('seletorReacao');
   if(jaAberto&&reacaoAlvo&&reacaoAlvo.wamid===wamid){fecharSeletorReacao();return}
   fecharSeletorReacao();
-  reacaoAlvo={wamid:wamid,telefone:telefoneDaConversaAberta(),atual:(balao.dataset.reacao||'')};
+  reacaoAlvo={wamid:wamid,ts:Number(balao.dataset.ts)||0,encaminhavel:encaminhavel,telefone:telefoneDaConversaAberta(),atual:(balao.dataset.reacao||'')};
   const emojis=['❤️','👍','😂','😮','😢','🙏'];
   const caixa=document.createElement('div');caixa.id='seletorReacao';
-  caixa.innerHTML=emojis.map(function(e){
+  caixa.innerHTML=(wamid?emojis.map(function(e){
     return '<button type="button" class="'+(e===reacaoAlvo.atual?'atual':'')+'" title="Reagir com '+e+'" onclick="enviarReacao(this.textContent)">'+e+'</button>';
-  }).join('')+(reacaoAlvo.atual?'<button type="button" class="tirarReacao" onclick="enviarReacao()">Remover</button>':'');
+  }).join('')+(reacaoAlvo.atual?'<button type="button" class="tirarReacao" onclick="enviarReacao()">Remover</button>':''):'')
+  +(encaminhavel?'<button type="button" class="btnEncaminhar" title="Encaminhar pra outro cliente" onclick="abrirEncaminhar()">↪ Encaminhar</button>':'');
   document.body.appendChild(caixa);
   const r=balao.getBoundingClientRect(),largura=caixa.offsetWidth,altura=caixa.offsetHeight;
   let x=Math.min(Math.max(8,r.left+r.width/2-largura/2),window.innerWidth-largura-8);
@@ -6075,11 +6302,11 @@ function balaoReagivelDe(alvo,permitirMidia){
   const bloqueio=permitirMidia?'#seletorReacao,input,textarea,select':'#seletorReacao,audio,video,a,button,input,textarea,select';
   if(alvo.closest(bloqueio))return null;
   const balao=alvo.closest('.balao');
-  return balao&&balao.dataset&&balao.dataset.wamid?balao:null;
+  return balao&&balao.dataset&&(balao.dataset.wamid||balao.dataset.encaminhavel==='1')?balao:null;
 }
 document.addEventListener('click',function(e){
   if(ignorarCliqueReacao){ignorarCliqueReacao=false;return}
-  if(e.target.closest&&e.target.closest('#seletorReacao'))return;
+  if(e.target.closest&&e.target.closest('#seletorReacao,#modalEncaminhar'))return;
   const balao=ehAparelhoDeToque()?null:balaoReagivelDe(e.target);
   if(balao){
     try{const sel=window.getSelection?String(window.getSelection()):'';if(sel) {fecharSeletorReacao();return}}catch(err){}
@@ -6087,9 +6314,9 @@ document.addEventListener('click',function(e){
   }
   fecharSeletorReacao();
 });
-document.addEventListener('keydown',function(e){if(e.key==='Escape')fecharSeletorReacao()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'){fecharSeletorReacao();fecharEncaminhar()}});
 // Rolar a conversa fecha a barrinha (capture pega a rolagem interna).
-document.addEventListener('scroll',function(){fecharSeletorReacao()},true);
+document.addEventListener('scroll',function(e){if(e.target&&e.target.id==='listaEncaminhar')return;fecharSeletorReacao()},true);
 // Toque longo na mensagem abre o seletor (igual segurar no WhatsApp).
 var timerToqueLongo=null,inicioToqueLongo=null;
 document.addEventListener('pointerdown',function(e){
@@ -6112,6 +6339,97 @@ document.addEventListener('pointermove',function(e){
 ['pointerup','pointercancel'].forEach(function(tipo){
   document.addEventListener(tipo,function(){clearTimeout(timerToqueLongo);inicioToqueLongo=null});
 });
+
+// ===== Encaminhar mensagem (igual WhatsApp, ate 5 destinos) =====
+var encaminharAlvo=null,encaminharDestinos=[],encaminharConversas=[];
+function avisoEncaminhar(msg,erro){
+  var el=document.getElementById('avisoEncaminhar');
+  if(!el){el=document.createElement('div');el.id='avisoEncaminhar';el.setAttribute('role','alert');document.body.appendChild(el)}
+  el.textContent=msg;el.style.background=erro?'#b91c1c':'#15803d';el.style.opacity='1';
+  if(el._timer)clearTimeout(el._timer);
+  el._timer=setTimeout(function(){el.style.opacity='0';
+    el._timer=setTimeout(function(){if(el.parentNode)el.remove()},360)},2000);
+}
+function fecharEncaminhar(){const m=document.getElementById('modalEncaminhar');if(m)m.remove();encaminharAlvo=null;encaminharDestinos=[]}
+async function abrirEncaminhar(){
+  if(!reacaoAlvo)return;
+  encaminharAlvo={origem:reacaoAlvo.telefone,wamid:reacaoAlvo.wamid,ts:reacaoAlvo.ts};
+  fecharSeletorReacao();
+  encaminharDestinos=[];
+  let lista=[];
+  try{if(typeof listaAtual!=='undefined'&&Array.isArray(listaAtual)&&listaAtual.length)lista=listaAtual}catch(e){}
+  if(!lista.length){
+    try{const r=await fetch('/api/conversas',{cache:'no-store'});lista=await r.json()}catch(e){lista=[]}
+  }
+  encaminharConversas=(Array.isArray(lista)?lista:[]).filter(function(c){return c&&c.telefone});
+  const modal=document.createElement('div');modal.id='modalEncaminhar';
+  modal.innerHTML='<div id="caixaEncaminhar" role="dialog" aria-label="Encaminhar mensagem">'
+    +'<div class="cabEncaminhar">Encaminhar pra...</div>'
+    +'<div class="subEncaminhar">Escolhe até 5 clientes. Quem estiver fora da janela de 24h não recebe (só modelo aprovado).</div>'
+    +'<input id="buscaEncaminhar" placeholder="Buscar pelo nome ou número" oninput="renderizarDestinosEncaminhar()">'
+    +'<div id="listaEncaminhar"></div>'
+    +'<div id="rodapeEncaminhar"><button type="button" id="btnCancelarEncaminhar" onclick="fecharEncaminhar()">Cancelar</button>'
+    +'<button type="button" id="btnEnviarEncaminhar" onclick="confirmarEncaminhar()" disabled>Encaminhar</button></div></div>';
+  modal.addEventListener('click',function(e){if(e.target===modal)fecharEncaminhar()});
+  document.body.appendChild(modal);
+  renderizarDestinosEncaminhar();
+  const busca=document.getElementById('buscaEncaminhar');if(busca)busca.focus();
+}
+function renderizarDestinosEncaminhar(){
+  const caixa=document.getElementById('listaEncaminhar');if(!caixa)return;
+  const termo=String((document.getElementById('buscaEncaminhar')||{}).value||'').toLowerCase();
+  const filtradas=encaminharConversas.filter(function(c){
+    return !termo||String(c.nome||'').toLowerCase().includes(termo)||String(c.telefone).includes(termo.replace(/\D/g,'')||termo);
+  }).slice(0,80);
+  caixa.innerHTML=filtradas.length?filtradas.map(function(c){
+    const sel=encaminharDestinos.includes(c.telefone);
+    const janelaFechada=!c.ultimaClienteTs||Date.now()-c.ultimaClienteTs>86400000;
+    return '<button type="button" class="itemEncaminhar'+(sel?' selecionado':'')+'" data-telefone="'+esc(c.telefone)+'" onclick="alternarDestinoEncaminhar(this.dataset.telefone)">'
+      +'<span class="avatarEnc">'+esc(String(c.nome||'?').trim().charAt(0).toUpperCase())+'</span>'
+      +'<span><span class="nomeEnc">'+esc(c.nome||c.telefone)+'</span><br><span class="telEnc">'+esc(c.telefone)+'</span>'
+      +(janelaFechada?' <span class="janelaEnc">janela fechada — só modelo</span>':'')+'</span>'
+      +'<span class="marcaEnc">'+(sel?'✓':'')+'</span></button>';
+  }).join(''):'<div style="padding:18px;text-align:center;color:#667781">Nenhum cliente achado.</div>';
+  const btn=document.getElementById('btnEnviarEncaminhar');
+  if(btn){btn.disabled=!encaminharDestinos.length;
+    btn.textContent=encaminharDestinos.length?'Encaminhar ('+encaminharDestinos.length+')':'Encaminhar'}
+}
+function alternarDestinoEncaminhar(telefone){
+  const i=encaminharDestinos.indexOf(telefone);
+  if(i>=0)encaminharDestinos.splice(i,1);
+  else{
+    if(encaminharDestinos.length>=5){avisoEncaminhar('No WhatsApp dá pra encaminhar pra até 5 clientes por vez.',true);return}
+    encaminharDestinos.push(telefone);
+  }
+  renderizarDestinosEncaminhar();
+}
+async function confirmarEncaminhar(){
+  if(!encaminharAlvo||!encaminharDestinos.length)return;
+  const btn=document.getElementById('btnEnviarEncaminhar');
+  if(btn){btn.disabled=true;btn.textContent='Encaminhando...'}
+  try{
+    const r=await fetch('/api/encaminhar',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({origem:encaminharAlvo.origem,wamid:encaminharAlvo.wamid,ts:encaminharAlvo.ts,destinos:encaminharDestinos})});
+    const d=await r.json().catch(function(){return{}});
+    if(!r.ok||d.erro){avisoEncaminhar(d.erro||'Não consegui encaminhar agora. Tenta de novo.',true);
+      if(btn){btn.disabled=false;renderizarDestinosEncaminhar()}return}
+    const resultados=d.resultados||[];
+    const enviados=resultados.filter(function(x){return x.ok});
+    const falhas=resultados.filter(function(x){return !x.ok});
+    fecharEncaminhar();
+    if(enviados.length&&!falhas.length)
+      avisoEncaminhar(enviados.length===1?'Encaminhada pra '+enviados[0].nome+' ✓':'Encaminhada pra '+enviados.length+' clientes ✓');
+    else if(enviados.length)
+      avisoEncaminhar('Encaminhada pra '+enviados.length+', mas não foi pra: '+falhas.map(function(f){return f.nome}).join(', ')+'. '+(falhas[0].erro||''),true);
+    else
+      avisoEncaminhar(falhas.length?falhas.map(function(f){return f.erro}).join(' '):'Não consegui encaminhar.',true);
+    try{if(typeof carregarLista==='function')carregarLista()}catch(e){}
+    try{const tel=telefoneDaConversaAberta();if(tel&&typeof abrir==='function')abrir(tel,false)}catch(e){}
+  }catch(e){
+    avisoEncaminhar('Não consegui encaminhar: '+e.message,true);
+    if(btn){btn.disabled=false;renderizarDestinosEncaminhar()}
+  }
+}
 // ===== Setinha de descer pra ultima mensagem (igual WhatsApp) =====
 // Botao circular branco no canto inferior direito da area de mensagens:
 // aparece so quando a conversa nao esta no fim, some ao chegar na ultima
@@ -6820,6 +7138,17 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
+/* ===== Celular so Atendimento (pedido do Guaraci): menu inferior e
+   outras telas somem no mobile; notebook continua completo. ===== */
+@media(max-width:768px){
+#menuPlataforma{display:none!important}
+#lista{padding-bottom:env(safe-area-inset-bottom)}
+#telaCampanhas,#telaContatos,#telaFunil,#telaRelatorios,#telaConfiguracoes{display:none!important}
+#avisoEmbaixoPainel{bottom:24px}
+#linhaSinoCelular.mostrar{display:flex;justify-content:flex-end;padding:8px 12px 0;background:#fff}
+#btnSinoCelular{width:auto;padding:5px 12px!important;font-size:12px;font-weight:600;color:#7a1220;background:#fff1f2;border:1px solid #f3c2c8;border-radius:999px;box-shadow:none}
+}
+#linhaSinoCelular{display:none}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
@@ -6834,7 +7163,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <button class="itemMenu" id="menuConfiguracoes" onclick="mostrarTela('configuracoes')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Configurações</span></button>
 <div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House<br><span id="qualidadeMenu" title="Qualidade do número">Qualidade: ⚪ carregando</span></div>
 </nav>
-<div id="coluna"><div id="filtroEtiqueta">
+<div id="coluna"><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
@@ -6893,9 +7222,12 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <input type="datetime-local" id="campanhaQuandoData" class="campoCampanha" style="display:none">
 <p style="margin-top:10px">Horário de Brasília. O envio sai em lotes com ritmo seguro (pausa entre mensagens), dá pra pausar, retomar e cancelar. Se o servidor estiver dormindo na hora agendada, a campanha sai atrasada assim que ele acordar e o relatório mostra o atraso.</p>
 <div style="margin-top:14px"><button class="botaoTela" id="btnCriarCampanha" onclick="criarCampanha()">Criar campanha</button>
-<button class="botaoTela secundario" onclick="abrirDisparo()">Abrir disparo atual</button></div>
+<button class="botaoTela secundario" onclick="mostrarTela('campanhas')">Nova campanha aqui em cima</button></div>
 <div id="campanhaFeedback" class="fichaFeedback"></div>
 </div>
+<div class="cartaoTela" id="cartaoListasAntigas" style="display:none"><h2>Listas salvas do disparo antigo</h2>
+<p>O disparo antigo foi aposentado (ele podia mandar duplicado). Suas listas salvas <b>não foram apagadas</b>: ficam aqui pra você copiar os números e usar em Contatos/Campanhas.</p>
+<div id="listaListasAntigas"></div></div>
 <div class="cartaoTela"><h2>Suas campanhas</h2>
 <p>Relatório de cada campanha: total, enviados, entregues, lidos, respondidos (quem respondeu depois do envio) e falhas com o motivo.</p>
 <div id="listaCampanhas"><p>Carregando campanhas...</p></div>
@@ -6984,7 +7316,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 <button id="btnFecharConversa" onclick="fecharMenu();abrirFecharConversa();atualizarA1()" style="display:none;background:#e53935">🔒 Fechar conversa</button>
 <button id="btnConcluirTarefa" onclick="fecharMenu();concluirTarefa();atualizarA1()" style="display:none;background:#fb8c00">✔️ Concluir tarefa</button>
 <button id="btnFunil" onclick="fecharMenu();window.open('/funil','_blank')">📊 Funil de vendas</button>
-<button id="btnDisparo" onclick="fecharMenu();abrirDisparo()">📣 Disparo</button>
+<button id="btnDisparo" onclick="fecharMenu();mostrarTela('campanhas')">📣 Campanhas</button>
 <button id="btnSirene" onclick="fecharMenu();testarSirene()">🔊 Testar sirene</button>
 <button id="btnEtiquetas" onclick="fecharMenu();abrirEtiquetas()">🏷️ Renomear etiquetas</button>
 </span>
@@ -7091,7 +7423,7 @@ Oi, tudo bem?</div>
 <div id="camposEtiquetas"></div><label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p><div id="camposSub10"></div>
 <div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button><button onclick="salvarEtiquetas()">Salvar nomes</button></div></div></div>
-<div id="modal" class="modal"><div class="caixa"><h2>📣 Disparo em massa</h2>
+<div id="modal" class="modal" style="display:none!important" aria-hidden="true"><div class="caixa"><h2>📣 Disparo em massa (aposentado)</h2>
 <p>Envia um modelo aprovado pra vários números, um por um, com 1 segundo de pausa entre cada.</p>
 <label>🎯 Disparar para</label><select id="destinoDisparo" onchange="mudouDestino()"></select><p id="avisoDestino" style="margin-top:6px"></p>
 <div id="parteManual"><label>📋 Minhas listas salvas</label>
@@ -7753,13 +8085,35 @@ sel.value=valor;pintarSelect('destinoDisparo');mudouDestino()}
 function mudouDestino(){const destino=document.getElementById('destinoDisparo').value;pintarSelect('destinoDisparo');
 const manual=destino==='manual';document.getElementById('parteManual').style.display=manual?'':'none';
 document.getElementById('avisoDestino').textContent=manual?'Usa os números colados abaixo ou uma lista salva.':'Vai disparar só pra quem tá com a etiqueta "'+nomesEtiquetas()[Number(destino)]+'" na conversa. Os números colados são ignorados.'}
-function abrirDisparo(){document.getElementById('modal').style.display='flex';atualizarSelectListas();montarDestino()}
-function fecharDisparo(){document.getElementById('modal').style.display='none'}
+/* Disparo antigo aposentado (auditoria): o modal que disparava pelo
+   navegador podia duplicar envio e nao respeitava opt-out. Tudo agora
+   e pela tela Campanhas (servidor, pausa, relatorio). As listas salvas
+   do disparo antigo NAO sao apagadas: continuam guardadas neste
+   navegador e aparecem na tela Campanhas pra copiar os numeros. */
+function abrirDisparo(){if(typeof mostrarTela==='function')mostrarTela('campanhas');else location.hash='#/campanhas'}
+function fecharDisparo(){const m=document.getElementById('modal');if(m)m.style.display='none'}
 function lerArquivo(input){const arq=input.files[0];if(!arq)return;const leitor=new FileReader();
 leitor.onload=function(){const achados=String(leitor.result).match(/\\d[\\d\\s()\\-]{8,}\\d/g)||[];
 document.getElementById('numeros').value=achados.join('\\n');
 document.getElementById('progresso').textContent=achados.length+' números encontrados no arquivo.'};leitor.readAsText(arq)}
 function pegarListas(){return lerLocal('listasDisparo','{}')}
+function renderizarListasAntigasCampanha(){
+  const cartao=document.getElementById('cartaoListasAntigas'),caixa=document.getElementById('listaListasAntigas');
+  if(!cartao||!caixa)return;
+  const listas=pegarListas(),nomes=Object.keys(listas);
+  if(!nomes.length){cartao.style.display='none';return}
+  cartao.style.display='';
+  caixa.innerHTML=nomes.map(function(n){
+    const qtd=String(listas[n].numeros||'').split('\\n').filter(Boolean).length;
+    return '<div class="linhaLista" style="align-items:center"><span style="flex:1"><b>'+esc(n)+'</b> — '+qtd+' números</span>'
+      +'<button class="botaoTela secundario" style="margin:0" onclick="copiarListaAntiga(this.dataset.nome)" data-nome="'+esc(n)+'">Copiar números</button></div>';
+  }).join('');
+}
+async function copiarListaAntiga(nome){
+  const lista=pegarListas()[nome];if(!lista)return;
+  try{await navigator.clipboard.writeText(lista.numeros);alert('Números da lista "'+nome+'" copiados. Cola em Contatos (importar) ou onde precisar.')}
+  catch(e){prompt('Copia os números da lista "'+nome+'":',lista.numeros)}
+}
 function atualizarSelectListas(){const listas=pegarListas(),nomes=Object.keys(listas);
 document.getElementById('listasSalvas').innerHTML=nomes.length?nomes.map(function(n){return '<option value="'+esc(n)+'">'+esc(n)+' ('+listas[n].numeros.split('\\n').filter(Boolean).length+' números)</option>'}).join(''):'<option value="">Nenhuma lista salva</option>'}
 function salvarLista(){const nome=document.getElementById('nomeLista').value.trim(),numeros=document.getElementById('numeros').value.trim();
@@ -7877,6 +8231,52 @@ async function alternarNotificacoes(){
     await testarNotificacao();
   }catch(e){alert('Não consegui ativar as notificações: '+e.message)}
 }
+/* Sininho do celular: como Configuracoes some no mobile, o sininho no
+   topo da lista ativa o push neste aparelho. Some pra sempre depois de
+   ativado (permissao dada + inscricao ativa); desktop nunca ve. */
+async function atualizarSinoCelular(){
+  const linha=document.getElementById('linhaSinoCelular');
+  if(!linha)return;
+  if(window.innerWidth>768){linha.classList.remove('mostrar');return}
+  let ativado=false;
+  try{
+    if(pushSuportado()&&Notification.permission==='granted'){
+      const sub=await inscricaoAtual().catch(function(){return null});
+      ativado=!!sub;
+      if(ativado)try{localStorage.setItem('pushAtivadoNesteAparelho','1')}catch(e){}
+    }
+  }catch(e){}
+  linha.classList.toggle('mostrar',!ativado);
+}
+async function ativarNotificacoesCelular(){
+  try{
+    if(!pushSuportado()){
+      alert(ehIOS()&&!appInstalado()
+        ?'Pra receber notificação no iPhone, instale o painel: toque em Compartilhar → Adicionar à Tela de Início, abra pelo ícone Painel Guaraci e toque no sininho de novo.'
+        :'Este navegador não suporta notificações push. Abra o painel pelo aplicativo instalado ou pelo Chrome e toque no sininho de novo.');
+      return;
+    }
+    if(Notification.permission==='denied'){
+      alert('As notificações estão bloqueadas para o painel. Libere nas configurações do celular (Notificações → Painel Guaraci) e toque no sininho de novo.');
+      return;
+    }
+    const permissao=await Notification.requestPermission();
+    if(permissao!=='granted'){await atualizarSinoCelular();return}
+    const reg=await registroSW();
+    await navigator.serviceWorker.ready;
+    const resp=await fetch('/api/push/chave-publica');
+    const dados=await resp.json();
+    if(!dados.chavePublica)throw new Error('sem chave do servidor');
+    let sub=await reg.pushManager.getSubscription();
+    if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:chaveParaBytes(dados.chavePublica)});
+    await salvarInscricao(sub.toJSON());
+    try{localStorage.setItem('pushAtivadoNesteAparelho','1')}catch(e){}
+    await atualizarSinoCelular();
+    await atualizarBotaoNotificacoes();
+    await testarNotificacao();
+  }catch(e){alert('Não consegui ativar as notificações: '+e.message)}
+}
+window.addEventListener('resize',function(){atualizarSinoCelular()});
 async function testarNotificacao(){
   try{
     const r=await fetch('/api/push/teste',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -7886,6 +8286,7 @@ async function testarNotificacao(){
 }
 window.addEventListener('load',async function(){
   atualizarBotaoNotificacoes();
+  atualizarSinoCelular();
   try{
     if(pushSuportado()&&Notification.permission==='granted'){
       const sub=await inscricaoAtual();
@@ -7900,8 +8301,16 @@ window.addEventListener('load',async function(){
    Cuidado: rotulos evitam os textos que os scripts injetados capturam
    (menu4/menuTopo), para nao duplicar nem sumir com botoes. */
 const TELAS_PLATAFORMA = ['atendimento','campanhas','contatos','funil','relatorios','configuracoes'];
+function ehCelularPainel() {
+  try { return window.matchMedia('(max-width: 768px)').matches; }
+  catch (e) { return window.innerWidth <= 768; }
+}
 function mostrarTela(nome) {
   if (TELAS_PLATAFORMA.indexOf(nome) === -1) nome = 'atendimento';
+  /* Celular so Atendimento: outras telas nao abrem nem carregam
+     (campanhas/contatos/funil/relatorios/configuracoes ficam no
+     computador). Rota/hash apontando pra outra volta pro Atendimento. */
+  if (ehCelularPainel() && nome !== 'atendimento') nome = 'atendimento';
   document.body.dataset.tela = nome;
   TELAS_PLATAFORMA.forEach(function(t) {
     const b = document.getElementById('menu' + t.charAt(0).toUpperCase() + t.slice(1));
@@ -7913,7 +8322,7 @@ function mostrarTela(nome) {
     const q = document.getElementById('quadroFunil');
     if (q && !q.getAttribute('src')) q.setAttribute('src', '/funil');
   }
-  if (nome === 'campanhas') carregarCampanhasTela();
+  if (nome === 'campanhas') { carregarCampanhasTela(); renderizarListasAntigasCampanha(); }
   if (nome === 'contatos') carregarContatosPlataforma();
   if (nome === 'relatorios') renderizarRelatorios();
   if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
@@ -7964,6 +8373,10 @@ function telaDoHash() {
   return TELAS_PLATAFORMA.indexOf(h) !== -1 ? h : 'atendimento';
 }
 window.addEventListener('hashchange', function() { mostrarTela(telaDoHash()); });
+window.addEventListener('resize', function() {
+  if (ehCelularPainel() && document.body.dataset.tela !== 'atendimento')
+    mostrarTela('atendimento');
+});
 function formatarTelefoneFicha(tel) {
   const d = String(tel || '');
   if (d.length === 13) return '+' + d.slice(0,2) + ' (' + d.slice(2,4) + ') ' + d.slice(4,9) + '-' + d.slice(9);
