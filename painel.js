@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-modelo-inline-3';
+const VERSAO_PAINEL = '2026-12-31-modelo-inline-4';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -1933,6 +1933,50 @@ function tokensVariaveis(texto) {
   }
   return achados;
 }
+// Variavel REAL da Meta: so {{1}} / {{nome}} colado, do jeito que a
+// estrutura aprovada devolve. Chave separada ({ { 1 } }), com espaco
+// ({{ 1 }}), largura total ou entidade e TEXTO LITERAL na Meta: o
+// campinho aparece na previa (normalizarTextoModelo), mas mandar
+// parametro por ela volta 132000. Por isso o envio segue os tokens
+// reais dos components, nunca os inventados do texto exibido.
+function tokensVariaveisReais(texto) {
+  const achados = [];
+  const re = /\{\{([A-Za-z0-9_]+)\}\}/g;
+  let m;
+  while ((m = re.exec(String(texto == null ? '' : texto))) !== null)
+    if (!achados.includes(m[1])) achados.push(m[1]);
+  // Posicional: parametros na ordem da numeracao {{1}},{{2}}..., sem
+  // inventar numero que falta no meio (a Meta espera exatamente os
+  // que estao na estrutura). Repetida = um parametro so.
+  if (achados.length && achados.every(t => /^\d+$/.test(t)))
+    achados.sort((a, b) => Number(a) - Number(b));
+  return achados;
+}
+// Estrutura de envio a partir dos components CRUS (antes de normalizar
+// e antes de qualquer sintese a partir do texto guardado).
+function estruturaEnvioModelo(componentesCrus) {
+  const comps = (Array.isArray(componentesCrus) ? componentesCrus : [])
+    .filter(c => c && typeof c === 'object');
+  const acha = t => comps.find(c => String(c.type || '').toUpperCase() === t);
+  const cab = acha('HEADER');
+  const corpo = acha('BODY');
+  const botoesComp = acha('BUTTONS');
+  const envio = { temEstrutura: comps.length > 0, cabecalho: null, corpo: null, botoes: [] };
+  if (cab) {
+    const formato = String(cab.format || 'TEXT').toUpperCase();
+    envio.cabecalho = { formato: formato,
+      tokens: formato === 'TEXT' ? tokensVariaveisReais(cab.text) : [] };
+  }
+  if (corpo) envio.corpo = { tokens: tokensVariaveisReais(corpo.text) };
+  ((botoesComp && botoesComp.buttons) || []).forEach((b, i) => {
+    const tipo = String((b && b.type) || '').toUpperCase();
+    if (tipo === 'URL')
+      envio.botoes.push({ indice: i, tipo: 'url', tokens: tokensVariaveisReais(b && b.url) });
+    else if (tipo === 'COPY_CODE')
+      envio.botoes.push({ indice: i, tipo: 'copy_code', tokens: ['codigo'] });
+  });
+  return envio;
+}
 function exemploVariavel(componente, token, indice) {
   const ex = (componente && componente.example) || {};
   const nomeados = ex.body_text_named_params || ex.header_text_named_params || [];
@@ -1943,6 +1987,7 @@ function exemploVariavel(componente, token, indice) {
   return '';
 }
 function analisarModelo(m) {
+  const envio = estruturaEnvioModelo(m.components);
   const componentes = (Array.isArray(m.components) ? m.components : [])
     .filter(c => c && typeof c === 'object')
     .map(c => Object.assign({}, c, {
@@ -2006,8 +2051,8 @@ function analisarModelo(m) {
   botoes.forEach((b, i) => {
     const tipoBotao = String(b.type || '').toUpperCase();
     if (tipoBotao === 'URL') {
-      if (!b.url && Array.isArray(b.example) && /\{\{/.test(String(b.example[0] || '')))
-        b.url = String(b.example[0]);
+      // Sem url na estrutura nao ha variavel de botao: o example e so
+      // exemplo, inventar parametro dele volta 132000.
       tokensVariaveis(b.url).forEach(token => variaveis.push({
         chave: 'button:' + i + ':' + token, componente: 'button', token: token, tipo: 'text',
         indiceBotao: i, rotulo: 'Botão "' + (b.text || 'link') + '" — parte variável do link {{' + token + '}}',
@@ -2025,10 +2070,11 @@ function analisarModelo(m) {
   });
   if (variavelExagerada && !naoSuportado)
     naoSuportado = 'Esse modelo tem variável numerada fora do normal e o painel não sabe enviar com segurança. Usa outro modelo.';
-  if (!corpo || !tokensVariaveis(corpo.text).length) {
-    // Estrutura incompleta (cache antigo ou resposta estranha da Meta):
-    // se o texto guardado tem {{n}}, ele vira o corpo e as variaveis
-    // aparecem pra preencher, em vez de o modelo ficar sem campo.
+  if (!corpo) {
+    // Sem BODY na estrutura (cache antigo ou resposta estranha): se o
+    // texto guardado tem {{n}}, ele vira o corpo pra previa/campinho.
+    // Com BODY real sem variavel, o texto guardado NAO sobrescreve o
+    // corpo: era isso que inventava parametro e voltava 132000.
     let textoSolto = normalizarTextoModelo(m.texto || m.text || '')
       .replace(/\n\n(?:\[ [^\]]* \](?:  \[ [^\]]* \])*)\s*$/, '').trim();
     if (cab && cab.text && textoSolto.startsWith(String(cab.text).trim()))
@@ -2037,8 +2083,7 @@ function analisarModelo(m) {
     if (rodapeTmp && rodapeTmp.text && textoSolto.endsWith(String(rodapeTmp.text).trim()))
       textoSolto = textoSolto.slice(0, -String(rodapeTmp.text).trim().length).replace(/\s+$/, '');
     if (textoSolto && tokensVariaveis(textoSolto).length) {
-      if (!corpo) { corpo = { type: 'BODY', text: textoSolto }; componentes.push(corpo); }
-      else if (!tokensVariaveis(corpo.text).length) corpo.text = textoSolto;
+      corpo = { type: 'BODY', text: textoSolto }; componentes.push(corpo);
       tokensVariaveis(textoSolto).forEach((token, i) => {
         if (!variaveis.some(v => v.chave === 'body:' + token))
           variaveis.push({
@@ -2048,6 +2093,28 @@ function analisarModelo(m) {
       });
     }
   }
+  // Campinho pra toda variavel do texto exibido, mesmo divergindo da
+  // estrutura real; o ENVIO (montarComponentesModelo) segue a estrutura.
+  const textoGuardado = normalizarTextoModelo(m.texto || m.text || '');
+  tokensVariaveis(textoGuardado).forEach(token => {
+    if (!variaveis.some(v => v.token === token && v.tipo === 'text'))
+      variaveis.push({ chave: 'body:' + token, componente: 'body', token: token,
+        tipo: 'text', rotulo: 'Texto {{' + token + '}}', exemplo: '' });
+  });
+  let avisoModelo = '';
+  if (envio.temEstrutura) {
+    const reais = new Set([]
+      .concat(envio.cabecalho ? envio.cabecalho.tokens : [])
+      .concat(envio.corpo ? envio.corpo.tokens : [])
+      .concat(envio.botoes.flatMap(b => b.tokens)));
+    const soNaPrevia = variaveis.filter(v => v.tipo === 'text' && !reais.has(v.token));
+    if (soNaPrevia.length)
+      avisoModelo = 'Atenção: a Meta não reconhece ' +
+        soNaPrevia.map(v => '{{' + v.token + '}}').join(', ') +
+        ' como variável desse modelo (provavelmente foi criado com as chaves separadas). ' +
+        'O envio vai sem esse preenchimento e o cliente pode receber as chaves no texto. ' +
+        'Pra corrigir de vez, recria o modelo no Gerenciador com {{1}} colado.';
+  }
   let texto = '';
   if (cab && cab.text) texto += cab.text + '\n\n';
   if (corpo && corpo.text) texto += corpo.text;
@@ -2055,7 +2122,8 @@ function analisarModelo(m) {
   if (botoes.length) texto += '\n\n' + botoes.map(b => '[ ' + (b.text || '') + ' ]').join('  ');
   return {
     nome: m.name, idioma: m.language, categoria: m.category, status: m.status,
-    texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado
+    texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado,
+    envio: envio, estruturaReal: !!m.estruturaReal, avisoModelo: avisoModelo
   };
 }
 // Modelo vindo do cache/restauracao pode ter variaveis vazias de uma
@@ -2068,8 +2136,12 @@ function reanalisarModeloGuardado(m) {
     category: m.categoria || m.category, status: m.status,
     components: Array.isArray(m.componentes) ? m.componentes
       : (Array.isArray(m.components) ? m.components : []),
-    texto: m.texto || ''
+    texto: m.texto || '', estruturaReal: !!m.estruturaReal
   });
+  // Envio guardado (capturado dos components crus da Meta) manda: os
+  // componentes do cache ja vem normalizados/sintetizados e nao servem
+  // pra rederivar o que a Meta espera.
+  if (m.envio && typeof m.envio === 'object') info.envio = m.envio;
   return Object.assign({}, m, info, { nome: info.nome || m.nome });
 }
 // ===== CACHE PERSISTENTE DAS CONSULTAS DE GERENCIAMENTO DA META =====
@@ -2251,7 +2323,7 @@ async function consultarModelosMeta() {
         url = proxima && String(proxima).startsWith('https://graph.facebook.com/') ? proxima : '';
         if (url && pagina === 49) truncado = true;
       }
-      cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo),
+      cacheModelos = { ts: Date.now(), lista: todos.map(m => analisarModelo(Object.assign({}, m, { estruturaReal: true }))),
         tentativa: cacheModelos.tentativa, pausaAte: 0, erro: '', falhas: 0, aguardarAte: 0,
         truncado: truncado };
       avisoModelosMeta = truncado ? { texto: 'A lista de modelos e muito grande e pode estar incompleta (' +
@@ -2328,6 +2400,15 @@ async function buscarModelosMeta(forcar) {
     throw erro;
   }
   const temCache = cacheModelos.lista.length > 0;
+  // Cache de versao antiga (sem estrutura real capturada): os
+  // componentes guardados podem ter corpo sintetizado/normalizado e
+  // o envio montava parametro errado (132000). Refresca da Meta uma
+  // vez, respeitando pausa/limite; se falhar, segue com o cache.
+  if (temCache && !forcar && process.env.WABA_ID &&
+      cacheModelos.lista.some(m => !m.estruturaReal) &&
+      agora >= cacheModelos.pausaAte && agora >= (cacheModelos.aguardarAte || 0) &&
+      agora - cacheModelos.tentativa >= 2 * 60 * 1000)
+    return consultarModelosMeta();
   if (temCache && !forcar) {
     // Abertura da pagina/envio: usa o cache guardado, mesmo vencido, sem
     // consultar a Meta. Vencido, renova em segundo plano com calma: no
@@ -2432,58 +2513,122 @@ function montarComponentesModelo(info, valores) {
     erro.status = 400;
     throw erro;
   }
-  const faltando = info.variaveis.filter(v => !String(valores[v.chave] || '').trim());
+  // Valor pela numeracao: chave exata do componente; se o campinho da
+  // previa estava em outro componente (texto exibido divergindo da
+  // estrutura real), aproveita o valor dele pelo mesmo {{n}}.
+  const valorPara = (prefixo, token) => {
+    const candidatos = [prefixo + ':' + token, 'body:' + token,
+      'header:' + token, String(token)];
+    for (const chave of candidatos)
+      if (valores[chave] != null && String(valores[chave]).trim() !== '')
+        return String(valores[chave]).trim();
+    const botao = Object.keys(valores).find(k =>
+      /^button:\d+:/.test(k) && k.split(':')[2] === String(token) &&
+      String(valores[k]).trim() !== '');
+    return botao ? String(valores[botao]).trim() : '';
+  };
   const components = [];
+  const faltando = [];
   const cab = info.componentes.find(c => c.type === 'HEADER');
-  if (cab) {
-    const formato = String(cab.format || 'TEXT').toUpperCase();
-    if (formato === 'TEXT') {
-      const tokens = tokensVariaveis(cab.text);
-      if (tokens.length) components.push({
-        type: 'header',
-        parameters: tokens.map(t => parametroTextoModelo(t, String(valores['header:' + t] || '').trim()))
-      });
-    } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
-      const tipo = formato.toLowerCase();
-      const valor = String(valores['header:midia'] || '').trim();
-      if (valor) {
-        // 'id:123' = foto escolhida do aparelho e ja subida pra Meta;
-        // 'https://...' = link colado; outro texto = id cru (compatibilidade).
-        const midia = /^https?:\/\//i.test(valor) ? { link: valor }
-          : { id: valor.replace(/^id:/i, '') };
-        if (tipo === 'document')
-          midia.filename = String(valores['header:midia:nome'] || '').trim() ||
-            (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
-        components.push({ type: 'header', parameters: [{ type: tipo, [tipo]: midia }] });
-      }
-    }
-  }
   const corpo = info.componentes.find(c => c.type === 'BODY') ||
     info.componentes.find(c => !['HEADER', 'FOOTER', 'BUTTONS'].includes(c.type) && c.text && tokensVariaveis(c.text).length);
-  if (corpo) {
-    const tokens = tokensVariaveis(corpo.text);
-    if (tokens.length) components.push({
-      type: 'body',
-      parameters: tokens.map(t => parametroTextoModelo(t, String(valores['body:' + t] || '').trim()))
+  const envio = info.envio && info.envio.temEstrutura ? info.envio : null;
+  if (envio) {
+    // ESTRUTURA REAL manda: quantidade/ordem/componente exatamente os
+    // da Meta, sem duplicar repetida e sem inventar numero que falta.
+    if (envio.cabecalho) {
+      const formato = envio.cabecalho.formato;
+      if (formato === 'TEXT') {
+        const tokens = envio.cabecalho.tokens || [];
+        tokens.forEach(t => { if (!valorPara('header', t))
+          faltando.push({ chave: 'header:' + t, rotulo: 'Cabeçalho {{' + t + '}}' }); });
+        if (tokens.length) components.push({ type: 'header',
+          parameters: tokens.map(t => parametroTextoModelo(t, valorPara('header', t))) });
+      } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+        const tipo = formato.toLowerCase();
+        const valor = String(valores['header:midia'] || '').trim();
+        if (!valor) faltando.push({ chave: 'header:midia',
+          rotulo: (tipo === 'image' ? 'Foto' : tipo === 'video' ? 'Vídeo' : 'Documento') + ' do cabeçalho' });
+        else {
+          const midia = /^https?:\/\//i.test(valor) ? { link: valor }
+            : { id: valor.replace(/^id:/i, '') };
+          if (tipo === 'document')
+            midia.filename = String(valores['header:midia:nome'] || '').trim() ||
+              (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
+          components.push({ type: 'header', parameters: [{ type: tipo, [tipo]: midia }] });
+        }
+      }
+    }
+    if (envio.corpo) {
+      const tokens = envio.corpo.tokens || [];
+      tokens.forEach(t => { if (!valorPara('body', t))
+        faltando.push({ chave: 'body:' + t, rotulo: 'Texto {{' + t + '}}' }); });
+      if (tokens.length) components.push({ type: 'body',
+        parameters: tokens.map(t => parametroTextoModelo(t, valorPara('body', t))) });
+    }
+    (envio.botoes || []).forEach(b => {
+      if (b.tipo === 'url') {
+        const tokens = b.tokens || [];
+        tokens.forEach(t => { if (!valorPara('button:' + b.indice, t))
+          faltando.push({ chave: 'button:' + b.indice + ':' + t,
+            rotulo: 'Botão — parte variável do link {{' + t + '}}' }); });
+        if (tokens.length) components.push({ type: 'button', sub_type: 'url',
+          index: String(b.indice),
+          parameters: tokens.map(t => ({ type: 'text',
+            text: valorPara('button:' + b.indice, t) })) });
+      } else if (b.tipo === 'copy_code') {
+        const valor = valorPara('button:' + b.indice, 'codigo');
+        if (!valor) faltando.push({ chave: 'button:' + b.indice + ':codigo',
+          rotulo: 'Botão — código do cupom' });
+        else components.push({ type: 'button', sub_type: 'copy_code',
+          index: String(b.indice),
+          parameters: [{ type: 'coupon_code', coupon_code: valor }] });
+      }
+    });
+  } else {
+    // Sem estrutura (so texto guardado): deriva do texto, como antes.
+    faltando.push(...info.variaveis.filter(v => !String(valores[v.chave] || '').trim()));
+    if (cab) {
+      const formato = String(cab.format || 'TEXT').toUpperCase();
+      if (formato === 'TEXT') {
+        const tokens = tokensVariaveis(cab.text);
+        if (tokens.length) components.push({ type: 'header',
+          parameters: tokens.map(t => parametroTextoModelo(t, valorPara('header', t))) });
+      } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+        const tipo = formato.toLowerCase();
+        const valor = String(valores['header:midia'] || '').trim();
+        if (valor) {
+          const midia = /^https?:\/\//i.test(valor) ? { link: valor }
+            : { id: valor.replace(/^id:/i, '') };
+          if (tipo === 'document')
+            midia.filename = String(valores['header:midia:nome'] || '').trim() ||
+              (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
+          components.push({ type: 'header', parameters: [{ type: tipo, [tipo]: midia }] });
+        }
+      }
+    }
+    if (corpo) {
+      const tokens = tokensVariaveis(corpo.text);
+      if (tokens.length) components.push({ type: 'body',
+        parameters: tokens.map(t => parametroTextoModelo(t, valorPara('body', t))) });
+    }
+    const botoesComp = info.componentes.find(c => c.type === 'BUTTONS');
+    ((botoesComp && botoesComp.buttons) || []).forEach((b, i) => {
+      const tipoBotao = String(b.type || '').toUpperCase();
+      if (tipoBotao === 'URL') {
+        const tokens = tokensVariaveis(b.url);
+        if (tokens.length) components.push({ type: 'button', sub_type: 'url',
+          index: String(i),
+          parameters: tokens.map(t => ({ type: 'text',
+            text: valorPara('button:' + i, t) })) });
+      } else if (tipoBotao === 'COPY_CODE') {
+        const valor = String(valores['button:' + i + ':codigo'] || '').trim();
+        if (valor) components.push({ type: 'button', sub_type: 'copy_code',
+          index: String(i),
+          parameters: [{ type: 'coupon_code', coupon_code: valor }] });
+      }
     });
   }
-  const botoesComp = info.componentes.find(c => c.type === 'BUTTONS');
-  ((botoesComp && botoesComp.buttons) || []).forEach((b, i) => {
-    const tipoBotao = String(b.type || '').toUpperCase();
-    if (tipoBotao === 'URL') {
-      const tokens = tokensVariaveis(b.url);
-      if (tokens.length) components.push({
-        type: 'button', sub_type: 'url', index: String(i),
-        parameters: tokens.map(t => ({ type: 'text', text: String(valores['button:' + i + ':' + t] || '').trim() }))
-      });
-    } else if (tipoBotao === 'COPY_CODE') {
-      const valor = String(valores['button:' + i + ':codigo'] || '').trim();
-      if (valor) components.push({
-        type: 'button', sub_type: 'copy_code', index: String(i),
-        parameters: [{ type: 'coupon_code', coupon_code: valor }]
-      });
-    }
-  });
   let textoFinal = '';
   if (cab && cab.text) textoFinal += substituirVariaveis(cab.text, valores, 'header') + '\n\n';
   if (corpo && corpo.text) textoFinal += substituirVariaveis(corpo.text, valores, 'body');
@@ -3698,7 +3843,7 @@ const SCRIPT_SINO = `<script>
     var b = document.createElement('button');
     b.id = 'btnAguardando';
     b.textContent = 'Aguardando resposta (0)';
-    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#dcf8c6;color:#14532d;border:1px solid #25d366;font-weight:bold;text-align:left';
+    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db;font-weight:bold;text-align:left';
     b.onclick = function() {
       destravarAudio();
       if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
@@ -3723,9 +3868,19 @@ const SCRIPT_SINO = `<script>
     b.title = temFiltroVisao
       ? lista.length + ' aguardando neste filtro (busca/etiqueta); ' + totalAguardando + ' no total, igual ao badge do menu e ao relatório'
       : totalAguardando + ' aguardando no total, igual ao badge do menu e ao relatório';
-    b.style.background = filtrando ? '#16a34a' : (lista.length ? '#dcf8c6' : '#eef7f0');
-    b.style.color = filtrando ? '#fff' : '#14532d';
-    b.style.borderColor = lista.length ? '#25d366' : '#a7d7b5';
+    // Verde SO com alguem aguardando: com zero fica normal/discreto,
+    // sem fundo verde e sem bolinha verde (pedido do Guaraci).
+    var temAguardando = totalAguardando > 0;
+    b.style.background = !temAguardando ? '#f3f4f6'
+      : filtrando ? '#16a34a' : '#dcf8c6';
+    b.style.color = !temAguardando ? '#4b5563'
+      : filtrando ? '#fff' : '#14532d';
+    b.style.borderColor = temAguardando ? '#25d366' : '#d1d5db';
+    var bolinha = b.querySelector('.qtdAguardando');
+    if (bolinha) {
+      bolinha.style.background = temAguardando ? '#16a34a' : '#e5e7eb';
+      bolinha.style.color = temAguardando ? '#fff' : '#4b5563';
+    }
   }
   window.atualizarBotaoAguardando = atualizarSino;
   atualizarStatusNotificacaoPC();
@@ -13252,8 +13407,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #listaFiltro,#listaFiltroSub10{margin-top:6px}
 #busca{width:100%;box-sizing:border-box;margin-top:10px;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:11px 14px;font-size:16px}
 #busca:focus{background:#fff;border-color:#dc2626;outline:none}
-#btnAguardando{width:100%;box-sizing:border-box;background:#dcf8c6;color:#14532d;border:1px solid #25d366!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
-.qtdAguardando{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;margin-left:4px;border-radius:999px;background:#16a34a;color:#fff;font-size:13px;font-weight:800;vertical-align:middle}
+#btnAguardando{width:100%;box-sizing:border-box;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
+.qtdAguardando{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;margin-left:4px;border-radius:999px;background:#e5e7eb;color:#4b5563;font-size:13px;font-weight:800;vertical-align:middle}
 #qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
 #coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:8px 14px!important;gap:8px!important;background:#fff}
 #btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
@@ -13680,7 +13835,7 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 /* ===== Acabamento 30/12: lista livre, espera discreta, estado vazio limpo ===== */
 .pontoEspera{width:10px;height:10px;border-radius:50%;background:#16a34a;flex-shrink:0;margin-top:8px;margin-left:6px}
 .esperaAguardando{color:#15803d!important;font-weight:600!important}
-#btnAguardando{border-color:#25d366!important;padding:8px 12px!important;font-size:13px!important;margin-bottom:8px!important}
+#btnAguardando{border-color:#d1d5db!important;padding:8px 12px!important;font-size:13px!important;margin-bottom:8px!important}
 #filtroEtiqueta{padding:10px 12px 8px!important}
 #filtroBtn,#filtroSub10Btn{padding:8px 12px!important;font-size:13.5px!important}
 #busca{margin-top:8px!important;padding:9px 12px!important}
@@ -13925,9 +14080,23 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <div class="cartaoTela"><h2>Contatos do painel</h2>
 <p>Importar uma planilha CSV (colunas <b>nome</b> e <b>telefone</b>, separador vírgula ou ponto e vírgula) só cadastra os contatos aqui — <b>nenhuma mensagem é enviada</b> na importação.</p>
 <div class="barraContatos">
+<button class="botaoTela" id="btnAdicionarContato" onclick="alternarFormularioContato()">Adicionar contato</button>
 <button class="botaoTela" id="btnImportarContatos" onclick="document.getElementById('arquivoContatosCsv').click()">Importar CSV</button>
 <input type="file" id="arquivoContatosCsv" accept=".csv,.txt,text/csv" style="display:none" onchange="importarContatosCsv(this)">
 <a class="botaoTela secundario botaoExportar" href="/api/contatos/exportar.csv" download="contatos-vivaz.csv">Exportar CSV</a>
+</div>
+<div id="formularioContato" style="display:none;margin:10px 0;padding:12px;border:1px solid #e5e7eb;border-radius:10px">
+<div style="font-weight:700;margin-bottom:8px">Adicionar contato</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<input id="novoContatoNome" class="campoCampanha" style="flex:1;min-width:180px" placeholder="Nome do contato" maxlength="120">
+<input id="novoContatoTelefone" class="campoCampanha" style="flex:1;min-width:180px" placeholder="WhatsApp com DDD, ex.: (11) 99999-9999" inputmode="tel" oninput="mascararTelefoneContato(this)">
+<select id="novoContatoEtiqueta" class="campoCampanha" style="flex:1;min-width:160px"></select>
+</div>
+<div id="novoContatoAviso" style="font-size:13px;margin-top:8px"></div>
+<div style="display:flex;gap:8px;margin-top:10px">
+<button class="botaoTela" id="btnSalvarContato" style="margin:0" onclick="salvarNovoContato()">Salvar contato</button>
+<button class="botaoTela secundario" style="margin:0" onclick="alternarFormularioContato(false)">Cancelar</button>
+</div>
 </div>
 <div id="relatorioImportacao"></div>
 <input id="buscaContatos" placeholder="Buscar pelo nome, número ou interesse" oninput="renderizarContatos()">
@@ -14551,14 +14720,14 @@ if(!corpo)corpo=comps.find(function(c){const t=String(c.type||'').toUpperCase();
 return t!=='HEADER'&&t!=='FOOTER'&&t!=='BUTTONS'&&c.text&&tokensTextoModelo(c.text).length})||
 comps.find(function(c){const t=String(c.type||'').toUpperCase();
 return t!=='HEADER'&&t!=='FOOTER'&&t!=='BUTTONS'&&c.text});
-if((!corpo||!tokensTextoModelo(corpo.text).length)&&m&&m.texto&&tokensTextoModelo(m.texto).length){
+if(!corpo&&m&&m.texto&&tokensTextoModelo(m.texto).length){
 let textoSolto=String(m.texto).replace(/\\n\\n(?:\\[ [^\\]]* \\](?:  \\[ [^\\]]* \\])*)\\s*$/,'').trim();
 if(cab&&cab.text&&textoSolto.indexOf(String(cab.text).trim())===0)
 textoSolto=textoSolto.slice(String(cab.text).trim().length).replace(/^\\s+/,'');
 if(rodape&&rodape.text&&textoSolto.slice(-String(rodape.text).trim().length)===String(rodape.text).trim())
 textoSolto=textoSolto.slice(0,-String(rodape.text).trim().length).replace(/\\s+$/,'');
 if(textoSolto&&tokensTextoModelo(textoSolto).length){
-if(!corpo)corpo={type:'BODY',text:textoSolto};else corpo=Object.assign({},corpo,{text:textoSolto})}}
+corpo={type:'BODY',text:textoSolto}}}
 return{cab:cab,corpo:corpo,rodape:rodape,botoes:botoes}}
 function normalizarTextoModelo(texto){return String(texto==null?'':texto)
 .replace(/&amp;#(123|125);/gi,function(m,n){return n==='123'?'{':'}'})
@@ -14592,7 +14761,7 @@ rotulo:(tipo==='image'?'Foto':tipo==='video'?'Vídeo':'Documento')+' do cabeçal
 if(c.corpo)tokensTextoModelo(c.corpo.text).forEach(function(t){
 poe({chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''})});
 ((c.botoes&&c.botoes.buttons)||[]).forEach(function(b,i){const tb=String(b.type||'').toUpperCase();
-if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(b.example[0]||''))?String(b.example[0]):'');
+if(tb==='URL'){const url=b.url||'';
 tokensTextoModelo(url).forEach(function(t){poe({chave:'button:'+i+':'+t,componente:'button',token:t,tipo:'text',indiceBotao:i,rotulo:'Botão "'+(b.text||'link')+'" — parte variável do link {{'+t+'}}',exemplo:''})})}
 else if(tb==='COPY_CODE')poe({chave:'button:'+i+':codigo',componente:'button',token:'codigo',tipo:'coupon_code',indiceBotao:i,rotulo:'Botão "'+(b.text||'copiar código')+'" — código do cupom',exemplo:''})});
 (m.variaveis||[]).forEach(poe);
@@ -14663,6 +14832,7 @@ let html='<div class="tituloVariaveis"><button type="button" class="fecharAreaMo
 if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSuportado)+'</div>';
 else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
 else html+='<div style="font-size:13px;color:#667781;margin-bottom:4px">Preenche direto nos campinhos dentro do texto:</div>';
+if(m.avisoModelo)html+='<div style="color:#8a5a00;background:#fff4d6;border-radius:8px;padding:8px;font-size:13px;margin:4px 0">⚠️ '+esc(m.avisoModelo)+'</div>';
 vars.forEach(function(v,i){
 if(v.tipo!=='image'&&v.tipo!=='video'&&v.tipo!=='document')return;
 const est=midiaModeloEscolhida[prefixo];
@@ -14688,7 +14858,7 @@ if(c.rodape&&c.rodape.text)previa+='<div class="rodapeModeloPrevia">'+textoComCa
 const botoes=(c.botoes&&c.botoes.buttons)||[];
 if(botoes.length){let botoesHtml='';
 botoes.forEach(function(b,i){const tb=String(b.type||'').toUpperCase();let extra='';
-if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(b.example[0]||''))?String(b.example[0]):'');
+if(tb==='URL'){const url=b.url||'';
 if(tokensTextoModelo(url).length)extra='<div class="linkBotaoModelo">'+textoComCampos(url,function(t){return 'button:'+i+':'+t})+'</div>'}
 else if(tb==='COPY_CODE'){const v=porChave['button:'+i+':codigo'];
 if(v)extra='<div class="linkBotaoModelo">'+campoInline(v)+'</div>'}
@@ -15103,8 +15273,9 @@ const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.lengt
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
-let selo=idx!==undefined?'<br><span class="etiqueta" style="background:'+CORES[idx]+';color:'+corTextoSobreFundo(CORES[idx])+'">'+esc(nomes[idx])+'</span>':'';
-if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="background:'+CORES[cacheSub[c.telefone]]+';color:'+corTextoSobreFundo(CORES[cacheSub[c.telefone]])+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+let selo=idx!==undefined?'<div style="margin-top:1px;line-height:1.1"><span class="etiqueta" style="margin-top:2px;background:'+CORES[idx]+';color:'+corTextoSobreFundo(CORES[idx])+'">'+esc(nomes[idx])+'</span>':'';
+if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="margin-top:2px;background:'+CORES[cacheSub[c.telefone]]+';color:'+corTextoSobreFundo(CORES[cacheSub[c.telefone]])+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+if(idx!==undefined)selo+='</div>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
 const vistoAteItem=Math.max(lidas[c.telefone]||0,vistoAteConversa(c));
@@ -16683,6 +16854,107 @@ function mostrarRelatorioImportacao(d) {
   }
   caixa.innerHTML = html;
   caixa.style.display = 'block';
+}
+
+/* Adicionar contato manual: mesmo caminho da ficha (POST /api/ficha),
+   que cria/atualiza por telefone sem duplicar. Etiqueta opcional pelo
+   mesmo endpoint das conversas. Nenhuma mensagem e enviada. */
+function alternarFormularioContato(abrir) {
+  const caixa = document.getElementById('formularioContato');
+  if (!caixa) return;
+  const mostrar = abrir !== undefined ? abrir : caixa.style.display === 'none';
+  caixa.style.display = mostrar ? 'block' : 'none';
+  if (mostrar) {
+    const sel = document.getElementById('novoContatoEtiqueta');
+    if (sel) {
+      let opcoes = '<option value="">Sem etiqueta</option>';
+      nomesEtiquetas().forEach(function(n, i) { opcoes += '<option value="' + i + '">' + esc(n) + '</option>'; });
+      sel.innerHTML = opcoes;
+    }
+    const nome = document.getElementById('novoContatoNome');
+    if (nome) nome.focus();
+  }
+}
+function mascararTelefoneContato(campo) {
+  let d = campo.value.replace(/\D/g, '');
+  if ((d.length === 12 || d.length === 13) && d.indexOf('55') === 0) d = d.slice(2);
+  d = d.slice(0, 11);
+  campo.value = d.length <= 2 ? d
+    : d.length <= 6 ? '(' + d.slice(0, 2) + ') ' + d.slice(2)
+    : d.length <= 10 ? '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6)
+    : '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+  const btn = document.getElementById('btnSalvarContato');
+  if (btn) { delete btn.dataset.confirmado; btn.textContent = 'Salvar contato'; }
+}
+function normalizarTelefoneContato(bruto) {
+  let d = String(bruto || '').replace(/\D/g, '');
+  if (d.indexOf('00') === 0) d = d.slice(2);
+  if (d.length === 10 || d.length === 11) d = '55' + d;
+  if (d.length !== 12 && d.length !== 13) return { erro: 'confere o DDD e o número (ex.: (11) 99999-9999)' };
+  if (d.indexOf('55') !== 0) return { erro: 'só números do Brasil, com DDD' };
+  const ddds = '11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99'.split(' ');
+  if (ddds.indexOf(d.slice(2, 4)) < 0) return { erro: 'DDD inválido (' + d.slice(2, 4) + ')' };
+  const assinante = d.slice(4);
+  if (assinante.length === 9 && assinante[0] !== '9') return { erro: 'celular de 9 dígitos precisa começar com 9' };
+  if (assinante.length === 8 && !/^[2-5]/.test(assinante)) return { erro: 'fixo de 8 dígitos precisa começar de 2 a 5' };
+  return { telefone: d };
+}
+async function salvarNovoContato() {
+  const nomeEl = document.getElementById('novoContatoNome');
+  const telEl = document.getElementById('novoContatoTelefone');
+  const etiqEl = document.getElementById('novoContatoEtiqueta');
+  const aviso = document.getElementById('novoContatoAviso');
+  const btn = document.getElementById('btnSalvarContato');
+  const nome = (nomeEl ? nomeEl.value : '').trim();
+  const norm = normalizarTelefoneContato(telEl ? telEl.value : '');
+  const mostrarAviso = function(texto, cor) {
+    if (aviso) { aviso.textContent = texto; aviso.style.color = cor || '#b3261e'; }
+  };
+  if (!nome) { mostrarAviso('Escreve o nome do contato.'); if (nomeEl) nomeEl.focus(); return; }
+  if (norm.erro) { mostrarAviso('Telefone inválido: ' + norm.erro + '.'); if (telEl) telEl.focus(); return; }
+  const existente = (contatosPlataforma || []).find(function(c) { return c.telefone === norm.telefone; }) ||
+    (typeof listaAtual !== 'undefined' ? listaAtual.find(function(c) { return c.telefone === norm.telefone; }) : null);
+  if (existente && btn && btn.dataset.confirmado !== norm.telefone) {
+    btn.dataset.confirmado = norm.telefone;
+    btn.textContent = 'Atualizar contato existente';
+    mostrarAviso('⚠️ Esse telefone já existe no painel' +
+      (existente.nome && existente.nome !== norm.telefone ? ' como "' + existente.nome + '"' : '') +
+      '. Não vou duplicar: clica de novo pra atualizar o nome' +
+      (etiqEl && etiqEl.value !== '' ? ' e a etiqueta' : '') + '.', '#8a5a00');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Salvando...'; }
+  try {
+    const r = await fetchComTimeoutPainel('/api/ficha', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ telefone: norm.telefone, nome: nome }) },
+      20000, 'salvar o contato');
+    const d = await r.json().catch(function() { return {}; });
+    if (!r.ok || d.erro) throw new Error(d.erro || 'não consegui salvar o contato');
+    if (etiqEl && etiqEl.value !== '') {
+      const idx = Number(etiqEl.value);
+      const re = await fetchComTimeoutPainel('/api/etiquetas/conversa', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ telefone: norm.telefone, etiqueta: idx }) },
+        20000, 'salvar a etiqueta');
+      const de = await re.json().catch(function() { return {}; });
+      if (!re.ok || de.erro) throw new Error('Contato salvo, mas a etiqueta não: ' + (de.erro || 'erro'));
+      cacheMapa[norm.telefone] = idx;
+      if (typeof backupEtiquetasLocal === 'function') backupEtiquetasLocal();
+    }
+    mostrarAviso('✅ Contato ' + (existente ? 'atualizado' : 'adicionado') + ': ' + nome +
+      ' (' + formatarTelefoneFicha(norm.telefone) + '). Nenhuma mensagem foi enviada.', '#15803d');
+    if (nomeEl) nomeEl.value = '';
+    if (telEl) telEl.value = '';
+    if (etiqEl) etiqEl.value = '';
+    contatosPlataforma = null;
+    await carregarContatosPlataforma();
+    if (typeof carregarLista === 'function') carregarLista();
+  } catch (e) {
+    mostrarAviso('⚠️ ' + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; delete btn.dataset.confirmado; btn.textContent = 'Salvar contato'; }
+  }
 }
 async function importarContatosCsv(input) {
   const arq = input.files && input.files[0];
