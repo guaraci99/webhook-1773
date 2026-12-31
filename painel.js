@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-tudo5-1';
+const VERSAO_PAINEL = '2026-12-31-modelo-inline-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -1930,7 +1930,13 @@ function exemploVariavel(componente, token, indice) {
   return '';
 }
 function analisarModelo(m) {
-  const componentes = Array.isArray(m.components) ? m.components : [];
+  const componentes = (Array.isArray(m.components) ? m.components : [])
+    .filter(c => c && typeof c === 'object')
+    .map(c => Object.assign({}, c, { type: String(c.type || '').toUpperCase() }));
+  const botoesNorm = componentes.find(c => c.type === 'BUTTONS');
+  if (botoesNorm) botoesNorm.buttons = (Array.isArray(botoesNorm.buttons) ? botoesNorm.buttons : [])
+    .filter(b => b && typeof b === 'object')
+    .map(b => Object.assign({}, b, { type: String(b.type || '').toUpperCase() }));
   // Variavel posicional absurda ({{99999999}}): modelo corrompido nao
   // vira lista gigante nem envio errado; fica marcado nao suportado.
   const variavelExagerada = componentes.some(c => {
@@ -1942,7 +1948,7 @@ function analisarModelo(m) {
     });
   });
   const cab = componentes.find(c => c.type === 'HEADER');
-  const corpo = componentes.find(c => c.type === 'BODY');
+  let corpo = componentes.find(c => c.type === 'BODY');
   const rodape = componentes.find(c => c.type === 'FOOTER');
   const botoesComp = componentes.find(c => c.type === 'BUTTONS');
   const variaveis = [];
@@ -1979,6 +1985,8 @@ function analisarModelo(m) {
   botoes.forEach((b, i) => {
     const tipoBotao = String(b.type || '').toUpperCase();
     if (tipoBotao === 'URL') {
+      if (!b.url && Array.isArray(b.example) && /\{\{/.test(String(b.example[0] || '')))
+        b.url = String(b.example[0]);
       tokensVariaveis(b.url).forEach(token => variaveis.push({
         chave: 'button:' + i + ':' + token, componente: 'button', token: token, tipo: 'text',
         indiceBotao: i, rotulo: 'Botão "' + (b.text || 'link') + '" — parte variável do link {{' + token + '}}',
@@ -1996,6 +2004,21 @@ function analisarModelo(m) {
   });
   if (variavelExagerada && !naoSuportado)
     naoSuportado = 'Esse modelo tem variável numerada fora do normal e o painel não sabe enviar com segurança. Usa outro modelo.';
+  if (!corpo && !variaveis.length) {
+    // Estrutura incompleta (cache antigo ou resposta estranha da Meta):
+    // se o texto guardado tem {{n}}, ele vira o corpo e as variaveis
+    // aparecem pra preencher, em vez de o modelo ficar sem campo.
+    const textoSolto = String(m.texto || m.text || '')
+      .replace(/\n\n(?:\[ [^\]]* \](?:  \[ [^\]]* \])*)\s*$/, '').trim();
+    if (textoSolto && tokensVariaveis(textoSolto).length) {
+      corpo = { type: 'BODY', text: textoSolto };
+      componentes.push(corpo);
+      tokensVariaveis(textoSolto).forEach((token, i) => variaveis.push({
+        chave: 'body:' + token, componente: 'body', token: token, tipo: 'text',
+        rotulo: 'Texto {{' + token + '}}', exemplo: ''
+      }));
+    }
+  }
   let texto = '';
   if (cab && cab.text) texto += cab.text + '\n\n';
   if (corpo && corpo.text) texto += corpo.text;
@@ -2005,6 +2028,20 @@ function analisarModelo(m) {
     nome: m.name, idioma: m.language, categoria: m.category, status: m.status,
     texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado
   };
+}
+// Modelo vindo do cache/restauracao pode ter variaveis vazias de uma
+// versao antiga: reanalisa a partir dos componentes/texto guardados pra
+// TODO modelo com {{n}} ter campo de preenchimento, inclusive os novos.
+function reanalisarModeloGuardado(m) {
+  if (!m || typeof m !== 'object') return m;
+  const info = analisarModelo({
+    name: m.nome || m.name, language: m.idioma || m.language,
+    category: m.categoria || m.category, status: m.status,
+    components: Array.isArray(m.componentes) ? m.componentes
+      : (Array.isArray(m.components) ? m.components : []),
+    texto: m.texto || ''
+  });
+  return Object.assign({}, m, info, { nome: info.nome || m.nome });
 }
 // ===== CACHE PERSISTENTE DAS CONSULTAS DE GERENCIAMENTO DA META =====
 // Erro 80007/80008 = limite de consultas de gerenciamento da conta
@@ -2130,9 +2167,7 @@ function garantirCacheModelosPersistente() {
             ts: tsCacheMetaPassado(guardado.ts),
             lista: guardado.lista
               .filter(m => m && typeof m === 'object' && m.nome)
-              .map(m => Object.assign({}, m, {
-                variaveis: Array.isArray(m.variaveis) ? m.variaveis : [],
-                componentes: Array.isArray(m.componentes) ? m.componentes : [] })),
+              .map(reanalisarModeloGuardado),
             tentativa: tsCacheMetaPassado(guardado.tentativa),
             pausaAte: tsCacheMetaPausa(guardado.pausaAte), erro: guardado.erro || '',
             falhas: guardado.falhas || 0, aguardarAte: tsCacheMetaPausa(guardado.aguardarAte),
@@ -11019,7 +11054,7 @@ async function reaplicarFotoAposRestauracao(foto, geradoEmTsBackup) {
   if (foto.cacheModelosFoto) {
     const f = foto.cacheModelosFoto;
     if ((f.ts || 0) >= (cacheModelos.ts || 0) && f.lista && f.lista.length)
-      cacheModelos.lista = f.lista;
+      cacheModelos.lista = (f.lista || []).map(reanalisarModeloGuardado);
     cacheModelos.ts = Math.max(cacheModelos.ts || 0, f.ts || 0);
     cacheModelos.pausaAte = Math.max(cacheModelos.pausaAte || 0, f.pausaAte || 0);
     cacheModelos.aguardarAte = Math.max(cacheModelos.aguardarAte || 0, f.aguardarAte || 0);
@@ -13257,6 +13292,16 @@ button{padding:10px 16px;border:0;border-radius:8px;background:#dc2626;color:#ff
 .caixaVariaveisModelo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
 .caixaVariaveisModelo input:focus{outline:none;border-color:#dc2626;box-shadow:0 0 0 2px #ffe4e6}
 .previaVariaveis{background:#ffe4e6;color:#111b21;border-radius:10px;border-top-right-radius:0;padding:12px;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(40dvh,360px);overflow-y:auto;font-size:14px;line-height:1.45}
+.modeloInline{line-height:2.1}
+.caixaVariaveisModelo input.campoInlineModelo,#variaveisModeloCampanha input.campoInlineModelo,#variaveisModeloDisparo input.campoInlineModelo{display:inline-block;width:auto;max-width:100%;box-sizing:border-box;padding:4px 8px;margin:2px 1px;border:1.5px solid #dc2626;border-radius:8px;background:#fff;color:#111b21;vertical-align:middle}
+input.campoInlineModelo:focus{outline:none;border-color:#b91c1c;box-shadow:0 0 0 2px #fecdd3}
+input.campoInlineModelo::placeholder{color:#b91c1c;opacity:.65}
+.cabecalhoModeloPrevia{font-weight:700;margin-bottom:6px}
+.rodapeModeloPrevia{color:#667781;font-size:13px;margin-top:8px}
+.botoesModeloPrevia{margin-top:10px;display:flex;flex-wrap:wrap;gap:8px}
+.botaoModeloPrevia{background:#fff;border:1px solid #fda4af;border-radius:10px;padding:6px 10px;color:#b91c1c;font-weight:600}
+.linkBotaoModelo{font-weight:400;color:#3b4a54;font-size:13px;overflow-wrap:anywhere}
+.extrasModelo{margin-top:8px}
 #variaveisModeloDisparo{display:none;margin-top:10px;background:#fff;border:2px solid #dc2626;border-radius:12px;padding:12px}
 #variaveisModeloDisparo .tituloVariaveis{font-weight:700;font-size:13px;color:#b91c1c;margin-bottom:8px}
 #variaveisModeloDisparo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
@@ -14466,37 +14511,91 @@ if(!bruto)return 'tudo bem';const primeiro=bruto.split(/\\s+/)[0].replace(/[^\\p
 return primeiro?primeiro.charAt(0).toUpperCase()+primeiro.slice(1).toLowerCase():'tudo bem'}
 function substituirTextoModelo(texto,valores,prefixo){return String(texto||'').replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g,function(inteiro,token){
 const v=valores[prefixo+':'+token];return v?v:inteiro})}
+function componentesModelo(m){const comps=(m&&m.componentes)||[];
+function acha(t){return comps.find(function(c){return String(c.type||'').toUpperCase()===t})}
+let cab=acha('HEADER'),corpo=acha('BODY'),rodape=acha('FOOTER'),botoes=acha('BUTTONS');
+if(!corpo&&m&&m.texto&&/\\{\\{/.test(m.texto)&&!((m.variaveis||[]).length))
+corpo={type:'BODY',text:String(m.texto).replace(/\\n\\n(?:\\[ [^\\]]* \\](?:  \\[ [^\\]]* \\])*)\\s*$/,'')};
+return{cab:cab,corpo:corpo,rodape:rodape,botoes:botoes}}
+function tokensTextoModelo(texto){const achados=[];const re=/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g;let mm;
+while((mm=re.exec(String(texto||'')))!==null)if(achados.indexOf(mm[1])<0)achados.push(mm[1]);
+if(achados.length&&achados.every(function(t){return /^\\d+$/.test(t)})){
+const maior=Math.max.apply(null,achados.map(Number));
+if(maior<=100)return Array.from({length:maior},function(_,i){return String(i+1)})}
+return achados}
+/* TODA variavel do modelo aparece pra preencher: deriva do texto dos
+   componentes (cabecalho, corpo, botao) mesmo se a lista de variaveis
+   vier vazia/incompleta, e vale pra modelo novo que aparecer depois. */
+function variaveisDoModelo(m){const vars=[],vistas={},existentes={};
+(m.variaveis||[]).forEach(function(v){existentes[v.chave]=v});
+function poe(v){if(vistas[v.chave])return;vistas[v.chave]=1;const ex=existentes[v.chave];
+vars.push(ex?Object.assign({},v,{exemplo:ex.exemplo||v.exemplo||'',rotulo:ex.rotulo||v.rotulo}):v)}
+const c=componentesModelo(m);
+if(c.cab){const formato=String(c.cab.format||'TEXT').toUpperCase();
+if(formato==='TEXT')tokensTextoModelo(c.cab.text).forEach(function(t){
+poe({chave:'header:'+t,componente:'header',token:t,tipo:'text',rotulo:'Cabeçalho {{'+t+'}}',exemplo:''})});
+else if(['IMAGE','VIDEO','DOCUMENT'].indexOf(formato)>=0){const tipo=formato.toLowerCase();
+poe({chave:'header:midia',componente:'header',token:'midia',tipo:tipo,
+rotulo:(tipo==='image'?'Foto':tipo==='video'?'Vídeo':'Documento')+' do cabeçalho',exemplo:''})}}
+if(c.corpo)tokensTextoModelo(c.corpo.text).forEach(function(t){
+poe({chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''})});
+((c.botoes&&c.botoes.buttons)||[]).forEach(function(b,i){const tb=String(b.type||'').toUpperCase();
+if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(b.example[0]||''))?String(b.example[0]):'');
+tokensTextoModelo(url).forEach(function(t){poe({chave:'button:'+i+':'+t,componente:'button',token:t,tipo:'text',indiceBotao:i,rotulo:'Botão "'+(b.text||'link')+'" — parte variável do link {{'+t+'}}',exemplo:''})})}
+else if(tb==='COPY_CODE')poe({chave:'button:'+i+':codigo',componente:'button',token:'codigo',tipo:'coupon_code',indiceBotao:i,rotulo:'Botão "'+(b.text||'copiar código')+'" — código do cupom',exemplo:''})});
+(m.variaveis||[]).forEach(poe);
+return vars}
 function textoPreviaModelo(m,valores){if(!m)return '';valores=valores||{};
-const comps=m.componentes||[];let saida='';
-const cab=comps.find(function(c){return c.type==='HEADER'}),corpo=comps.find(function(c){return c.type==='BODY'}),
-rodape=comps.find(function(c){return c.type==='FOOTER'}),botoes=comps.find(function(c){return c.type==='BUTTONS'});
-if(cab&&cab.text)saida+=substituirTextoModelo(cab.text,valores,'header')+'\\n\\n';
-if(corpo&&corpo.text)saida+=substituirTextoModelo(corpo.text,valores,'body');
-if(rodape&&rodape.text)saida+='\\n\\n'+rodape.text;
-if(botoes&&botoes.buttons)saida+='\\n\\n'+botoes.buttons.map(function(b){return '[ '+(b.text||'')+' ]'}).join('  ');
+const c=componentesModelo(m);let saida='';
+if(c.cab&&c.cab.text)saida+=substituirTextoModelo(c.cab.text,valores,'header')+'\\n\\n';
+if(c.corpo&&c.corpo.text)saida+=substituirTextoModelo(c.corpo.text,valores,'body');
+if(c.rodape&&c.rodape.text)saida+='\\n\\n'+c.rodape.text;
+if(c.botoes&&c.botoes.buttons)saida+='\\n\\n'+c.botoes.buttons.map(function(b){return '[ '+(b.text||'')+' ]'}).join('  ');
 return saida.trim()||m.texto||'(sem texto)'}
 function coletarValoresModelo(prefixo){const valores={};
 document.querySelectorAll('input[data-modelo-campo="'+prefixo+'"]').forEach(function(campo){
 valores[campo.getAttribute('data-chave')]=campo.value.trim()});return valores}
-function faltandoModelo(m,valores){return (m.variaveis||[]).filter(function(v){return !String(valores[v.chave]||'').trim()})}
+function faltandoModelo(m,valores){return variaveisDoModelo(m).filter(function(v){return !String(valores[v.chave]||'').trim()})}
+function ajustarCampoInlineModelo(el){if(!el)return;
+const ref=Math.max((el.value||'').length,Math.min((el.placeholder||'').length,42),4);
+el.style.width=Math.min(ref+2,64)+'ch'}
+function sincronizarCampoInlineModelo(el){
+document.querySelectorAll('input[data-modelo-campo="'+el.getAttribute('data-modelo-campo')+'"][data-chave="'+el.getAttribute('data-chave')+'"]').forEach(function(o){
+if(o!==el){o.value=el.value;ajustarCampoInlineModelo(o)}})}
 const midiaModeloEscolhida={varModelo:null,varDisparo:null,varCampanha:null};
 const subindoMidiaModeloPorPrefixo={};
 function midiaDoModelo(m){return (m.variaveis||[]).find(function(v){return v.chave==='header:midia'})}
 function acceptMidiaModelo(tipo){return tipo==='image'?'image/jpeg,image/png':tipo==='video'?'video/mp4,video/3gpp':'.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf'}
 function rotuloMidiaModelo(tipo){return tipo==='image'?'📷 Escolher foto':tipo==='video'?'🎥 Escolher vídeo':'📄 Escolher documento'}
 function limiteMidiaModelo(tipo){return tipo==='image'?5*1024*1024:tipo==='video'?16*1024*1024:32*1024*1024}
-function camposVariaveisHtml(m,prefixo,disparo){const vars=m.variaveis||[];const valoresAntes=(typeof coletarValoresModelo==='function')?coletarValoresModelo(prefixo):{};const nomeAutoAntes=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-auto-nome]');const nomeEditadoAntes=!!(nomeAutoAntes&&nomeAutoAntes.dataset.editado==='1');
+function camposVariaveisHtml(m,prefixo,disparo){const vars=variaveisDoModelo(m);
+const valoresAntes=coletarValoresModelo(prefixo);
+const nomeAutoAntes=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-auto-nome]');
+const nomeEditadoAntes=!!(nomeAutoAntes&&nomeAutoAntes.dataset.editado==='1');
 const estadoMidia=midiaModeloEscolhida[prefixo];
 if(estadoMidia&&estadoMidia.modelo!==m.nome)midiaModeloEscolhida[prefixo]=null;
+const c=componentesModelo(m),porChave={},ocorrencias={};
+vars.forEach(function(v){porChave[v.chave]=v});
+const primeiroCorpo=vars.findIndex(function(v){return v.componente==='body'});
+const aoDigitar=prefixo==='varCampanha'?'atualizarPreviaCampanha()':disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()';
+function campoInline(v){ocorrencias[v.chave]=(ocorrencias[v.chave]||0)+1;
+const i=vars.indexOf(v),oc=ocorrencias[v.chave];
+let valor='',dica=v.exemplo?'Ex.: '+v.exemplo:'preenche aqui';
+if(valoresAntes[v.chave]!==undefined&&valoresAntes[v.chave]!=='')valor=valoresAntes[v.chave];
+else if(i===primeiroCorpo&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
+else if(i===primeiroCorpo)valor=nomeClienteAtual();
+return '<input class="campoInlineModelo" id="'+prefixo+i+(oc>1?'_'+oc:'')+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'" aria-label="'+esc(v.rotulo)+'" title="'+esc(v.rotulo)+'"'+
+(i===primeiroCorpo&&!disparo?' data-auto-nome="1"'+(nomeEditadoAntes?' data-editado="1"':''):'')+
+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'" maxlength="1000"'+
+' oninput="if(this.dataset.autoNome)this.dataset.editado=\\'1\\';sincronizarCampoInlineModelo(this);ajustarCampoInlineModelo(this);'+aoDigitar+'">'}
+function textoComCampos(texto,chaveDe){return esc(texto).replace(/\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}/g,function(inteiro,token){
+const v=porChave[chaveDe(token)];return v?campoInline(v):inteiro})}
 let html='<div class="tituloVariaveis">📋 Modelo: '+esc(m.nome)+'</div>';
 if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSuportado)+'</div>';
 else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
-vars.forEach(function(v,i){const primeiroTexto=v.componente==='body'&&vars.findIndex(function(x){return x.componente==='body'})===i;
-let valor='',dica=v.exemplo?'Ex.: '+v.exemplo:'Preenche aqui';
-if(valoresAntes[v.chave]!==undefined&&valoresAntes[v.chave]!=='')valor=valoresAntes[v.chave];
-else if(primeiroTexto&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
-else if(primeiroTexto){valor=nomeClienteAtual()}
-if(v.tipo==='image'||v.tipo==='video'||v.tipo==='document'){
+else html+='<div style="font-size:13px;color:#667781;margin-bottom:4px">Preenche direto nos campinhos dentro do texto:</div>';
+vars.forEach(function(v,i){
+if(v.tipo!=='image'&&v.tipo!=='video'&&v.tipo!=='document')return;
 const est=midiaModeloEscolhida[prefixo];
 const valorMidia=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
 html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
@@ -14511,12 +14610,27 @@ html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 '<button type="button" class="btnRemoverMidia" onclick="removerMidiaModelo(\\''+prefixo+'\\')">Remover</button></div>'+
 '<details class="linkMidiaModelo"><summary>ou colar o link da mídia</summary>'+
 '<input id="'+prefixo+'LinkMidia" placeholder="https://..." value="'+esc(est&&est.link?est.link:'')+'" oninput="linkMidiaModelo(\\''+prefixo+'\\',this.value)"></details>'+
-'</div>';return}
-html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
-'<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
-(primeiroTexto&&!disparo?' data-auto-nome="1"'+(nomeEditadoAntes?' data-editado="1"':''):'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
-' oninput="if(this.dataset.autoNome)this.dataset.editado=\\'1\\';'+(prefixo==='varCampanha'?'atualizarPreviaCampanha()':disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
-html+='<div class="previaVariaveis" id="'+prefixo+'Previa"></div>';return html}
+'</div>'});
+let previa='';
+if(c.cab&&c.cab.text)previa+='<div class="cabecalhoModeloPrevia">'+textoComCampos(c.cab.text,function(t){return 'header:'+t})+'</div>';
+if(c.corpo&&c.corpo.text)previa+=textoComCampos(c.corpo.text,function(t){return 'body:'+t});
+if(!previa&&m.texto)previa=esc(m.texto);
+if(c.rodape&&c.rodape.text)previa+='<div class="rodapeModeloPrevia">'+esc(c.rodape.text)+'</div>';
+const botoes=(c.botoes&&c.botoes.buttons)||[];
+if(botoes.length){let botoesHtml='';
+botoes.forEach(function(b,i){const tb=String(b.type||'').toUpperCase();let extra='';
+if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(b.example[0]||''))?String(b.example[0]):'');
+if(tokensTextoModelo(url).length)extra='<div class="linkBotaoModelo">'+textoComCampos(url,function(t){return 'button:'+i+':'+t})+'</div>'}
+else if(tb==='COPY_CODE'){const v=porChave['button:'+i+':codigo'];
+if(v)extra='<div class="linkBotaoModelo">'+campoInline(v)+'</div>'}
+botoesHtml+='<div class="botaoModeloPrevia">[ '+esc(b.text||'')+' ]'+extra+'</div>'});
+previa+='<div class="botoesModeloPrevia">'+botoesHtml+'</div>'}
+html+='<div class="previaVariaveis modeloInline" id="'+prefixo+'Previa" data-inline="1">'+previa+'</div>';
+const naoMostradas=vars.filter(function(v){return v.chave!=='header:midia'&&!ocorrencias[v.chave]});
+if(naoMostradas.length){let extras='';
+naoMostradas.forEach(function(v){extras+='<label>'+esc(v.rotulo)+'</label>'+campoInline(v)});
+html+='<div class="extrasModelo">'+extras+'</div>'}
+return html}
 function atualizarCaixaMidia(prefixo){
 const est=midiaModeloEscolhida[prefixo];
 const oculto=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-chave="header:midia"]');
@@ -14581,10 +14695,12 @@ const status=document.getElementById(prefixo+'StatusMidia');
 if(status)status.textContent=valor.trim()?'✅ Link da mídia preenchido':'Toca no botão e escolhe do seu aparelho';
 atualizarCaixaMidia(prefixo)}
 function atualizarPreviaModelo(){if(!modeloObj)return;const el=document.getElementById('varModeloPrevia');
+if(el&&el.dataset.inline){el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);return}
 if(el)el.textContent=textoPreviaModelo(modeloObj,coletarValoresModelo('varModelo'))}
 function atualizarPreviaDisparo(){if(!modeloDisparoObj)return;const valores=coletarValoresModelo('varDisparo');
 const el=document.getElementById('varDisparoPrevia');
-if(el)el.textContent=textoPreviaModelo(modeloDisparoObj,valores);
+if(el&&el.dataset.inline)el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);
+else if(el)el.textContent=textoPreviaModelo(modeloDisparoObj,valores);
 const caixa=document.getElementById('previaModeloDisparo');
 if(caixa&&caixa.style.display!=='none')caixa.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(modeloDisparoObj.nome)+'</div>'+esc(textoPreviaModelo(modeloDisparoObj,valores))}
 function renderizarVariaveisModelo(){const caixa=document.getElementById('caixaVariaveisModelo');if(!caixa)return;
@@ -17365,7 +17481,8 @@ function atualizarPreviaCampanha() {
   if (!modeloCampanhaObj) return;
   const valores = coletarValoresModelo('varCampanha');
   const el = document.getElementById('varCampanhaPrevia');
-  if (el) el.textContent = textoPreviaModelo(modeloCampanhaObj, valores);
+  if (el && el.dataset.inline) el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);
+  else if (el) el.textContent = textoPreviaModelo(modeloCampanhaObj, valores);
   const caixa = document.getElementById('previaModeloCampanha');
   if (caixa && caixa.style.display !== 'none')
     caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(modeloCampanhaObj.nome) + '</div>' +
