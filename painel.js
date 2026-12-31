@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-aguardando-verde-1';
+const VERSAO_PAINEL = '2026-12-31-aguardando-limpo-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1817,7 +1817,7 @@ const SCRIPT_SINO = `<script>
     if (!caixa) return;
     var b = document.createElement('button');
     b.id = 'btnAguardando';
-    b.textContent = '🔔 Aguardando resposta (0)';
+    b.textContent = 'Aguardando resposta (0)';
     b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#dcf8c6;color:#14532d;border:1px solid #25d366;font-weight:bold;text-align:left';
     b.onclick = function() {
       if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
@@ -1832,7 +1832,7 @@ const SCRIPT_SINO = `<script>
     if (!b || typeof listaAtual === 'undefined') return;
     var lista = listaAtual.filter(aguardando);
     var filtrando = typeof filtroAguardando !== 'undefined' && filtroAguardando;
-    b.innerHTML = '🔔 Aguardando resposta <span class="qtdAguardando">' + lista.length + '</span>' + (filtrando ? ' ✔️ filtrando' : '');
+    b.innerHTML = 'Aguardando resposta <span class="qtdAguardando">' + lista.length + '</span>' + (filtrando ? ' ✔️ filtrando' : '');
     b.style.background = filtrando ? '#16a34a' : (lista.length ? '#dcf8c6' : '#eef7f0');
     b.style.color = filtrando ? '#fff' : '#14532d';
     b.style.borderColor = lista.length ? '#25d366' : '#a7d7b5';
