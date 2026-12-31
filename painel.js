@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-notificacao-pc-1';
+const VERSAO_PAINEL = '2026-12-31-limite-meta-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -827,7 +827,7 @@ self.addEventListener('notificationclick', function (event) {
 const errosMeta = {};
 const historicoErros = [];
 const TRADUCAO_ERRO = {
-  368:'Conta bloqueada temporariamente por spam',130429:'Limite de velocidade, manda mais devagar',
+  368:'Conta bloqueada temporariamente por spam',80007:'Meta pediu pra esperar (limite de consultas)',80008:'Meta pediu pra esperar (limite de consultas)',130429:'Limite de velocidade, manda mais devagar',
   131000:'Erro interno da Meta',131005:'Sem permissão, token ou conta',131008:'Faltou parâmetro',
   131009:'Parâmetro inválido',131016:'Meta indisponível',131021:'Não pode mandar pra você mesmo',
   131026:'Número sem WhatsApp ou inválido',131031:'CONTA RESTRITA, fatura vencida ou bloqueada',
@@ -947,6 +947,8 @@ const ERROS_META_AMIGAVEIS = {
   100: 'A Meta recusou algum dado do envio. Confere o modelo e as variáveis e tenta de novo.',
   190: 'O acesso à Meta expirou ou foi revogado. Precisa gerar um token novo no painel da Meta.',
   368: 'A conta foi bloqueada temporariamente pela Meta por suspeita de spam. Espera um pouco antes de enviar de novo.',
+  80007: 'A Meta pediu pra esperar um pouco (limite de consultas). Aguarde alguns minutos e tente enviar de novo.',
+  80008: 'A Meta pediu pra esperar um pouco (limite de consultas). Aguarde alguns minutos e tente enviar de novo.',
   130429: 'Limite de velocidade da Meta atingido. Espera alguns minutos e manda mais devagar.',
   130472: 'A Meta limitou esse envio de marketing para esse número agora. Tenta outro modelo ou espera um pouco.',
   131000: 'Erro interno da Meta. Tenta de novo em alguns minutos.',
@@ -978,9 +980,14 @@ const ERROS_META_AMIGAVEIS = {
 };
 function traduzirErroMeta(codigo, mensagemOriginal) {
   const cod = Number(codigo) || 0;
+  const original = String(mensagemOriginal || '').trim();
+  // Ja traduzido antes (ex.: erro lancado com a frase pronta e traduzido de
+  // novo na rota): devolve como esta, sem repetir a frase duas vezes.
+  if (original && (/\(código \d+ da Meta\)$/.test(original) ||
+      original.startsWith('A Meta recusou o envio') ||
+      original.startsWith('A Meta pediu pra esperar'))) return original;
   const amigavel = ERROS_META_AMIGAVEIS[cod] || TRADUCAO_ERRO[cod];
   if (amigavel) return amigavel + (cod ? ' (código ' + cod + ' da Meta)' : '');
-  const original = String(mensagemOriginal || '').trim();
   return 'A Meta recusou o envio' + (cod ? ' (código ' + cod + ' da Meta)' : '') +
     (original ? '. Detalhe da Meta: ' + original : '. Tenta de novo em alguns minutos.');
 }
@@ -1071,28 +1078,59 @@ function analisarModelo(m) {
     texto: texto, componentes: componentes, variaveis: variaveis, naoSuportado: naoSuportado
   };
 }
-let cacheModelos = { ts: 0, lista: [] };
+let cacheModelos = { ts: 0, lista: [], tentativa: 0, pausaAte: 0 };
+let buscaModelosEmAndamento = null;
+const CACHE_MODELOS_MS = 45 * 60 * 1000; // modelos mudam pouco: 45 min
 async function buscarModelosMeta(forcar) {
-  if (!forcar && cacheModelos.lista.length && Date.now() - cacheModelos.ts < 60000) return cacheModelos.lista;
-  if (!process.env.WABA_ID) throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
-  let url = 'https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
-    '/message_templates?fields=name,language,status,category,components&limit=100';
-  const todos = [];
-  for (let pagina = 0; pagina < 5 && url; pagina++) {
-    const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-    const dados = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const e = dados.error || {};
-      const erro = new Error(traduzirErroMeta(e.code, e.message));
-      erro.codigoMeta = e.code;
-      throw erro;
-    }
-    todos.push(...(dados.data || []));
-    const proxima = dados.paging && dados.paging.next;
-    url = proxima && String(proxima).startsWith('https://graph.facebook.com/') ? proxima : '';
+  const agora = Date.now();
+  const temCache = cacheModelos.lista.length > 0;
+  if (temCache && !forcar && agora - cacheModelos.ts < CACHE_MODELOS_MS) return cacheModelos.lista;
+  // Meta pediu pra esperar (80007/80008): usa o cache e nao consulta de novo.
+  if (agora < cacheModelos.pausaAte) {
+    if (temCache) return cacheModelos.lista;
+    const erro = new Error(cacheModelos.erro || traduzirErroMeta(80008, ''));
+    erro.codigoMeta = 80008;
+    throw erro;
   }
-  cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo) };
-  return cacheModelos.lista;
+  // Atualizar manual no maximo a cada 2 min, pra nao estourar o limite.
+  if (temCache && forcar && agora - cacheModelos.tentativa < 2 * 60 * 1000) return cacheModelos.lista;
+  if (buscaModelosEmAndamento) return buscaModelosEmAndamento;
+  if (!process.env.WABA_ID) {
+    if (temCache) return cacheModelos.lista;
+    throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
+  }
+  buscaModelosEmAndamento = (async () => {
+    cacheModelos.tentativa = Date.now();
+    try {
+      let url = 'https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
+        '/message_templates?fields=name,language,status,category,components&limit=100';
+      const todos = [];
+      for (let pagina = 0; pagina < 5 && url; pagina++) {
+        const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+        const dados = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          const e = dados.error || {};
+          const erro = new Error(traduzirErroMeta(e.code, e.message));
+          erro.codigoMeta = e.code;
+          throw erro;
+        }
+        todos.push(...(dados.data || []));
+        const proxima = dados.paging && dados.paging.next;
+        url = proxima && String(proxima).startsWith('https://graph.facebook.com/') ? proxima : '';
+      }
+      cacheModelos = { ts: Date.now(), lista: todos.map(analisarModelo), tentativa: cacheModelos.tentativa, pausaAte: 0 };
+      return cacheModelos.lista;
+    } catch (e) {
+      if ([80007, 80008].includes(Number(e.codigoMeta))) {
+        cacheModelos.pausaAte = Date.now() + 10 * 60 * 1000;
+        cacheModelos.erro = e.message;
+      }
+      // Com modelo em cache, envio/abertura segue usando o cache.
+      if (cacheModelos.lista.length) return cacheModelos.lista;
+      throw e;
+    } finally { buscaModelosEmAndamento = null; }
+  })();
+  return buscaModelosEmAndamento;
 }
 function acharModelo(lista, nome, idioma) {
   const candidatos = (lista || []).filter(m => m.nome === nome);
@@ -2166,7 +2204,7 @@ const SCRIPT_QUALIDADE = `<script>
     } catch (e) {}
   }
   verificar();
-  setInterval(verificar, 60000);
+  setInterval(verificar, 5 * 60000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -4878,18 +4916,47 @@ app.get('/api/relatorios', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: 'Nao consegui montar o relatorio: ' + e.message }); }
 });
 // Qualidade do numero: mesma consulta da rota existente /api/qualidade.
+let cacheQualidade = { ts: 0, dados: null, pausaAte: 0, erro: '' };
+let buscaQualidadeEmAndamento = null;
+const CACHE_QUALIDADE_MS = 10 * 60 * 1000;
 async function buscarQualidadeNumero() {
-  const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
-    '?fields=quality_rating,display_phone_number,messaging_limit_tier',
-    { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
-      signal: AbortSignal.timeout(8000) });
-  const dados = await r.json();
-  if (!r.ok) throw new Error((dados.error && dados.error.message) || 'erro ao buscar qualidade');
-  return {
-    qualidade: dados.quality_rating || 'UNKNOWN',
-    numero: dados.display_phone_number || '',
-    limite: dados.messaging_limit_tier || ''
-  };
+  const agora = Date.now();
+  if (cacheQualidade.dados && agora - cacheQualidade.ts < CACHE_QUALIDADE_MS) return cacheQualidade.dados;
+  if (agora < cacheQualidade.pausaAte) {
+    if (cacheQualidade.dados) return cacheQualidade.dados;
+    throw new Error(cacheQualidade.erro || traduzirErroMeta(80008, ''));
+  }
+  if (buscaQualidadeEmAndamento) return buscaQualidadeEmAndamento;
+  buscaQualidadeEmAndamento = (async () => {
+    try {
+      const r = await fetch('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID +
+        '?fields=quality_rating,display_phone_number,messaging_limit_tier',
+        { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN },
+          signal: AbortSignal.timeout(8000) });
+      const dados = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        const e = dados.error || {};
+        const erro = new Error(traduzirErroMeta(e.code, e.message || 'erro ao buscar qualidade'));
+        erro.codigoMeta = e.code;
+        throw erro;
+      }
+      const resultado = {
+        qualidade: dados.quality_rating || 'UNKNOWN',
+        numero: dados.display_phone_number || '',
+        limite: dados.messaging_limit_tier || ''
+      };
+      cacheQualidade = { ts: Date.now(), dados: resultado, pausaAte: 0, erro: '' };
+      return resultado;
+    } catch (e) {
+      if ([80007, 80008].includes(Number(e.codigoMeta))) {
+        cacheQualidade.pausaAte = Date.now() + 10 * 60 * 1000;
+        cacheQualidade.erro = e.message;
+      }
+      if (cacheQualidade.dados) return cacheQualidade.dados;
+      throw e;
+    } finally { buscaQualidadeEmAndamento = null; }
+  })();
+  return buscaQualidadeEmAndamento;
 }
 function numeroCsvRelatorio(v) {
   return v === null || v === undefined ? 'sem dados' : String(v);
@@ -5032,16 +5099,48 @@ app.post('/webhook', (req, res) => {
     }
   } catch (e) { console.log('erro no webhook', e.message); }
 });
+const cacheUrlMidia = new Map(); // id -> {url, mime, ts} (URL da Meta dura ~5 min)
+const EXTENSAO_MIDIA = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+  'video/mp4': 'mp4', 'video/3gpp': '3gp', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a', 'audio/amr': 'amr', 'application/pdf': 'pdf' };
 app.get('/api/midia/:id', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const id = String(req.params.id || '').replace(/[^A-Za-z0-9_-]/g, '');
   try {
-    const r = await fetch('https://graph.facebook.com/v21.0/' + req.params.id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-    const dados = await r.json();
-    if (!r.ok || !dados.url) throw new Error(dados.error?.message || 'mídia não encontrada');
-    const arquivo = await fetch(dados.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
-    if (!arquivo.ok) throw new Error('erro ao baixar a mídia');
-    res.type(dados.mime_type || arquivo.headers.get('content-type') || 'application/octet-stream');
+    let info = cacheUrlMidia.get(id);
+    if (!info || Date.now() - info.ts > 4 * 60 * 1000) {
+      const r = await fetch('https://graph.facebook.com/v21.0/' + id, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+      const dados = await r.json().catch(() => ({}));
+      if (!r.ok || !dados.url) {
+        const e = dados.error || {};
+        if ([80007, 80008].includes(Number(e.code))) throw new Error(traduzirErroMeta(e.code, ''));
+        const expirada = new Error('Essa mídia já expirou na Meta (passou de uns 30 dias) e não dá mais pra baixar. Pede pro cliente mandar de novo.');
+        expirada.status = 410;
+        throw expirada;
+      }
+      info = { url: dados.url, mime: dados.mime_type || '', ts: Date.now() };
+      cacheUrlMidia.set(id, info);
+      if (cacheUrlMidia.size > 500) cacheUrlMidia.delete(cacheUrlMidia.keys().next().value);
+    }
+    const arquivo = await fetch(info.url, { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } });
+    if (!arquivo.ok) {
+      cacheUrlMidia.delete(id);
+      const expirada = new Error('Essa mídia já expirou na Meta (passou de uns 30 dias) e não dá mais pra baixar. Pede pro cliente mandar de novo.');
+      expirada.status = 410;
+      throw expirada;
+    }
+    const mime = info.mime || arquivo.headers.get('content-type') || 'application/octet-stream';
+    res.type(mime);
+    if (req.query.baixar === '1') {
+      const ext = EXTENSAO_MIDIA[String(mime).split(';')[0].trim()] || 'bin';
+      let nome = String(req.query.nome || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim().slice(0, 100);
+      if (!nome) nome = 'midia-cliente.' + ext;
+      else if (!/\.[A-Za-z0-9]{2,5}$/.test(nome)) nome += '.' + ext;
+      res.set('Content-Disposition', 'attachment; filename="' + nome.replace(/"/g, '') +
+        '"; filename*=UTF-8\'\'' + encodeURIComponent(nome));
+    }
     res.send(Buffer.from(await arquivo.arrayBuffer()));
-  } catch (e) { res.status(400).send(e.message); }
+  } catch (e) { res.status(e.status || 400).json({ erro: e.message }); }
 });
 let cacheConversas = { ts: 0, json: '', gz: null };
 app.get('/api/conversas', (req, res) => {
@@ -5460,7 +5559,7 @@ app.get('/api/qualidade', async (req, res) => {
 });
 app.get('/api/modelos', async (req, res) => {
   try {
-    res.json(await buscarModelosMeta(true));
+    res.json(await buscarModelosMeta(req.query.atualizar === '1'));
   } catch (e) { res.status(400).json({ erro: erroEnvioModelo(e) }); }
 });
 app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async (req, res) => {
@@ -5584,13 +5683,20 @@ function textoBalao(m){
   else if(nome.slice(-1)===':')nome=nome.slice(0,-1);
   return '<div class="assinaturaBalao">'+esc(nome)+':</div>'+esc(linhas.slice(1).join(String.fromCharCode(10)));
 }
+function linkBaixarMidia(m){
+  var d=new Date(m.ts||Date.now());
+  var data=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  var nomes={image:'foto-cliente-'+data,video:'video-cliente-'+data,audio:'audio-cliente-'+data,sticker:'figurinha-'+data};
+  var nome=nomes[m.tipo]||String(m.texto||'documento').replace(/^📄\s*/,'').trim()||'documento';
+  return '<a class="baixarMidia" href="/api/midia/'+encodeURIComponent(m.midiaId)+'?baixar=1&nome='+encodeURIComponent(nome)+'" download>⬇ Baixar</a>';
+}
 function conteudoBalao(m){
   const cab=m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'';
   const rodape=rodapeBalao(m)+seloReacaoBalao(m);
-  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+rodape;
-  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+rodape;
-  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+rodape;
-  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+rodape;
+  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+linkBaixarMidia(m)+rodape;
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+linkBaixarMidia(m)+rodape;
+  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+linkBaixarMidia(m)+rodape;
+  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+linkBaixarMidia(m)+rodape;
   return cab+textoBalao(m)+rodape;
 }
 var reacaoAlvo=null;
@@ -6352,6 +6458,8 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #a1Painel .listaTopo{left:0;right:auto}
 /* ===== Abinhas laterais (desktop): fechar SO o menu Vivaz House / ficha =====
    A lista de conversas (#coluna) NUNCA fecha: fica sempre visivel no desktop. */
+.baixarMidia{display:inline-block;margin:6px 0 2px;padding:5px 12px;border-radius:999px;background:#dcf8c6;color:#075e54;font-size:12.5px;font-weight:700;text-decoration:none;border:1px solid #25d366}
+#avisoEmbaixoPainel{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:100000;max-width:min(560px,calc(100vw - 24px));background:#b91c1c;color:#fff;font-size:13.5px;font-weight:600;line-height:1.35;padding:10px 16px;border-radius:12px;box-shadow:0 10px 32px rgba(11,20,26,.35);opacity:0;transition:opacity .35s ease;text-align:center;pointer-events:none}
 #toastsNotifPC{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;flex-direction:column;gap:10px;max-width:min(360px,calc(100vw - 32px))}
 .toastNotifPC{background:#fff;color:#111b21;border-left:5px solid #25d366;border-radius:12px;box-shadow:0 10px 32px rgba(11,20,26,.32);padding:12px 38px 12px 14px;cursor:pointer;position:relative;animation:toastNotifPCEntra .25s ease}
 .toastNotifPC b{display:block;font-size:14.5px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -6429,7 +6537,7 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 </div>
 <div id="linhaModelo">
 <span id="caixaModelo" style="position:relative"><button id="modeloBtn" onclick="alternarListaModelos()">Modelo ▾</button><span id="listaModelos" class="listaEtiquetas listaModelosBox"></span><span id="previaModelo" class="previaModelo"></span></span>
-<button id="btnEnviarModelo" onclick="enviarModelo()">Enviar modelo</button>
+<button id="btnEnviarModelo" onclick="enviarModelo()">Enviar modelo</button><button id="btnAtualizarModelos" title="Atualizar lista de modelos" aria-label="Atualizar lista de modelos" onclick="carregarModelos(true)" style="flex:0 0 auto;padding:5px 9px!important;font-size:12px!important">↻</button>
 </div>
 </div></div>
 
@@ -7013,12 +7121,12 @@ document.getElementById('listaModelosCampanha').innerHTML=modelosLista.length?mo
 if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';
 if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';
 if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
-async function carregarModelos(){try{const r=await fetch('/api/modelos'),lista=await r.json();
+async function carregarModelos(atualizar){try{const r=await fetch('/api/modelos'+(atualizar?'?atualizar=1':'')),lista=await r.json();
 if(!r.ok||lista.erro)throw new Error(lista.erro||'erro ao buscar modelos');modelosLista=lista;montarModelos();
 if(modeloEscolhido){const i=modelosLista.findIndex(function(m){return m.nome===modeloEscolhido});if(i>=0)modeloObj=modelosLista[i]}
 if(modeloDisparoEscolhido){const j=modelosLista.findIndex(function(m){return m.nome===modeloDisparoEscolhido});if(j>=0)modeloDisparoObj=modelosLista[j]}
 if(modeloCampanhaEscolhido){const k=modelosLista.findIndex(function(m){return m.nome===modeloCampanhaEscolhido});if(k>=0)modeloCampanhaObj=modelosLista[k]}}
-catch(e){document.getElementById('modeloBtn').textContent='Erro: '+e.message;document.getElementById('modeloDisparoBtn').textContent='Erro: '+e.message;document.getElementById('modeloCampanhaBtn').textContent='Erro: '+e.message}}
+catch(e){if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';if(!modeloDisparoEscolhido)document.getElementById('modeloDisparoBtn').textContent='Escolhe o modelo ▾';if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';if(typeof avisoEmbaixo==='function')avisoEmbaixo(e.message)}}
 let qualidadeRetry=null;
 async function carregarQualidade(){const el=document.getElementById('qualidadeNumero');
 try{
@@ -7232,6 +7340,15 @@ async function enviar(){const telefone=document.getElementById('telefone').value
 if(!telefone)return alert('Abre uma conversa primeiro');if(!texto)return alert('Digite a mensagem');
 const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:telefone,texto:texto})})).json();
 if(d.erro)return alert(d.erro);document.getElementById('texto').value='';atualizarComposer();fecharEmojis();abrir(telefone);carregarLista()}
+var avisoEmbaixoTimer=null;
+function avisoEmbaixo(msg){
+  var el=document.getElementById('avisoEmbaixoPainel');
+  if(!el){el=document.createElement('div');el.id='avisoEmbaixoPainel';el.setAttribute('role','alert');document.body.appendChild(el)}
+  el.textContent=msg;el.style.opacity='1';
+  if(avisoEmbaixoTimer)clearTimeout(avisoEmbaixoTimer);
+  avisoEmbaixoTimer=setTimeout(function(){el.style.opacity='0';
+    avisoEmbaixoTimer=setTimeout(function(){if(el.parentNode)el.remove()},360)},2000);
+}
 async function enviarModelo(){const telefone=document.getElementById('telefone').value.trim();
 if(!telefone)return alert('Abre uma conversa primeiro');if(!modeloEscolhido)return alert('Escolhe o modelo');
 if(modeloObj&&modeloObj.naoSuportado)return alert(modeloObj.naoSuportado);
@@ -7243,8 +7360,8 @@ return alert('Falta preencher: '+faltando.map(function(v){return v.rotulo}).join
 const btn=document.getElementById('btnEnviarModelo');btn.disabled=true;btn.textContent='Enviando...';
 try{const d=await(await fetch('/api/modelo',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({telefone:telefone,modelo:modeloEscolhido,idioma:modeloObj?modeloObj.idioma:undefined,variaveis:valores})})).json();
-if(d.erro)alert(d.erro);else{fecharAreaModelo();abrir(telefone);carregarLista()}}
-catch(e){alert('Erro ao enviar o modelo: '+e.message)}
+if(d.erro)avisoEmbaixo(d.erro);else{fecharAreaModelo();abrir(telefone);carregarLista()}}
+catch(e){avisoEmbaixo('Erro ao enviar o modelo: '+e.message)}
 btn.disabled=false;btn.textContent='Enviar modelo'}
 /* Enviou o modelo: a area do modelo (variaveis, previa, foto) fecha
    sozinha e volta ao composer normal. Se falhar, continua aberta com o
@@ -7264,7 +7381,7 @@ if(!confirm('Enviar "'+arq.name+'" pra '+telefone+'?'+(legenda?'\\nLegenda: '+le
 const btn=document.getElementById('btnAnexar');btn.disabled=true;btn.classList.add('enviando');btn.title='Enviando anexo...';btn.setAttribute('aria-label','Enviando anexo');
 try{const url='/api/arquivo?telefone='+encodeURIComponent(telefone)+'&nome='+encodeURIComponent(arq.name)+'&legenda='+encodeURIComponent(legenda);
 const d=await(await fetch(url,{method:'POST',headers:{'Content-Type':arq.type||'application/octet-stream'},body:arq})).json();
-if(d.erro)alert(d.erro);else{document.getElementById('texto').value='';atualizarComposer();abrir(telefone);carregarLista()}}catch(e){alert(e.message)}
+if(d.erro)avisoEmbaixo(d.erro);else{document.getElementById('texto').value='';atualizarComposer();abrir(telefone);carregarLista()}}catch(e){avisoEmbaixo(e.message)}
 btn.disabled=false;btn.classList.remove('enviando');btn.title='Anexar';btn.setAttribute('aria-label','Anexar arquivo')}
 let gravador=null,pedacos=[],fluxoMic=null,inicioGravacao=0,relogio=null;
 async function alternarGravacao(){const btn=document.getElementById('btnGravar');
