@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-aguardando-sirene-1';
+const VERSAO_PAINEL = '2026-12-31-cronometro-item-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -4089,8 +4089,7 @@ const SCRIPT_ALERTA2MIN = `<script>
     var porTel = {};
     listaAtual.forEach(function(c) { porTel[c.telefone] = c; });
       document.querySelectorAll('#lista .item').forEach(function(el) {
-      var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
-      var tel = m ? m[0] : '';
+      var tel = el.getAttribute('data-telefone') || '';
       var c = porTel[tel];
       // Mesma definicao de aguardando do botao/badge (conversaAguardando);
       // a conversa aberta na tela nao pinta nem conta cronometro.
@@ -4109,7 +4108,7 @@ const SCRIPT_ALERTA2MIN = `<script>
         cron = document.createElement('div');
         cron.className = 'cronometroEspera';
         cron.style.cssText = 'font-weight:700;font-size:12.5px;margin-top:2px;color:#b91c1c;font-variant-numeric:tabular-nums';
-        (el.children[1] || el).appendChild(cron);
+        var falta = el.querySelector('.contagem24'); if (falta && falta.parentNode) falta.parentNode.insertBefore(cron, falta.nextSibling); else (el.children[1] || el).appendChild(cron);
       }
       var seg = Math.max(0, Math.floor((Date.now() - c.ultimaClienteTs) / 1000));
       var texto = 'aguardando ' + cronometroEspera(seg);
@@ -13452,6 +13451,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .item{padding:10px 14px 0 14px;cursor:pointer;display:flex;align-items:flex-start;gap:13px}
 .item>div:nth-child(2){border-bottom:1px solid #e9edef;padding-bottom:11px}
 .item:hover{background:#f5f6f6}
+#lista .item.alerta2min{background:#fca5a5!important;box-shadow:inset 3px 0 0 #dc2626}
+#lista .item.alerta2min:hover{background:#fca5a5!important}
+.cronometroEspera{font-weight:700;font-size:12.5px;margin-top:2px;color:#b91c1c;font-variant-numeric:tabular-nums}
 .avatar{width:47px;height:47px;border-radius:50%;background:#dfe5e7;color:#54656f;font-size:19px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .iconeArquivadas{width:47px;height:47px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
 .nome{font-weight:600;font-size:16px;color:#111b21;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -15137,6 +15139,24 @@ function verificarSirene(){
 const atrasada=listaAtual.some(function(c){return c.telefone!==atual&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000});
 if(atrasada&&Date.now()-ultimaSirene>=60*1000&&tocarSirene())ultimaSirene=Date.now()}
 setInterval(verificarSirene,5000);/* tambem com a aba em segundo plano */
+const alarmes4h={};
+function verificarAlarme4h(){
+/* Faltam 4h pra fechar a janela de 24h (ultima msg do cliente ha 20h)
+   e sem resposta dele: alarme uma vez por conversa, repete no maximo
+   de hora em hora enquanto estiver nas ultimas 4h sem resposta.
+   Mesmo som da sirene; audio bloqueado nao marca e tenta de novo. */
+const agora=Date.now();
+for(const c of listaAtual){
+if(!c.ultimaClienteTs)continue;
+const restante=c.ultimaClienteTs+86400000-agora;
+if(restante<=0||restante>4*60*60*1000)continue;
+if(c.ultimoAtendimentoTs&&c.ultimoAtendimentoTs>=c.ultimaClienteTs)continue;
+if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))continue;
+if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)continue;
+const chave=c.telefone+':'+c.ultimaClienteTs;
+if(alarmes4h[chave]&&agora-alarmes4h[chave]<60*60*1000)continue;
+if(tocarSirene()){alarmes4h[chave]=agora;break}
+}}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
 const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length;
@@ -15170,7 +15190,7 @@ function alternarVerArquivadas(){const agora=Date.now();if(agora-ultimoToqueVerA
 function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
 function atualizarPrazos(){
 document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
-document.querySelectorAll('.cronometro').forEach(function(el){el.textContent='⏱ Parada há '+formatarDuracao(Date.now()-Number(el.dataset.ts))});
+document.querySelectorAll('.cronometro,.cronometroEspera').forEach(function(el){const seg=Math.max(0,Math.floor((Date.now()-Number(el.dataset.ts))/1000));const h=Math.floor(seg/3600),m=Math.floor(seg%3600/60),ss=seg%60;el.textContent='⏱ aguardando '+(h?h+'h'+String(m).padStart(2,'0'):String(m).padStart(2,'0'))+':'+String(ss).padStart(2,'0')});
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
@@ -15374,9 +15394,10 @@ const conversaAbertaVisivelNoFim=c.telefone===atual&&!document.hidden&&(!documen
 const qtdNaoLidas=conversaAbertaVisivelNoFim?0:((typeof c.naoLidas==='number'&&(lidas[c.telefone]||0)<=(c.vistoAteTs||0))?c.naoLidas:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>vistoAteItem}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>vistoAteItem?1:0)));
 const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
-let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
-relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
-return '<div class="item" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
+const esperandoItem=c.telefone!==atual&&conversaAguardando(c);
+let relogios='';if(c.ultimaClienteTs){relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>';
+if(esperandoItem)relogios+='<div class="cronometroEspera" data-ts="'+c.ultimaClienteTs+'"></div>'}
+return '<div class="item'+(esperandoItem?' alerta2min':'')+'" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
@@ -16102,7 +16123,7 @@ if(relogioEl&&relogioEl.offsetParent!==null)
 relogioEl.textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
 if(typeof atualizarTimerMobile==='function')atualizarTimerMobile();
 // Varreduras de prazo/sirene a cada 5s, nao a cada segundo.
-if(++ciclosRelogio%5===0){atualizarPrazos();verificarSirene()}}
+atualizarPrazos();if(++ciclosRelogio%5===0){verificarSirene();verificarAlarme4h()}}
 atualizarRelogio();setInterval(function(){if(!document.hidden)atualizarRelogio()},1000);
 let ciclosPollingOculto=0;
 setInterval(function(){
