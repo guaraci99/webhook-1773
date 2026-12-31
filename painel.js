@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-abinhas-discretas-1';
+const VERSAO_PAINEL = '2026-12-31-erro-4s-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1330,23 +1330,31 @@ app.post('/api/modelo', async (req, res) => {
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
 const SCRIPT_TUDO = '<script>' +
-'var somErroTocado={};var bannerErroAssinatura="";' +
+'var somErroTocado={};var bannerErroAssinatura="";var bannerErroVisivel="";var bannerErroTimer=null;' +
+'function pararTimerBannerErro(){if(bannerErroTimer){clearTimeout(bannerErroTimer);bannerErroTimer=null}}' +
+'function sumirBannerErro(){var el=document.getElementById("bannerErro");bannerErroVisivel="";' +
+'try{if(bannerErroAssinatura)sessionStorage.setItem("bannerErroDispensado",bannerErroAssinatura)}catch(e){}' +
+'fetch("/api/erros-meta/limpar",{method:"POST"}).catch(function(){});' +
+'if(!el)return;el.style.opacity="0";setTimeout(function(){if(!bannerErroVisivel&&el.parentNode)el.remove()},360)}' +
+'function agendarSumicoBannerErro(assinatura){pararTimerBannerErro();' +
+'bannerErroTimer=setTimeout(function(){bannerErroTimer=null;if(bannerErroVisivel===assinatura)sumirBannerErro()},4000)}' +
 'function assinaturaErroMeta(d,tels){return tels.map(function(t){var e=d.atuais[t]||{};return t+"|"+(e.ts||"")+"|"+(e.codigo||"")}).sort().join(";")}' +
 'function errosDispensados(){try{return sessionStorage.getItem("bannerErroDispensado")||""}catch(e){return ""}}' +
-'window.fecharBannerErro=function(){try{if(bannerErroAssinatura)sessionStorage.setItem("bannerErroDispensado",bannerErroAssinatura)}catch(e){}' +
-'var el=document.getElementById("bannerErro");if(el)el.remove();' +
-'fetch("/api/erros-meta/limpar",{method:"POST"}).catch(function(){});};' +
+'window.fecharBannerErro=function(){pararTimerBannerErro();sumirBannerErro()};' +
 'setInterval(async function(){try{' +
 'var d=await(await fetch("/api/erros-meta")).json();' +
 'var tels=Object.keys(d.atuais||{});var el=document.getElementById("bannerErro");' +
 'bannerErroAssinatura=assinaturaErroMeta(d,tels);' +
-'if(!tels.length||bannerErroAssinatura===errosDispensados()){if(el)el.remove();}else{' +
+'if(!tels.length||bannerErroAssinatura===errosDispensados()){pararTimerBannerErro();bannerErroVisivel="";if(el)el.remove();}else{' +
+'var erroNovoBanner=bannerErroAssinatura!==bannerErroVisivel;' +
 'if(!el){el=document.createElement("div");el.id="bannerErro";' +
-'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px";' +
+'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px;opacity:1;transition:opacity .35s ease";' +
 'document.body.appendChild(el);}' +
 'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
 '"<br><button onclick=\\"fecharBannerErro()\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
-'/* som de erro desativado a pedido do Guaraci */' +
+'el.style.opacity="1";' +
+'/* som de erro desativado a pedido do Guaraci; banner some sozinho em 4s */' +
+'if(erroNovoBanner){bannerErroVisivel=bannerErroAssinatura;agendarSumicoBannerErro(bannerErroAssinatura)}' +
 '}}catch(e){}},3000);' +
 'async function mostrarNomesSalvos(){try{' +
 'var mapa=await(await fetch("/api/nomes-salvos")).json();' +
