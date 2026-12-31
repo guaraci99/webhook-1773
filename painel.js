@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-etiquetas-limpo-1';
+const VERSAO_PAINEL = '2026-12-31-ordem-botoes-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -3843,13 +3843,13 @@ const SCRIPT_SINO = `<script>
     var b = document.createElement('button');
     b.id = 'btnAguardando';
     b.textContent = 'Aguardando resposta (0)';
-    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db;font-weight:bold;text-align:left';
+    b.style.cssText = 'width:100%;box-sizing:border-box;margin:8px 0 0;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db;font-weight:bold;text-align:left';
     b.onclick = function() {
       destravarAudio();
       if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
       atualizarSino();
     };
-    caixa.insertBefore(b, caixa.firstChild);
+    caixa.appendChild(b); // ordem: busca, etiquetas, aguardando
   }
   function atualizarSino() {
     criarBotao();
@@ -14016,6 +14016,18 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #msgs{padding:16px 4% 12px}
 .balao{max-width:80%}
 }
+/* ===== Ordem do topo da lista (31/12): busca, etiquetas, aguardando,
+   Abertas|Fechadas, Sem|Com etiqueta. Tudo do mesmo tamanho: 44px de
+   altura e fonte 16px (16px tambem evita o zoom do iPhone ao buscar).
+   Seletores com 2 ids pra vencer os estilos injetados depois. ===== */
+#filtroEtiqueta{padding:10px 10px 0!important}
+#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando,#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:44px!important;min-height:44px!important;box-sizing:border-box!important;font-size:16px!important;line-height:1.2!important}
+#coluna #busca{margin:0 0 8px!important;padding:0 12px!important}
+#filtroEtiqueta #filtroBtn{margin:0!important;padding:0 12px!important}
+#filtroEtiqueta #filtroSub10Btn{margin:8px 0 0!important;padding:0 12px!important}
+#filtroEtiqueta #btnAguardando{margin:8px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#coluna>div:has(>#btnAbertas){padding:8px 10px 10px!important;gap:8px!important}
+#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{padding:0 6px!important}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
@@ -14031,9 +14043,9 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House<br><span id="qualidadeMenu" title="Qualidade do número">Qualidade: ⚪ carregando</span></div>
 </nav>
 <div id="coluna"><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
+<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
-<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 </div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button type="button" id="btnAbertas" onclick="alternarVerFechadas(false)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button type="button" id="btnFechadas" onclick="alternarVerFechadas(true)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button><button type="button" id="btnSemEtiqueta" onclick="escolherFiltro('sem')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Sem etiqueta</button><button type="button" id="btnComEtiqueta" onclick="escolherFiltro('com')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Com etiqueta</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
