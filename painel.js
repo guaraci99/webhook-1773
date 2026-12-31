@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-etiqueta-novos-1';
+const VERSAO_PAINEL = '2026-12-31-tudo3-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -57,7 +57,10 @@ app.use((req, res, next) => {
 app.get('/api/versao', (req, res) => res.json({ versao: VERSAO_PAINEL,
   cargaInicialConcluida: typeof cargaInicialConcluida !== 'undefined' ? cargaInicialConcluida : true,
   cargaBancoOk: typeof cargaBancoOk !== 'undefined' ? cargaBancoOk : true,
-  cargaBancoErro: typeof cargaBancoErro !== 'undefined' ? cargaBancoErro : '' }));
+  // Lote A: erro cru do banco (host, usuario, SQL) NUNCA sai nesta rota
+  // publica; o detalhe fica so no log do servidor.
+  cargaBancoErro: (typeof cargaBancoErro !== 'undefined' && cargaBancoErro)
+    ? 'Banco de dados indisponível no momento. O painel tenta de novo sozinho.' : '' }));
 // Corpo JSON ate ~2MB: lote grande do webhook da Meta nao pode cair no
 // limite padrao de 100kb do Express (perdia mensagens/status do lote).
 app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
@@ -97,6 +100,11 @@ function decisaoWebhookAntiga(chave, tsMsg, idMsg) {
   const ts = Number(tsMsg) || 0;
   return !!(ultima && ts && ts < ultima.ts);
 }
+// Lote A: teto generico pra caches em memoria (descarta o mais antigo).
+function podarMapa(mapa, teto) {
+  if (!mapa || typeof mapa.size !== 'number') return;
+  while (mapa.size > teto) mapa.delete(mapa.keys().next().value);
+}
 function registrarDecisaoWebhook(chave, tsMsg, idMsg) {
   const ts = Number(tsMsg) || Date.now();
   const ultima = decisoesWebhookRecentes.get(chave);
@@ -130,6 +138,20 @@ app.use((req, res, next) => {
     console.log('CSRF: acao recusada, sec-fetch-site', fetchSite, req.method, req.path);
     if (sairGet) return res.redirect(302, '/login');
     return res.status(403).json({ erro: 'Ação recusada por segurança (origem diferente). Abre o painel direto e tenta de novo.' });
+  }
+  // Lote A: sem Origin NAO e passe livre quando o pedido vem com o
+  // cookie de sessao (navegador): exige Referer da mesma origem ou
+  // Sec-Fetch-Site same-origin/none. Cliente sem cookie (curl/teste
+  // com Basic) segue como antes; login (ainda sem cookie) tambem.
+  const temCookieSessao = /(?:^|;\s*)painel_sessao=/.test(String(req.headers.cookie || ''));
+  if (temCookieSessao && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    let hostReferer = '';
+    try { hostReferer = new URL(String(req.headers.referer || '')).host; } catch (e) {}
+    if (!hostReferer || hostReferer !== String(req.headers.host || '')) {
+      console.log('CSRF: acao com cookie sem Origin/Referer da mesma origem recusada', req.method, req.path);
+      if (sairGet) return res.redirect(302, '/login');
+      return res.status(403).json({ erro: 'Ação recusada por segurança (origem não confirmada). Abre o painel direto e tenta de novo.' });
+    }
   }
   next();
 });
@@ -257,8 +279,20 @@ async function fetchMeta(url, opcoes, timeoutMs) {
     return await fetch(url, Object.assign({}, opcoes || {}, { signal: AbortSignal.timeout(limite) }));
   } catch (e) {
     if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
-      const erro = new Error('A Meta demorou pra responder, tenta de novo daqui a pouco.');
+      const erro = new Error('A Meta demorou pra responder. O envio ficou INCERTO (pode ter chegado); não repeti pra não duplicar. Confere a conversa antes de mandar de novo.');
       erro.codigoMeta = 'timeout';
+      erro.incerto = true;
+      throw erro;
+    }
+    // Lote A: erro de rede no meio de um POST e ambiguo (a Meta pode
+    // ter recebido e a resposta se perdeu): vira INCERTO, igual ao
+    // timeout, pra ninguem reenviar e duplicar. GET segue erro comum.
+    const metodo = String((opcoes && opcoes.method) || 'GET').toUpperCase();
+    if (metodo === 'POST') {
+      const erro = new Error('A conexão com a Meta caiu no meio do envio. Ficou INCERTO (pode ter chegado); não repeti pra não duplicar. Confere a conversa antes de mandar de novo.');
+      erro.codigoMeta = 'rede-incerto';
+      erro.incerto = true;
+      erro.causaRede = String((e && e.message) || e || '');
       throw erro;
     }
     throw e;
@@ -1277,6 +1311,13 @@ self.addEventListener('notificationclick', function (event) {
   var url = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (janelas) {
+      // Prefere a janela do painel (raiz); funil/lista negra tambem
+      // escutam e abrem a conversa, mas a raiz abre sem recarregar.
+      janelas.sort(function (a, b) {
+        var pa = a.url === self.location.origin + '/' || a.url.indexOf(self.location.origin + '/?') === 0 ? 0 : 1;
+        var pb = b.url === self.location.origin + '/' || b.url.indexOf(self.location.origin + '/?') === 0 ? 0 : 1;
+        return pa - pb;
+      });
       for (var i = 0; i < janelas.length; i++) {
         var j = janelas[i];
         if (j.url.indexOf(self.location.origin) === 0 && 'focus' in j) {
@@ -1317,6 +1358,9 @@ const TRADUCAO_ERRO = {
 function registrarErro(telefone, codigo, titulo, detalhe) {
   const erro = (codigo || '') + ' ' + (TRADUCAO_ERRO[codigo] || titulo || 'Erro desconhecido') + (detalhe ? ' | ' + detalhe : '');
   errosMeta[telefone] = { status:'failed', ts:Date.now(), codigo:codigo, erro:erro };
+  const chavesErros = Object.keys(errosMeta);
+  if (chavesErros.length > 1000)
+    for (const k of chavesErros.slice(0, chavesErros.length - 1000)) delete errosMeta[k];
   historicoErros.unshift({ telefone:telefone, codigo:codigo, erro:erro, ts:Date.now() });
   if (historicoErros.length > 500) historicoErros.pop();
   console.log('ERRO META', telefone, erro);
@@ -1356,18 +1400,12 @@ app.post('/api/erros-meta/limpar', (req, res) => {
 // Envio UNICO pra Meta (auditoria: antes eram 4 definicoes e a do banner
 // nunca executava). Esta faz tudo: trava da lista negra, chama a Meta,
 // alimenta o banner de erro E lanca o erro traduzido em portugues.
-async function enviarWhats(payload) {
-  const tel = String((payload && payload.to) || '').replace(/\D/g, '');
-  if (!tel || tel.length < 10 || tel.length > 15)
-    throw new Error('Telefone inválido pra enviar. Confere o número do cliente.');
-  if (restaurandoBackup) {
-    const erroRestaurando = new Error('Restauração em andamento, tente de novo daqui a pouco.');
-    erroRestaurando.codigoMeta = 'restaurando';
-    throw erroRestaurando;
-  }
-  // Lista negra FALHA FECHADA: sem banco (ou sem conseguir conferir),
-  // nao envia. Melhor segurar a mensagem do que mandar pra quem pediu
-  // pra sair. O espelho em memoria bloqueia na hora, mesmo sem banco.
+// Lote A: conferencia da lista negra separada pra audio/anexo poderem
+// conferir ANTES de subir o arquivo pra Meta (antes subia primeiro e
+// so bloqueava no envio). FALHA FECHADA: sem banco (ou sem conseguir
+// conferir), nao envia nem sobe nada.
+async function conferirListaNegra(telBruto) {
+  const tel = String(telBruto || '').replace(/\D/g, '');
   if (cacheListaNegra.conjunto.has(tel) ||
       (typeof listaNegraSomenteMemoria !== 'undefined' && listaNegraSomenteMemoria.has(tel)) ||
       (typeof roboListaNegraMemoria !== 'undefined' && roboListaNegraMemoria.has(tel))) {
@@ -1389,6 +1427,17 @@ async function enviarWhats(payload) {
     console.log('lista negra: erro conferindo, envio segurado', tel, e.message);
     throw new Error('Não consegui conferir a lista negra agora (banco), então não enviei pra não mandar pra quem pediu pra sair. Tenta de novo daqui a pouco.');
   }
+}
+async function enviarWhats(payload) {
+  const tel = String((payload && payload.to) || '').replace(/\D/g, '');
+  if (!tel || tel.length < 10 || tel.length > 15)
+    throw new Error('Telefone inválido pra enviar. Confere o número do cliente.');
+  if (restaurandoBackup) {
+    const erroRestaurando = new Error('Restauração em andamento, tente de novo daqui a pouco.');
+    erroRestaurando.codigoMeta = 'restaurando';
+    throw erroRestaurando;
+  }
+  await conferirListaNegra(tel);
   if (!PHONE_NUMBER_ID || !WHATSAPP_TOKEN)
     throw new Error('Falta configuração da Meta no servidor (número/token). Não enviei.');
   const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
@@ -1404,6 +1453,13 @@ async function enviarWhats(payload) {
     const erro = new Error(traduzirErroMeta(e.code, e.message));
     erro.codigoMeta = e.code;
     erro.detalheMeta = String(e.message || '');
+    // Lote A: 5xx sem codigo claro e ambiguo (pode ter processado):
+    // incerto, pra retry nao duplicar.
+    if (r.status >= 500 && !e.code) {
+      erro.codigoMeta = 'rede-incerto';
+      erro.incerto = true;
+      erro.message = 'A Meta respondeu com erro interno (' + r.status + '). O envio ficou INCERTO (pode ter chegado); não repeti pra não duplicar. Confere a conversa antes de mandar de novo.';
+    }
     throw erro;
   }
   return dados;
@@ -1431,7 +1487,7 @@ async function nomeSalvoDe(tel) {
     await garantirNomesSalvos();
     const r = await banco.query('SELECT nome FROM nomes_salvos WHERE telefone=$1', [tel]);
     const nome = r.rows.length ? r.rows[0].nome : '';
-    cacheNomesSalvos.set(tel, nome);
+    cacheNomesSalvos.set(tel, nome); podarMapa(cacheNomesSalvos, 5000);
     return nome;
   } catch (e) { return ''; }
 }
@@ -1440,7 +1496,8 @@ async function resolverNome(tel, nomeManual, nomeLista) {
   const salvo = await nomeSalvoDe(tel);
   if (salvo) return arrumarPrimeiroNome(salvo);
   if (String(nomeLista || '').trim()) return arrumarPrimeiroNome(nomeLista);
-  return arrumarPrimeiroNome(pegarConversa(tel).nome);
+  const conversaNome = tel ? conversas.get(tel) : null;
+  return arrumarPrimeiroNome(conversaNome ? conversaNome.nome : '');
 }
 function operadorDoPedido(req) {
   return operadorAutenticado(req);
@@ -1464,6 +1521,7 @@ app.get('/api/nomes-salvos', async (req, res) => {
     const r = await banco.query('SELECT telefone, nome FROM nomes_salvos');
     const mapa = {};
     for (const l of r.rows) { mapa[l.telefone] = l.nome; cacheNomesSalvos.set(l.telefone, l.nome); }
+    podarMapa(cacheNomesSalvos, 5000);
     res.json(mapa);
   } catch (e) { res.status(400).json({ erro:e.message }); }
 });
@@ -1478,8 +1536,10 @@ app.post('/api/nome-salvo', async (req, res) => {
       await banco.query('INSERT INTO nomes_salvos (telefone,nome) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET nome=$2', [tel, nome]);
     }
     cacheNomesSalvos.set(tel, nome);
-    pegarConversa(tel, nome);
-    res.json({ ok:true, nome:arrumarPrimeiroNome(nome) });
+    // Nao cria conversa fantasma vazia na lista so por salvar o nome.
+    const conversaExistente = conversas.get(tel);
+    if (conversaExistente) { conversaExistente.nome = nome; try { cacheConversas.ts = 0; } catch (e) {} }
+    res.json({ ok:true, semBanco: !banco, nome:arrumarPrimeiroNome(nome) });
   } catch (e) { res.status(400).json({ erro:e.message }); }
 });
 // ===== MODELOS (templates) COM VARIAVEIS CERTAS =====
@@ -1544,8 +1604,11 @@ function tokensVariaveis(texto) {
   while ((m = re.exec(String(texto || ''))) !== null) if (!achados.includes(m[1])) achados.push(m[1]);
   if (achados.every(t => /^\d+$/.test(t))) {
     // Posicional: a Meta espera {{1}}..{{N}}; se faltar um numero no meio,
-    // mesmo assim manda todos ate o maior, na ordem.
+    // mesmo assim manda todos ate o maior, na ordem. Teto de sanidade:
+    // {{99999999}} num modelo corrompido nao pode alocar lista gigante
+    // e derrubar o servidor; analisarModelo marca como nao suportado.
     const maior = achados.length ? Math.max(...achados.map(Number)) : 0;
+    if (maior > 100) return achados;
     return Array.from({ length: maior }, (_, i) => String(i + 1));
   }
   return achados;
@@ -1561,6 +1624,16 @@ function exemploVariavel(componente, token, indice) {
 }
 function analisarModelo(m) {
   const componentes = Array.isArray(m.components) ? m.components : [];
+  // Variavel posicional absurda ({{99999999}}): modelo corrompido nao
+  // vira lista gigante nem envio errado; fica marcado nao suportado.
+  const variavelExagerada = componentes.some(c => {
+    const textos = [c && c.text, c && c.url,
+      ...(((c && c.buttons) || []).map(b => b && b.url))];
+    return textos.some(t => {
+      const achados = String(t || '').match(/\{\{\s*(\d+)\s*\}\}/g) || [];
+      return achados.some(a => Number(a.replace(/\D/g, '')) > 100);
+    });
+  });
   const cab = componentes.find(c => c.type === 'HEADER');
   const corpo = componentes.find(c => c.type === 'BODY');
   const rodape = componentes.find(c => c.type === 'FOOTER');
@@ -1614,6 +1687,8 @@ function analisarModelo(m) {
         ', que o painel ainda não sabe enviar. Usa outro modelo.';
     }
   });
+  if (variavelExagerada && !naoSuportado)
+    naoSuportado = 'Esse modelo tem variável numerada fora do normal e o painel não sabe enviar com segurança. Usa outro modelo.';
   let texto = '';
   if (cab && cab.text) texto += cab.text + '\n\n';
   if (corpo && corpo.text) texto += corpo.text;
@@ -2307,7 +2382,12 @@ app.post('/api/modelo/previa', async (req, res) => {
   const produto = String(req.body.produto || PRODUTO_PADRAO_MODELO).trim();
   if (req.body.modelo) {
     try {
-      const info = acharModelo(await buscarModelosMeta(false), req.body.modelo, req.body.idioma);
+      const listaPrevia = await buscarModelosMeta(false);
+      const info = acharModelo(listaPrevia, req.body.modelo, req.body.idioma);
+      if (info && req.body.idioma && info.idioma && info.idioma !== req.body.idioma)
+        return res.status(400).json({ erro: 'O modelo "' + req.body.modelo + '" não existe no idioma ' +
+          req.body.idioma + ' (existe em: ' +
+          [...new Set(listaPrevia.filter(m => m.nome === req.body.modelo).map(m => m.idioma))].join(', ') + ').' });
       if (info) {
         const valores = normalizarValoresModelo(req.body, info, nome, produto);
         const montado = montarComponentesModelo(info, valores);
@@ -2357,10 +2437,16 @@ app.post('/api/modelo', async (req, res) => {
     } else if (req.body.components != null) {
       return res.status(400).json({ erro: 'Components do modelo em formato invalido. Confere o modelo e tenta de novo.' });
     } else {
-      const info = acharModelo(await buscarModelosMeta(false), nomeModelo, req.body.idioma);
+      const listaModelo = await buscarModelosMeta(false);
+      const info = acharModelo(listaModelo, nomeModelo, req.body.idioma);
       if (!info) return res.status(400).json({
         erro: 'Não achei o modelo "' + nomeModelo + '" na conta da Meta. Atualiza a lista de modelos e escolhe de novo. (código 132001 da Meta)'
       });
+      if (req.body.idioma && info.idioma && info.idioma !== req.body.idioma)
+        return res.status(400).json({ erro: 'O modelo "' + nomeModelo + '" não existe no idioma ' +
+          req.body.idioma + ' (existe em: ' +
+          [...new Set(listaModelo.filter(m => m.nome === nomeModelo).map(m => m.idioma))].join(', ') +
+          '). Não enviei em outro idioma sem avisar.' });
       if (info.status && info.status !== 'APPROVED') return res.status(400).json({
         erro: 'O modelo "' + nomeModelo + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.'
       });
@@ -2442,33 +2528,6 @@ const SCRIPT_TUDO = '<script>' +
 '/* som de erro desativado a pedido do Guaraci; banner some sozinho em 4s */' +
 'if(erroNovoBanner){bannerErroVisivel=bannerErroAssinatura;agendarSumicoBannerErro(bannerErroAssinatura)}' +
 '}}catch(e){}},5000);' +
-'async function mostrarNomesSalvos(){try{' +
-'var mapa=await(await fetch("/api/nomes-salvos")).json();' +
-'document.querySelectorAll("[data-telefone],.item").forEach(function(el){' +
-'var tel=(el.getAttribute&&el.getAttribute("data-telefone"))||"";' +
-'if(!tel){var m=el.textContent.match(/\\d{12,13}/);tel=m?m[0]:"";}' +
-'if(tel&&mapa[tel]&&!el.querySelector(".nomeSalvoTopo")){' +
-'var d=document.createElement("div");d.className="nomeSalvoTopo";' +
-'d.style.cssText="font-weight:bold;color:#7f1d1d";d.textContent=mapa[tel];el.prepend(d);}});' +
-'}catch(e){}}' +
-'setInterval(function(){if(!document.hidden)mostrarNomesSalvos()},60000);mostrarNomesSalvos();' +
-'function criarCampoNomeManual(){' +
-'if(document.getElementById("nomeManual1"))return;' +
-'var numeros=document.getElementById("numeros");if(!numeros)return;' +
-'var campo=document.createElement("input");campo.id="nomeManual1";' +
-'campo.placeholder="Nome manual {{1}} (se o número não tiver nome)";' +
-'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box";' +
-'numeros.parentNode.insertBefore(campo,numeros);}' +
-'setInterval(function(){if(!document.hidden)criarCampoNomeManual()},30000);criarCampoNomeManual();' +
-'var fetchOriginalTudo=window.fetch;' +
-'window.fetch=function(url,opcoes){try{' +
-'if(String(url).includes("/api/disparo/enviar")&&opcoes&&opcoes.body){' +
-'var campo=document.getElementById("nomeManual1");' +
-'var manual=campo?campo.value.trim():"";' +
-'var corpo=JSON.parse(opcoes.body);' +
-'var semNome=!corpo.nome||/^\\d+$/.test(String(corpo.nome).trim());' +
-'if(manual&&semNome){corpo.nome=manual;opcoes.body=JSON.stringify(corpo);}' +
-'}}catch(e){}return fetchOriginalTudo(url,opcoes);};' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && (req.path === '/' || req.path === '/disparos' || req.path === '/funil')) {
@@ -2482,54 +2541,9 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM TUDO =====
-// ===== CAMPO NOME MANUAL VISIVEL =====
-const SCRIPT_CAMPO_NOME = '<script>' +
-'function porCampoNomeNoModelo(){' +
-'var caixa=document.getElementById("caixaModeloDisparo");if(!caixa)return;' +
-'var campo=document.getElementById("nomeManual1");' +
-'if(!campo){campo=document.createElement("input");campo.id="nomeManual1";}' +
-'campo.placeholder="Nome manual {{1}} (se não tiver nome)";' +
-'campo.style.cssText="width:100%;padding:12px;margin:8px 0;font-size:16px;box-sizing:border-box;border:2px solid #dc2626;border-radius:8px";' +
-'if(campo.parentNode!==caixa.parentNode||campo.nextSibling!==caixa)' +
-'caixa.parentNode.insertBefore(campo,caixa);}' +
-'setInterval(function(){if(!document.hidden)porCampoNomeNoModelo()},30000);porCampoNomeNoModelo();' +
-'</' + 'script>';
-app.use((req, res, next) => {
-  if (req.method === 'GET' && req.path === '/') {
-    const sendOriginal = res.send.bind(res);
-    res.send = (corpo) => {
-      if (typeof corpo === 'string' && corpo.includes('</body>'))
-        corpo = corpo.replace('</body>', SCRIPT_CAMPO_NOME + '</body>');
-      return sendOriginal(corpo);
-    };
-  }
-  next();
-});
-// ===== FIM CAMPO NOME MANUAL VISIVEL =====
 // ===== LISTA NEGRA COMPLETA =====
 // ===== LISTA NEGRA TRAVA TUDO =====
 // (enviarWhats unificada no topo: trava da lista negra + banner + traducao)
-const SCRIPT_NOME_MANUAL_MODELO = '<script>' +
-'var fetchAntesModelo=window.fetch;' +
-'window.fetch=function(url,opcoes){try{' +
-'if(String(url).includes("/api/modelo")&&opcoes&&opcoes.body){' +
-'var campo=document.getElementById("nomeManual1");' +
-'var manual=campo?campo.value.trim():"";' +
-'var corpo=JSON.parse(opcoes.body);' +
-'if(manual&&!corpo.nome){corpo.nome=manual;opcoes.body=JSON.stringify(corpo);}' +
-'}}catch(e){}return fetchAntesModelo(url,opcoes);};' +
-'</' + 'script>';
-app.use((req, res, next) => {
-  if (req.method === 'GET' && req.path === '/') {
-    const sendOriginal = res.send.bind(res);
-    res.send = (corpo) => {
-      if (typeof corpo === 'string' && corpo.includes('</body>'))
-        corpo = corpo.replace('</body>', SCRIPT_NOME_MANUAL_MODELO + '</body>');
-      return sendOriginal(corpo);
-    };
-  }
-  next();
-});
 // ===== FIM LISTA NEGRA TRAVA TUDO =====
 // ===== LISTA NEGRA TRAVA 2 =====
 // (embrulho removido: a trava ja esta na enviarWhats unica)
@@ -2549,11 +2563,10 @@ const SCRIPT_MENU4 = '<script>(function(){' +
 'botao("📥 Caixa de Entrada","#7f1d1d",function(){location.href="/"});' +
 'botao("📣 Campanhas","#f57c00",function(){if(window.mostrarTela)mostrarTela("campanhas");else location.href="/#/campanhas"});' +
 'botao("🚫 Lista Negra","#c62828",function(){location.href="/lista-negra"});' +
-'botao("🛟 Resgate Disparo","#1565c0",function(){location.href="/disparos"});' +
 'if(coluna===document.body)document.body.prepend(barra);else coluna.prepend(barra);' +
 'if(location.search.includes("disparo=1")&&window.mostrarTela)setTimeout(function(){mostrarTela("campanhas")},500);' +
 '}' +
-'setInterval(function(){if(!document.hidden)criar()},30000);criar();' +
+'var tentativasMenu4=0;var timerMenu4=setInterval(function(){if(document.hidden)return;criar();if(++tentativasMenu4>=6)clearInterval(timerMenu4)},2000);criar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && ['/', '/disparos', '/lista-negra'].includes(req.path)) {
@@ -2579,7 +2592,7 @@ const SCRIPT_4_NO_MENU = '<script>(function(){' +
 'if(b.textContent.trim().endsWith("Disparo")&&!b.textContent.includes("Resgate")&&!menu.contains(b)){' +
 'b.style.width="100%";b.style.gridColumn="1/3";menu.appendChild(b);}});' +
 '}' +
-'setInterval(function(){if(!document.hidden)arrumar()},30000);arrumar();' +
+'var tentativas4=0;var timer4=setInterval(function(){if(document.hidden)return;arrumar();if(++tentativas4>=6)clearInterval(timer4)},2000);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -2600,6 +2613,9 @@ const SCRIPT_8_MENU_TOPO = '<script>(function(){' +
 'var menu=document.getElementById("menu4");' +
 'var abrir=document.getElementById("btnAbrirMenu");if(abrir)abrir.style.display="none";' +
 'if(menu){menu.querySelectorAll("button").forEach(function(b){' +
+'var txtB=b.textContent.replace(/[^A-Za-zÀ-ÿ ]/g,"").trim().toLowerCase();' +
+'var jaTem=Array.prototype.some.call(topo.querySelectorAll("button"),function(x){return x!==b&&x.textContent.replace(/[^A-Za-zÀ-ÿ ]/g,"").trim().toLowerCase()===txtB});' +
+'if(jaTem){b.remove();return}' +
 'b.style.cssText+=";width:100%;display:block;margin:4px 0";topo.appendChild(b);});' +
 'menu.style.display="none";}' +
 '["btnFunil","btnDisparo","btnSirene","btnEtiquetas"].forEach(function(id){' +
@@ -2607,7 +2623,7 @@ const SCRIPT_8_MENU_TOPO = '<script>(function(){' +
 'if(b){b.style.width="100%";b.style.display="block";b.style.margin="4px 0";topo.appendChild(b);}});' +
 'topo.style.minWidth="240px";' +
 '}' +
-'setInterval(function(){if(!document.hidden)arrumar()},30000);arrumar();' +
+'var tentativas8=0;var timer8=setInterval(function(){if(document.hidden)return;arrumar();if(++tentativas8>=6)clearInterval(timer8)},2000);arrumar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -2668,7 +2684,7 @@ const SCRIPT_TIRA_LARANJA = '<script>(function(){' +
 'document.querySelectorAll("button").forEach(function(b){' +
 'if(b.textContent.includes("📣")&&b.textContent.includes("Disparo"))b.remove();});' +
 '}' +
-'setInterval(function(){if(!document.hidden)tirar()},30000);tirar();' +
+'var tentativasLaranja=0;var timerLaranja=setInterval(function(){if(document.hidden)return;tirar();if(++tentativasLaranja>=6)clearInterval(timerLaranja)},2000);tirar();' +
 '})();</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -2691,6 +2707,20 @@ const cacheListaNegra = { conjunto: new Set(), ts: 0, carregado: false };
 // Lote A: bloqueio que ainda nao confirmou no banco (insert falhou ou
 // sem banco) mora aqui; o refresh do cache NUNCA descarta estes.
 const listaNegraSomenteMemoria = new Set();
+// Lote A: motivo/hora do bloqueio que so existe em memoria, pra tela da
+// lista negra MOSTRAR esse bloqueio (antes era invisivel e impossivel
+// de tirar pela tela). telefone -> {motivo, ts}
+const listaNegraMemoriaInfo = new Map();
+function marcarListaNegraMemoria(numero, motivo) {
+  listaNegraSomenteMemoria.add(numero);
+  if (!listaNegraMemoriaInfo.has(numero))
+    listaNegraMemoriaInfo.set(numero, { motivo: String(motivo || 'manual'), ts: Date.now() });
+  podarMapa(listaNegraMemoriaInfo, 5000);
+}
+function desmarcarListaNegraMemoria(numero) {
+  listaNegraSomenteMemoria.delete(numero);
+  listaNegraMemoriaInfo.delete(numero);
+}
 function garantirListaNegra() {
   if (!banco) return Promise.resolve(false);
   if (!promessaListaNegra) {
@@ -2705,29 +2735,56 @@ async function porListaNegra(tel, motivo) {
   const numero = String(tel || '').replace(/\D/g, '');
   if (!numero) return;
   cacheListaNegra.conjunto.add(numero); // vale ja, mesmo se o banco falhar
-  listaNegraSomenteMemoria.add(numero);
+  marcarListaNegraMemoria(numero, motivo);
   if (!banco) { console.log('LISTA NEGRA entrou (so memoria, sem banco)', numero, motivo); return; }
-  await garantirListaNegra();
-  await banco.query('INSERT INTO lista_negra (telefone,motivo,ts) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO UPDATE SET motivo=$2, ts=$3',
-    [numero, motivo || 'manual', Date.now()]);
-  listaNegraSomenteMemoria.delete(numero); // confirmou no banco
+  try {
+    await garantirListaNegra();
+    await banco.query('INSERT INTO lista_negra (telefone,motivo,ts) VALUES ($1,$2,$3) ON CONFLICT (telefone) DO UPDATE SET motivo=$2, ts=$3',
+      [numero, motivo || 'manual', Date.now()]);
+  } catch (e) {
+    // Continua bloqueado SO em memoria, mas VISIVEL e removivel na tela
+    // da lista negra (GET /api/lista-negra expoe a memoria).
+    console.log('LISTA NEGRA entrou so em memoria (banco falhou, visivel na tela)', numero, e.message);
+    throw e;
+  }
+  desmarcarListaNegraMemoria(numero); // confirmou no banco
   console.log('LISTA NEGRA entrou', numero, motivo);
 }
 async function tirarListaNegra(tel, motivo) {
   const numero = String(tel || '').replace(/\D/g, '');
   if (!numero) return;
-  if (!banco) { cacheListaNegra.conjunto.delete(numero); listaNegraSomenteMemoria.delete(numero); return; }
-  await garantirListaNegra();
+  if (!banco) { cacheListaNegra.conjunto.delete(numero); desmarcarListaNegraMemoria(numero); return; }
+  // Lote A (grave): quem NAO estava bloqueado NUNCA entra na lista por
+  // causa de erro de banco ao tirar (ex.: cliente disse "tenho
+  // interesse", o DELETE falhou e ele ficava bloqueado invisivel).
+  // Quem JA estava bloqueado continua bloqueado, mas VISIVEL e
+  // removivel na tela da lista negra, com aviso do erro.
+  const jaBloqueado = cacheListaNegra.conjunto.has(numero) ||
+    listaNegraSomenteMemoria.has(numero) ||
+    (typeof roboListaNegraMemoria !== 'undefined' && roboListaNegraMemoria.has(numero));
   try {
+    await garantirListaNegra();
     const r = await banco.query('DELETE FROM lista_negra WHERE telefone=$1', [numero]);
-    // Lote A: so sai da memoria DEPOIS do banco confirmar a exclusao.
+    // So sai da memoria DEPOIS do banco confirmar a exclusao.
     cacheListaNegra.conjunto.delete(numero);
-    listaNegraSomenteMemoria.delete(numero);
+    desmarcarListaNegraMemoria(numero);
     if (r.rowCount) console.log('LISTA NEGRA saiu', numero, motivo);
   } catch (e) {
-    cacheListaNegra.conjunto.add(numero); // nao confirmou a saida: continua bloqueado
-    listaNegraSomenteMemoria.add(numero);
-    throw e;
+    if (jaBloqueado) {
+      cacheListaNegra.conjunto.add(numero);
+      marcarListaNegraMemoria(numero, 'saída não confirmada no banco (tenta tirar de novo na tela)');
+    } else {
+      // Falha aberta com aviso: nao cria bloqueio novo.
+      cacheListaNegra.conjunto.delete(numero);
+      desmarcarListaNegraMemoria(numero);
+      console.log('LISTA NEGRA: erro ao tirar quem nao estava bloqueado; NAO bloqueei', numero, e.message);
+    }
+    const erro = new Error('Não consegui confirmar no banco a saída da lista negra (' +
+      numero + '). ' + (jaBloqueado
+        ? 'Ele continua na lista, visível na tela da lista negra: tenta tirar de novo quando o banco voltar.'
+        : 'Ele NÃO foi colocado na lista negra por causa desse erro.'));
+    erro.causaBanco = e.message;
+    throw erro;
   }
 }
 function semAcentoMinusculo(s) {
@@ -2737,6 +2794,8 @@ const FRASES_LISTA_NEGRA = [
   'bloquear', 'bloquear e denunciar', 'nao tenho interesse',
   'nao quero mais receber mensagens', 'nao quero mais receber',
   'nao quero mais mensagens', 'nao quero receber mensagens',
+  'nao quero receber mensagem', 'nao quero mais receber mensagem',
+  'para de mandar mensagem', 'pare de mandar mensagem',
   'nao quero receber', 'nao quero mais', 'para de mandar',
   'pare de mandar', 'sair', 'nao quero', 'parar', 'pare', 'remover',
   'descadastrar', 'cancelar', 'stop', 'unsubscribe'
@@ -2758,16 +2817,16 @@ function fraseOptoutClara(t) {
   const FIM = '(?=$|[.!?,;:])';
   return new RegExp(
     '(^|\\b)(' +
-    'nao quero( mais)? receber( mensagens?| mais( mensagens?| nada)?| nada( disso)?| contato| propaganda| ofertas?)?' + FIM + '|' +
-    'nao quero mais( mensagens?| nada( disso)?| isso| contato)?' + FIM + '|' +
-    'nao quero( mais)?( mensagens?| contato)' + FIM + '|' +
-    'nao me (manda|mande|envia|envie)( mais)?( mensagens?| isso| nada)?' + FIM + '|' +
-    '(para|pare|parar) de (me )?(mandar|enviar)( mensagens?| isso| nada)?' + FIM + '|' +
-    'parar de receber( mensagens?)?' + FIM + '|' +
-    'chega de mensagens?(\\b|$)|' +
+    'nao quero( mais)? receber( mensage(?:m|ns)| mais( mensage(?:m|ns)| nada)?| nada( disso)?| contato| propaganda| ofertas?)?' + FIM + '|' +
+    'nao quero mais( mensage(?:m|ns)| nada( disso)?| isso| contato)?' + FIM + '|' +
+    'nao quero( mais)?( mensage(?:m|ns)| contato)' + FIM + '|' +
+    'nao me (manda|mande|envia|envie)( mais)?( mensage(?:m|ns)| isso| nada)?' + FIM + '|' +
+    '(para|pare|parar) de (me )?(mandar|enviar)( mensage(?:m|ns)| isso| nada)?' + FIM + '|' +
+    'parar de receber( mensage(?:m|ns))?' + FIM + '|' +
+    'chega de mensage(?:m|ns)(\\b|$)|' +
     '(sair|me tira|tira|tirar|remover|me remove|me remover) da lista(\\b|$)|' +
     'quero sair( da lista)?' + FIM + '|me descadastra(r)?(\\b|$)|descadastrar(\\b|$)|' +
-    'cancelar( as| o)? (mensagens?|cadastro|inscricao)(\\b|$)|' +
+    'cancelar( as| o)? (mensage(?:m|ns)|cadastro|inscricao)(\\b|$)|' +
     'bloquear e denunciar(\\b|$)' +
     ')').test(texto);
 }
@@ -2775,7 +2834,11 @@ function interesseClaroListaNegra(t) {
   const texto = semAcentoMinusculo(t);
   if (!texto || /\b(nao|nunca|jamais|nem)\b/.test(texto)) return false;
   if (fraseOptoutClara(texto)) return false;
-  return /\b(tenho interesse|quero saber|quero informacoes|quero informacao|pode me mandar|quero receber|voltar a receber)\b/.test(texto);
+  // Lote A: "quero receber visita/foto/ligacao" NAO tira da lista: so
+  // "quero receber" de mensagens/informacoes/ofertas (ou a frase seca).
+  return /\b(tenho interesse|quero saber|quero informacoes|quero informacao|voltar a receber)\b/.test(texto) ||
+    /\bquero receber( mensage(?:m|ns)| informacoes| informacao| ofertas?| novidades| contato)?(?=$|[.!?,;:])/.test(texto) ||
+    /\bpode me mandar( mensage(?:m|ns)| informacoes| informacao| ofertas?| novidades)?(?=$|[.!?,;:])/.test(texto);
 }
 app.post('/webhook', async (req, res, next) => {
   // SINCRONO: opt-out/interesse grava ANTES de robo, campanha e push
@@ -2816,12 +2879,39 @@ app.post('/webhook', async (req, res, next) => {
 });
 app.get('/api/lista-negra', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
-  if (!banco) return res.json([]);
+  // Lote A: bloqueio so em memoria (banco falhou ao gravar/tirar, ou
+  // espelho do robo) APARECE aqui, marcado, e da pra tirar pela tela.
+  // Nada de bloqueio invisivel.
+  const daMemoria = () => {
+    const vistos = new Set();
+    const lista = [];
+    const fontes = [...listaNegraSomenteMemoria,
+      ...(typeof roboListaNegraMemoria !== 'undefined' ? roboListaNegraMemoria : [])];
+    for (const tel of fontes) {
+      if (vistos.has(tel)) continue;
+      vistos.add(tel);
+      const info = listaNegraMemoriaInfo.get(tel) || {};
+      lista.push({ telefone: tel,
+        motivo: (info.motivo || 'bloqueio só na memória') +
+          ' (só na memória: o banco não confirmou; dá pra tirar aqui)',
+        ts: info.ts || Date.now(), somenteMemoria: true });
+    }
+    return lista;
+  };
+  if (!banco) return res.json(daMemoria());
   try {
     await garantirListaNegra();
     const r = await banco.query('SELECT telefone, motivo, ts FROM lista_negra ORDER BY ts DESC');
-    res.json(r.rows);
-  } catch (e) { res.status(400).json({ erro: e.message }); }
+    const noBanco = new Set(r.rows.map(l => String(l.telefone).replace(/\D/g, '')));
+    const extras = daMemoria().filter(l => !noBanco.has(l.telefone));
+    res.json([...extras, ...r.rows]);
+  } catch (e) {
+    // Banco falhando: mostra pelo menos a memoria (visivel/removivel),
+    // com o erro no cabecalho, em vez de lista vazia fingindo que nao
+    // tem ninguem bloqueado.
+    res.set('X-Lista-Negra-Banco', 'falhou');
+    res.json(daMemoria());
+  }
 });
 app.post('/api/lista-negra', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
@@ -2843,6 +2933,9 @@ app.post('/api/lista-negra/remover', async (req, res) => {
     await tirarListaNegra(telRemover, 'manual');
     registrarDecisaoWebhook('lista:' + telRemover, Date.now(), null);
     registrarDecisaoWebhook('campanha:' + telRemover, Date.now(), null);
+    // Tambem limpa o espelho do robo (tirarListaNegra ja faz pelo
+    // motivo 'manual', aqui e garantia).
+    if (typeof roboListaNegraMemoria !== 'undefined') roboListaNegraMemoria.delete(telRemover);
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
@@ -2877,29 +2970,52 @@ button:hover{filter:brightness(.95)}
 <div class="caixa"><h3>Quem tá na lista (<span id="total">0</span>)</h3><div id="lista"></div></div>
 <script>
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+var assinaturaListaNegra='';
 async function carregar(){
- var dados=await(await fetch('/api/lista-negra')).json();
- document.getElementById('total').textContent=dados.length;
- document.getElementById('lista').innerHTML=dados.length?dados.map(function(p){
-  return '<div class="linha"><div><b>'+esc(p.telefone)+'</b><div class="motivo">'+esc(p.motivo||'')+
-  ' - '+new Date(Number(p.ts)).toLocaleString('pt-BR')+'</div></div>'+
-  '<button class="remover" onclick="remover(\\''+p.telefone+'\\')">Tirar da lista</button></div>'}).join('')
-  :'<p>Ninguém na lista negra.</p>';
+ try{
+  var r=await fetch('/api/lista-negra');
+  var dados=await r.json().catch(function(){return null});
+  if(!r.ok||!Array.isArray(dados))throw new Error((dados&&dados.erro)||('servidor respondeu '+r.status));
+  var assinatura=JSON.stringify(dados);
+  if(assinatura===assinaturaListaNegra)return; // nada mudou: nao redesenha
+  assinaturaListaNegra=assinatura;
+  document.getElementById('total').textContent=dados.length;
+  document.getElementById('lista').innerHTML=dados.length?dados.map(function(p){
+   return '<div class="linha"><div><b>'+esc(p.telefone)+'</b><div class="motivo">'+esc(p.motivo||'')+
+   ' - '+new Date(Number(p.ts)).toLocaleString('pt-BR')+'</div></div>'+
+   '<button class="remover" onclick="remover(\\''+p.telefone+'\\')">Tirar da lista</button></div>'}).join('')
+   :'<p>Ninguém na lista negra.</p>';
+ }catch(e){
+  var aviso=document.getElementById('aviso');
+  var msg='⚠️ Não consegui atualizar a lista agora ('+e.message+'). A lista abaixo continua valendo; tentando de novo sozinho.';
+  if(aviso&&aviso.textContent!==msg)aviso.textContent=msg;
+ }
 }
 async function adicionar(){
  var telefone=document.getElementById('telefone').value;
  var motivo=document.getElementById('motivo').value;
+ try{
  var d=await(await fetch('/api/lista-negra',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({telefone:telefone,motivo:motivo})})).json();
- document.getElementById('aviso').textContent=d.ok?'✅ '+d.telefone+' entrou na lista negra':'❌ '+d.erro;
- if(d.ok){document.getElementById('telefone').value='';document.getElementById('motivo').value='';carregar()}
+ document.getElementById('aviso').textContent=d.ok?'✅ '+d.telefone+' entrou na lista negra':'❌ '+(d.erro||'não consegui adicionar');
+ if(d.ok){document.getElementById('telefone').value='';document.getElementById('motivo').value='';assinaturaListaNegra='';carregar()}
+ }catch(e){document.getElementById('aviso').textContent='❌ Não consegui adicionar: '+e.message}
 }
 async function remover(tel){
  if(!confirm('Tirar '+tel+' da lista negra?'))return;
- await fetch('/api/lista-negra/remover',{method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({telefone:tel})});
- carregar();
+ try{
+  var d=await(await fetch('/api/lista-negra/remover',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({telefone:tel})})).json().catch(function(){return{}});
+  document.getElementById('aviso').textContent=d.ok?'✅ '+tel+' saiu da lista negra':'❌ '+(d.erro||'Não consegui tirar agora. Tenta de novo.');
+  assinaturaListaNegra='';carregar();
+  }catch(e){document.getElementById('aviso').textContent='❌ Não consegui tirar: '+e.message}
 }
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(evento){
+ var dadosPush=evento.data||{};
+ if(dadosPush.tipo!=='abrir-conversa-push')return;
+ var telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
+ location.href='/?tel='+encodeURIComponent(telPush);
+});
 carregar();setInterval(function(){if(!document.hidden)carregar()},5000);document.addEventListener('visibilitychange',function(){if(!document.hidden)carregar()});
 <\/script></body></html>`);
 });
@@ -2911,7 +3027,7 @@ const SCRIPT_MENU_LISTA_NEGRA = '<script>' +
 'b.onclick=function(){location.href="/lista-negra"};' +
 'var coluna=document.getElementById("coluna");' +
 'if(coluna)coluna.prepend(b);else document.body.prepend(b);}' +
-'setInterval(function(){if(!document.hidden)porListaNegraNoMenu()},30000);porListaNegraNoMenu();' +
+'var tentativasLN=0;var timerLN=setInterval(function(){if(document.hidden)return;porListaNegraNoMenu();if(++tentativasLN>=6)clearInterval(timerLN)},2000);porListaNegraNoMenu();' +
 '</' + 'script>';
 app.use((req, res, next) => {
   if (req.method === 'GET' && req.path === '/') {
@@ -3145,7 +3261,9 @@ const SCRIPT_SINO = `<script>
       contagemCliente[c.telefone] = qtd;
       if (!baselineFeita) return;
       if (antes === undefined) {
-        if (qtd > 0 && !tipoIgnorado(c)) novas.push({ c: c, qtd: qtd });
+        var recente = c.ultimaClienteTs && Date.now() - c.ultimaClienteTs < 3 * 60 * 1000;
+        var naoLidaNova = c.ultimaClienteTs && (c.vistoAteTs || 0) < c.ultimaClienteTs;
+        if (qtd > 0 && recente && naoLidaNova && !tipoIgnorado(c)) novas.push({ c: c, qtd: qtd });
       } else if (qtd > antes && !tipoIgnorado(c)) {
         novas.push({ c: c, qtd: qtd - antes });
       }
@@ -3364,9 +3482,6 @@ app.use((req, res, next) => {
 // ===== TIMER 24H =====
 const SCRIPT_TIMER = `<script>
 (function() {
-  var estiloTimer = document.createElement('style');
-  estiloTimer.textContent = '.prazo{display:none!important}';
-  document.head.appendChild(estiloTimer);
   var alertados = {};
   function som2Horas() {
     return; try {
@@ -3546,13 +3661,7 @@ const SCRIPT_FECHADA = `<script>
   document.head.appendChild(estiloTopo);
     var btnAb = document.getElementById('btnAbertas');
   if (btnAb) btnAb.onclick = function() {
-    verFechadas = false;
-    verArquivadas = false;
-    filtroValor = 'todas';
-    filtroSubValor = 'todas';
-    if (typeof filtroAguardando !== 'undefined' && filtroAguardando) filtroAguardando = false;
-    if (typeof alternarFiltroOperador === 'function') alternarFiltroOperador('todos');
-    else if (typeof carregarLista === 'function') carregarLista();
+    if (typeof alternarVerFechadas === 'function') alternarVerFechadas(false);
   };
   function fechada(tel) { return typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada; }
   function aplicar() {
@@ -3598,7 +3707,7 @@ const SCRIPT_FECHADA = `<script>
       if (e.id === 'btnReabrirConversa') return;
       if (travada) {
         if (!e.disabled) { e.dataset.travaFechada = '1'; e.disabled = true; }
-      } else if (e.dataset.travaFechada) {
+      } else if (e.dataset.travaFechada && !e.dataset.travaCarregando) {
         delete e.dataset.travaFechada; e.disabled = false;
       }
     });
@@ -3635,8 +3744,14 @@ app.post('/webhook', (req, res, next) => {
       // Ultimo status por telefone (aviso "leu"), sem regredir read->delivered.
       const ordem = { sent: 1, delivered: 2, read: 3, failed: 4 };
       const anterior = leituras[s.recipient_id];
-      if (!anterior || (ordem[s.status] || 0) >= (ordem[anterior.status] || 0) || anterior.status === 'failed')
-        leituras[s.recipient_id] = { status: s.status, ts: Number(s.timestamp) * 1000 };
+      if (!anterior || (ordem[s.status] || 0) >= (ordem[anterior.status] || 0) || anterior.status === 'failed') {
+        leituras[s.recipient_id] = { status: s.status,
+          ts: Math.min(Number(s.timestamp) * 1000 || Date.now(), Date.now() + 5 * 60 * 1000) };
+        const chavesLeituras = Object.keys(leituras);
+        if (chavesLeituras.length > 1000)
+          for (const antiga of chavesLeituras.slice(0, chavesLeituras.length - 1000))
+            delete leituras[antiga];
+      }
       // Status da mensagem certa, pelo wamid: ticks no balao.
       acompanharFundo(atualizarStatusMensagem(s)
         .catch(e => console.log('erro atualizando status', e.message)));
@@ -3748,18 +3863,45 @@ function garantirSeqMensagem(m) {
   return m;
 }
 function ordenarMensagens(msgs) {
-  return (msgs || []).slice().sort((a, b) =>
+  const lista = (msgs || []).slice();
+  // Ja em ordem (caso comum): uma passada de conferencia em vez de
+  // ordenar de novo a cada polling/relatorio com historico grande.
+  let ordenada = true;
+  for (let i = 1; i < lista.length; i++) {
+    const a = lista[i - 1], b = lista[i];
+    if ((Number(a.ts) || 0) > (Number(b.ts) || 0) ||
+        ((Number(a.ts) || 0) === (Number(b.ts) || 0) &&
+         (Number(a.seq) || 0) > (Number(b.seq) || 0))) { ordenada = false; break; }
+  }
+  if (!ordenada) lista.sort((a, b) =>
     (Number(a.ts) || 0) - (Number(b.ts) || 0) ||
     (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  return lista;
 }
 let carregandoBanco = false;
 const { Pool } = require('pg');
 // Banco com timeout: query/conexao pendurada nao trava envio, webhook
 // nem campanha pra sempre. BANCO_TIMEOUT_MS so pra teste/ajuste fino.
 const BANCO_TIMEOUT_MS = Math.min(120000, Math.max(1000, Number(process.env.BANCO_TIMEOUT_MS) || 15000));
+// Certificado do banco: por padrao segue como antes (o Postgres
+// gerenciado usa cadeia que o Node nao valida sozinho e trocar de uma
+// vez derrubaria o painel). Com DATABASE_CA_CERT (PEM, pode vir com
+// \n escapado) ou sslmode=verify-ca/verify-full na URL, a validacao
+// liga de verdade. DATABASE_SSL_REJECT_UNAUTHORIZED=1 forca com a CA
+// do sistema.
+function sslBanco() {
+  const caBruta = String(process.env.DATABASE_CA_CERT || '').trim();
+  if (caBruta) return { rejectUnauthorized: true, ca: caBruta.replace(/\\n/g, '\n') };
+  let sslmode = '';
+  try { sslmode = new URL(process.env.DATABASE_URL).searchParams.get('sslmode') || ''; } catch (e) {}
+  if (sslmode === 'verify-ca' || sslmode === 'verify-full' ||
+      process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === '1')
+    return { rejectUnauthorized: true };
+  return { rejectUnauthorized: false };
+}
 const banco = process.env.DATABASE_URL ? new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
+  ssl: sslBanco(),
   max: 5,
   connectionTimeoutMillis: BANCO_TIMEOUT_MS,
   query_timeout: BANCO_TIMEOUT_MS,
@@ -4004,11 +4146,42 @@ async function buscarIdMensagemJaGravada(telefone, m) {
   } catch (e) {}
   return null;
 }
+// Falha transitoria do banco (conexao/timeout/restart do Postgres) nao
+// pode perder a mensagem no proximo restart do painel: tenta de novo
+// com espera crescente. O INSERT e idempotente (ON CONFLICT + indice
+// unico por wamid/id_local), entao repetir nao duplica. Erro de dados/
+// restricao nao repete. A escrita conta como ativa durante as tentativas,
+// entao a restauracao espera drenar (teto total abaixo dos 2 min dela).
+function erroBancoTransitorio(e) {
+  if (!e) return false;
+  const codigo = String(e.code || '');
+  if (/^(22|23|42)/.test(codigo)) return false; // dados/restricao/schema
+  return !codigo || ['57014', '08000', '08003', '08006', '57P01', '57P03',
+    '53300', '53400'].includes(codigo) ||
+    /timeout|connection|terminat|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE/i.test(e.message || '');
+}
 async function salvarNoBanco(telefone, nome, m) {
   if (!banco || carregandoBanco) return;
   const liberarEscrita = iniciarEscritaFundo();
-  try { return await salvarNoBancoInterno(telefone, nome, m); }
-  finally { liberarEscrita(); }
+  try {
+    const baseMs = Math.max(0, Number(process.env.SALVAR_BANCO_RETRY_MS) || 2000);
+    for (let tentativa = 0; ; tentativa++) {
+      try {
+        const gravou = await salvarNoBancoInterno(telefone, nome, m);
+        if (gravou !== false) { delete m.erroGravacaoBanco; return gravou; }
+        if (tentativa >= 4) break;
+      } catch (e) {
+        if (tentativa >= 4 || !erroBancoTransitorio(e)) break;
+        console.log('banco: salvar mensagem falhou (tentativa ' + (tentativa + 1) + '), tentando de novo', e.message);
+      }
+      m._gravacaoBancoIniciada = false;
+      await new Promise(r => setTimeout(r, baseMs * Math.pow(2, tentativa)));
+    }
+    m.erroGravacaoBanco = 'Não consegui gravar esta mensagem no banco. Ela está na tela agora, mas pode sumir num reinício do servidor.';
+    try { registrarErro(telefone, '', 'Mensagem não gravada no banco', 'A mensagem está na conversa agora, mas pode sumir se o servidor reiniciar. Confere o banco.'); } catch (e) {}
+    try { cacheConversas.ts = 0; } catch (e) {}
+    return false;
+  } finally { liberarEscrita(); }
 }
 async function salvarNoBancoInterno(telefone, nome, m) {
   let inseriu = false;
@@ -4053,6 +4226,9 @@ async function salvarNoBancoInterno(telefone, nome, m) {
     // novas ainda salva a mensagem. Qualquer outro erro (inclusive
     // timeout apos o retry) nao insere de novo pra nao duplicar.
     if (e.code !== '42703' && e.code !== '42P01') {
+      // Transitorio sobe pro retry de salvarNoBanco (insert idempotente,
+      // nao duplica). O resto fica so no log, sem repetir.
+      if (erroBancoTransitorio(e)) throw e;
       console.log('erro salvando no banco (sem repetir insert pra nao duplicar)', e.message);
       return;
     }
@@ -4060,7 +4236,7 @@ async function salvarNoBancoInterno(telefone, nome, m) {
       const inserida = await banco.query('INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id', [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null]);
       if (inserida.rows[0] && inserida.rows[0].id) m.seq = Number(inserida.rows[0].id);
     }
-    catch (e2) { console.log('erro salvando no banco', e2.message); }
+    catch (e2) { console.log('erro salvando no banco', e2.message); return false; }
   }
 }
 // Envio rapido: a bolha nasce na tela na hora (otimista) com um idLocal.
@@ -4075,13 +4251,90 @@ function idLocalDoPedido(req) {
 // "tentar de novo" apos timeout reaproveita o resultado do primeiro.
 // Sucesso fica guardado 10 min; falha libera pra tentar de verdade.
 const enviosMetaPorIdLocal = new Map();
+// Lote A: anti-duplicacao PERSISTENTE no banco. A memoria (10 min) nao
+// bastava: restart no meio + "tentar de novo" com o mesmo idLocal
+// enviava de novo. Agora a intencao grava ANTES de chamar a Meta
+// (estado 'enviando'); sucesso grava o wamid; incerto fica 'incerto'
+// e nunca reenvia; recusa clara vira 'falha' e libera retry legitimo.
+let promessaEnviosIdempotentes = null;
+function garantirEnviosIdempotentes() {
+  if (!banco) return Promise.resolve(false);
+  if (!promessaEnviosIdempotentes) {
+    promessaEnviosIdempotentes = banco.query(
+      'CREATE TABLE IF NOT EXISTS envios_idempotentes (telefone TEXT, id_local TEXT, estado TEXT, wamid TEXT, erro TEXT, ts BIGINT, atualizado_em BIGINT, PRIMARY KEY (telefone, id_local))')
+      .then(() => true)
+      .catch(e => { promessaEnviosIdempotentes = null; throw e; });
+  }
+  return promessaEnviosIdempotentes;
+}
+async function reservarEnvioIdempotente(telefone, idLocal) {
+  // Devolve {reservado:true} se pode enviar, ou {resultado} / lanca
+  // erro incerto se ja enviou/ficou incerto antes (inclusive restart).
+  if (!banco) return { reservado: true, semBanco: true };
+  try { await garantirEnviosIdempotentes(); }
+  catch (e) {
+    const erro = new Error('Banco de dados indisponível agora: não enviei pra não duplicar a mensagem. Tenta de novo daqui a pouco.');
+    erro.codigoMeta = 'banco-indisponivel';
+    throw erro;
+  }
+  const tel = String(telefone || '').replace(/\D/g, '');
+  const ins = await banco.query(
+    "INSERT INTO envios_idempotentes (telefone, id_local, estado, ts, atualizado_em) VALUES ($1,$2,'enviando',$3,$3) ON CONFLICT (telefone, id_local) DO NOTHING RETURNING estado",
+    [tel, idLocal, Date.now()]);
+  if (ins.rows.length) return { reservado: true };
+  const r = await banco.query(
+    'SELECT estado, wamid, erro FROM envios_idempotentes WHERE telefone=$1 AND id_local=$2',
+    [tel, idLocal]);
+  const reg = r.rows[0] || {};
+  if (reg.estado === 'enviado')
+    return { resultado: { messages: reg.wamid ? [{ id: reg.wamid }] : [],
+      ok: true, status: 'sent', wamid: reg.wamid || null, duplicado: true } };
+  if (reg.estado === 'falha') {
+    // Recusa clara anterior: assume a reserva de novo, atomicamente.
+    const upd = await banco.query(
+      "UPDATE envios_idempotentes SET estado='enviando', erro=NULL, atualizado_em=$3 WHERE telefone=$1 AND id_local=$2 AND estado='falha' RETURNING estado",
+      [tel, idLocal, Date.now()]);
+    if (upd.rows.length) return { reservado: true };
+  }
+  const erro = new Error('Esse envio já foi tentado e ficou INCERTO (pode ter chegado). Não reenviei pra não duplicar. Confere a conversa antes de mandar de novo.');
+  erro.codigoMeta = 'rede-incerto';
+  erro.incerto = true;
+  throw erro;
+}
+async function concluirEnvioIdempotente(telefone, idLocal, estado, wamid, erroMsg) {
+  if (!banco) return;
+  try {
+    await garantirEnviosIdempotentes();
+    await banco.query(
+      'UPDATE envios_idempotentes SET estado=$3, wamid=$4, erro=$5, atualizado_em=$6 WHERE telefone=$1 AND id_local=$2',
+      [String(telefone || '').replace(/\D/g, ''), idLocal, estado,
+       wamid || null, erroMsg ? String(erroMsg).slice(0, 500) : null, Date.now()]);
+  } catch (e) { console.log('envio idempotente: erro gravando desfecho', e.message); }
+}
 async function chamarMetaUmaVez(telefone, idLocal, executar) {
   if (!idLocal) return executar();
   const chave = String(telefone || '') + '|' + idLocal;
   const existente = enviosMetaPorIdLocal.get(chave);
   if (existente) return existente.promessa;
-  const promessa = (async () => executar())();
+  const promessa = (async () => {
+    const reserva = await reservarEnvioIdempotente(telefone, idLocal);
+    if (reserva.resultado) return reserva.resultado;
+    try {
+      const resultado = await executar();
+      const wamid = (resultado && (resultado.wamid ||
+        (resultado.messages && resultado.messages[0] && resultado.messages[0].id))) || null;
+      await concluirEnvioIdempotente(telefone, idLocal, 'enviado', wamid, null);
+      return resultado;
+    } catch (e) {
+      const incerto = !!(e && (e.incerto || e.codigoMeta === 'timeout' ||
+        e.codigoMeta === 'rede-incerto'));
+      await concluirEnvioIdempotente(telefone, idLocal,
+        incerto ? 'incerto' : 'falha', null, e && e.message);
+      throw e;
+    }
+  })();
   enviosMetaPorIdLocal.set(chave, { promessa: promessa, ts: Date.now() });
+  podarMapa(enviosMetaPorIdLocal, 1000);
   try {
     const resultado = await promessa;
     setTimeout(() => {
@@ -4090,9 +4343,9 @@ async function chamarMetaUmaVez(telefone, idLocal, executar) {
     }, 10 * 60 * 1000).unref?.();
     return resultado;
   } catch (e) {
-    // Timeout e incerto (a Meta pode ter recebido): guarda o resultado
-    // pra "tentar de novo" nao duplicar. Recusa clara libera o retry.
-    if (e && e.codigoMeta === 'timeout') {
+    // Incerto (timeout/rede): guarda na memoria tambem; o banco ja
+    // guarda pra sempre. Recusa clara libera o retry.
+    if (e && (e.incerto || e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto')) {
       setTimeout(() => {
         const atual = enviosMetaPorIdLocal.get(chave);
         if (atual && atual.promessa === promessa) enviosMetaPorIdLocal.delete(chave);
@@ -4119,6 +4372,7 @@ async function enviarMidiaUmaVez(telefone, idLocal, assinaturaConteudo, executar
   if (existente) return existente.promessa;
   const promessa = (async () => executar())();
   enviosMidiaPorHash.set(chave, { promessa: promessa, ts: Date.now() });
+  podarMapa(enviosMidiaPorHash, 1000);
   try {
     const resultado = await promessa;
     const timer = setTimeout(() => {
@@ -4128,7 +4382,7 @@ async function enviarMidiaUmaVez(telefone, idLocal, assinaturaConteudo, executar
     if (timer.unref) timer.unref();
     return resultado;
   } catch (e) {
-    if (e && e.codigoMeta === 'timeout') {
+    if (e && (e.incerto || e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto')) {
       const timer = setTimeout(() => {
         const atual = enviosMidiaPorHash.get(chave);
         if (atual && atual.promessa === promessa) enviosMidiaPorHash.delete(chave);
@@ -4147,12 +4401,27 @@ function registrarEnvioOperador(telefone, registro) {
   if (registro.idLocal) {
     const existente = c.mensagens.find(m => m.idLocal === registro.idLocal);
     if (existente) {
+      // Lote A: repeticao/retry NUNCA apaga o que ja foi enviado. Se o
+      // registro guardado ja tem wamid/status de enviado e o novo vem
+      // como falha/sem wamid, o historico continua mostrando o
+      // ENVIADO (antes a falha sobrescrevia e parecia que nao foi).
+      const jaEnviado = existente.wamid &&
+        ['sent', 'delivered', 'read'].includes(String(existente.status || '').toLowerCase());
+      if (jaEnviado && (registro.status === 'failed' || !registro.wamid)) {
+        try { cacheConversas.ts = 0; } catch (e) {}
+        return existente;
+      }
       Object.assign(existente, registro);
       aplicarStatusPendente(existente, telefone);
       if (existente.wamid) mensagensPorWamid.set(existente.wamid, { telefone: telefone, mensagem: existente });
       try { cacheConversas.ts = 0; } catch (e) {}
       if (banco && !carregandoBanco) {
-        garantirColunasStatus().then(() => banco.query(
+        acompanharFundo((async () => {
+          const baseMs = Math.max(0, Number(process.env.SALVAR_BANCO_RETRY_MS) || 2000);
+          for (let tentativa = 0; ; tentativa++) {
+            try {
+              await garantirColunasStatus();
+              await banco.query(
           'UPDATE mensagens SET texto=$1, tipo=$2, ts=$3, operador=$4, wamid=$5, status=$6, erro_status=$7, status_ts=$8, modelo_info=$9, midia_id=$10, localizacao=$11, encaminhada=$12 WHERE id_local=$13 AND telefone=$14',
           [existente.texto, existente.tipo || null, existente.ts, existente.operador || null,
            existente.wamid || null, existente.status || null, existente.erroStatus || null,
@@ -4160,8 +4429,15 @@ function registrarEnvioOperador(telefone, registro) {
            existente.midiaId || null,
            existente.localizacao ? JSON.stringify(existente.localizacao) : null,
            existente.encaminhada ? true : null,
-           registro.idLocal, telefone]
-        )).catch(e => console.log('erro atualizando envio no banco', e.message));
+           registro.idLocal, telefone]);
+              return;
+            } catch (e) {
+              if (tentativa >= 4 || !erroBancoTransitorio(e)) throw e;
+              await new Promise(r => setTimeout(r, baseMs * Math.pow(2, tentativa)));
+            }
+          }
+        })().catch(e => { console.log('erro atualizando envio no banco', e.message);
+          try { registrarErro(telefone, '', 'Envio não atualizado no banco', 'A mensagem foi enviada, mas o registro no banco falhou e pode ficar desatualizado num reinício.'); } catch (e2) {} }));
       }
       return existente;
     }
@@ -4169,7 +4445,7 @@ function registrarEnvioOperador(telefone, registro) {
   c.mensagens.push(registro);
   return registro;
 }
-function pegarConversa(telefone, nome) {
+function pegarConversa(telefone, nome, opcoesNome) {
   if (!conversas.has(telefone)) {
     const nova = { telefone, nome: nome || telefone, mensagens: [] };
     const pushOriginal = nova.mensagens.push.bind(nova.mensagens);
@@ -4195,14 +4471,23 @@ function pegarConversa(telefone, nome) {
     conversas.set(telefone, nova);
   }
   const c = conversas.get(telefone);
-  if (nome) c.nome = nome;
+  if (nome) {
+    // Lote A: nome manual da ficha/nome salvo NUNCA e sobrescrito pelo
+    // nome do perfil do WhatsApp (webhook) nem por nome de campanha.
+    let nomeManual = '';
+    try {
+      const ficha = (typeof fichasContatos !== 'undefined') ? fichasContatos.get(telefone) : null;
+      nomeManual = (ficha && ficha.nome) || cacheNomesSalvos.get(telefone) || '';
+    } catch (e) {}
+    c.nome = (opcoesNome && opcoesNome.manual) ? nome : (nomeManual || nome);
+  }
   return c;
 }
 // Carga das mensagens PAGINADA por id (1000 por vez): a consulta unica
 // antiga estourava o timeout curto do banco com historico grande, caia
 // no catch e o painel subia VAZIO fingindo sucesso. Agora cada pagina
-// cabe no timeout, as linhas sao juntadas ANTES de entrar na memoria
-// (falha no meio nao deixa meia carga nem duplica na nova tentativa) e
+// cabe no timeout e entra pagina a pagina (falha no meio nao conclui
+// a carga nem duplica na nova tentativa) e
 // falha de verdade NAO conclui a carga inicial: tenta de novo com
 // espera crescente e a fila do webhook continua segurando, com aviso
 // claro no log e em /api/versao (cargaBancoErro).
@@ -4214,46 +4499,53 @@ async function carregarBancoUmaVez() {
   await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
   await garantirTabelaConfig();
   await banco.query('CREATE INDEX IF NOT EXISTS mensagens_telefone_ts_idx ON mensagens (telefone, ts)');
-  const linhas = [];
-  let ultimoId = 0;
+  // Pagina a pagina direto pra memoria (sem juntar TODAS as linhas
+  // antes: com historico grande isso dobrava a memoria na subida).
+  // Falha no meio: a carga nao conclui, o webhook segue na fila e a
+  // nova tentativa nao duplica o que ja entrou (dedupe por seq/wamid/
+  // idLocal reconstruido da memoria). carregandoBanco so fica ligado
+  // no trecho sincrono de cada pagina: envio do operador entre uma
+  // pagina e outra continua salvando normalmente.
+  const jaNaMemoria = new Set();
+  for (const c of conversas.values()) for (const m of c.mensagens) {
+    if (m.seq) jaNaMemoria.add('seq:' + Number(m.seq));
+    if (m.wamid) jaNaMemoria.add('wamid:' + m.wamid);
+    if (m.idLocal) jaNaMemoria.add('idLocal:' + m.idLocal);
+  }
+  let ultimoId = 0, totalLinhas = 0;
   for (;;) {
     const r = await banco.query(
       'SELECT id, telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao, modelo_info, id_local FROM mensagens WHERE id > $1 ORDER BY id ASC LIMIT 1000',
       [ultimoId]);
     if (!r.rows.length) break;
-    linhas.push(...r.rows);
+    totalLinhas += r.rows.length;
     ultimoId = Number(r.rows[r.rows.length - 1].id) || ultimoId;
+    carregandoBanco = true;
+    try {
+      for (const l of r.rows) {
+        if ((l.id && jaNaMemoria.has('seq:' + Number(l.id))) ||
+            (l.wamid && jaNaMemoria.has('wamid:' + l.wamid)) ||
+            (l.id_local && jaNaMemoria.has('idLocal:' + l.id_local))) continue;
+        if (l.id) jaNaMemoria.add('seq:' + Number(l.id));
+        if (l.wamid) jaNaMemoria.add('wamid:' + l.wamid);
+        if (l.id_local) jaNaMemoria.add('idLocal:' + l.id_local);
+        const conversa = pegarConversa(l.telefone, l.nome);
+        conversa.mensagens.push({
+          seq: l.id ? Number(l.id) : null,
+          de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
+          wamid: l.wamid || null, status: l.status || null, erroStatus: l.erro_status || null,
+          statusTs: l.status_ts ? Number(l.status_ts) : null,
+          reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null,
+          encaminhada: !!l.encaminhada, idLocal: l.id_local || null,
+          modeloInfo: (() => { try { return l.modelo_info ? JSON.parse(l.modelo_info) : null; } catch (e) { return null; } })(),
+          localizacao: (() => { try { return l.localizacao ? JSON.parse(l.localizacao) : null; } catch (e) { return null; } })()
+        });
+      }
+    } finally { carregandoBanco = false; }
     if (r.rows.length < 1000) break;
   }
-  carregandoBanco = true;
-  try {
-    // Indices do que ja esta na memoria (envio feito durante a carga):
-    // a linha do banco nao entra de novo nem duplica a bolha.
-    const jaNaMemoria = new Set();
-    for (const c of conversas.values()) for (const m of c.mensagens) {
-      if (m.seq) jaNaMemoria.add('seq:' + Number(m.seq));
-      if (m.wamid) jaNaMemoria.add('wamid:' + m.wamid);
-      if (m.idLocal) jaNaMemoria.add('idLocal:' + m.idLocal);
-    }
-    for (const l of linhas) {
-      if ((l.id && jaNaMemoria.has('seq:' + Number(l.id))) ||
-          (l.wamid && jaNaMemoria.has('wamid:' + l.wamid)) ||
-          (l.id_local && jaNaMemoria.has('idLocal:' + l.id_local))) continue;
-      const conversa = pegarConversa(l.telefone, l.nome);
-      conversa.mensagens.push({
-        seq: l.id ? Number(l.id) : null,
-        de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
-        wamid: l.wamid || null, status: l.status || null, erroStatus: l.erro_status || null,
-        statusTs: l.status_ts ? Number(l.status_ts) : null,
-        reacaoOperador: l.reacao_operador || null, reacaoCliente: l.reacao_cliente || null,
-        encaminhada: !!l.encaminhada, idLocal: l.id_local || null,
-        modeloInfo: (() => { try { return l.modelo_info ? JSON.parse(l.modelo_info) : null; } catch (e) { return null; } })(),
-        localizacao: (() => { try { return l.localizacao ? JSON.parse(l.localizacao) : null; } catch (e) { return null; } })()
-      });
-    }
-  } finally { carregandoBanco = false; }
-  console.log('banco carregado:', linhas.length, 'mensagens');
-  return linhas.length;
+  console.log('banco carregado:', totalLinhas, 'mensagens');
+  return totalLinhas;
 }
 async function carregarBanco(tentativas) {
   if (!banco) {
@@ -4479,7 +4771,7 @@ async function enviarPushPara(sub, payload) {
       'Authorization': 'vapid t=' + jwtVapid(sub.endpoint) + ', k=' + pushVapid.publicaB64,
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
-      'TTL': '43200',
+      'TTL': '3600', // 1h: notificacao de mensagem velha nao entrega depois
       'Urgency': 'high',
       'Topic': topic
     },
@@ -4518,6 +4810,7 @@ async function notificarPushCliente(m) {
     if (pushDedup.has(chave)) return;
     pushDedup.set(chave, agora);
     if (pushDedup.size > 500) for (const [k, t] of pushDedup) if (agora - t > 10 * 60 * 1000) pushDedup.delete(k);
+    podarMapa(pushDedup, 1000);
     const nome = String(m.nome || '').trim();
     await enviarPushOperadores({
       title: '💬 ' + (nome && nome !== m.telefone ? nome : m.telefone),
@@ -4549,6 +4842,15 @@ app.post('/api/push/inscrever', async (req, res) => {
         authSub.length < 16 || authSub.length > 64)
       return res.status(400).json({ erro: 'Inscricao invalida' });
     pushSubsMemoria.set(endpoint, { endpoint, p256dh, auth, operador });
+    // Teto de inscricoes (aparelhos do Guaraci sao poucos): inscricao
+    // antiga/forjada nao enche a memoria nem o banco sem fim.
+    while (pushSubsMemoria.size > 100) {
+      const antiga = pushSubsMemoria.keys().next().value;
+      if (antiga === endpoint) break;
+      pushSubsMemoria.delete(antiga);
+      if (banco) banco.query('DELETE FROM push_subs WHERE endpoint=$1', [antiga])
+        .catch(e => console.log('push: erro podando inscricao antiga', e.message));
+    }
     let semBanco = !banco;
     if (banco) {
       try {
@@ -4707,6 +5009,12 @@ function aplicarRegistroFichaMemoria(registro, apagandoNome) {
   }
 }
 async function salvarFichaContato(telefone, dados, operador, origemPadrao) {
+  // Celular e computador salvando a mesma ficha ao mesmo tempo: um de
+  // cada vez, pra memoria e banco nao terminarem com versoes trocadas.
+  return comTravaEstado('ficha:' + telefone,
+    () => salvarFichaContatoInterno(telefone, dados, operador, origemPadrao));
+}
+async function salvarFichaContatoInterno(telefone, dados, operador, origemPadrao) {
   if (banco) await garantirFichas();
   const { registro, apagandoNome } = montarRegistroFicha(telefone, dados, operador, origemPadrao);
   if (banco) {
@@ -4779,7 +5087,9 @@ async function gravarImportacaoContatosLote(planos, etiquetasPlanejadas) {
 }
 function historicoResumoContato(telefone) {
   const c = conversas.get(telefone);
-  const msgs = c ? c.mensagens : [];
+  // Ordem real (ts, seq): webhook fora de ordem nao troca primeira/
+  // ultima nem as ultimas mensagens da ficha.
+  const msgs = c ? ordenarMensagens(c.mensagens) : [];
   let doCliente = 0, doPainel = 0;
   for (const m of msgs) { if (m.de === 'cliente') doCliente++; else if (m.de === 'eu') doPainel++; }
   return {
@@ -4792,10 +5102,11 @@ function historicoResumoContato(telefone) {
 function contatoMesclado(telefone) {
   const ficha = fichasContatos.get(telefone);
   const c = conversas.get(telefone);
-  const ultima = c && c.mensagens.length ? c.mensagens[c.mensagens.length - 1] : null;
+  const ordenadasContato = c ? ordenarMensagens(c.mensagens) : [];
+  const ultima = ordenadasContato.length ? ordenadasContato[ordenadasContato.length - 1] : null;
   let operador = null;
-  if (c) for (let i = c.mensagens.length - 1; i >= 0; i--) {
-    if (c.mensagens[i].de === 'eu') { const opAntigo = c.mensagens[i].operador; operador = (!opAntigo || opAntigo === 'Enzo') ? 'Guaraci Mariano' : opAntigo; break; }
+  for (let i = ordenadasContato.length - 1; i >= 0; i--) {
+    if (ordenadasContato[i].de === 'eu') { const opAntigo = ordenadasContato[i].operador; operador = (!opAntigo || opAntigo === 'Enzo') ? 'Guaraci Mariano' : opAntigo; break; }
   }
   return {
     telefone: telefone,
@@ -4850,7 +5161,8 @@ function analisarCsvContatos(texto) {
 }
 function celulaCsvExportar(valor) {
   let v = String(valor == null ? '' : valor);
-  if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; // nao virar formula no Excel
+  // Formula mesmo com espacos/tabs na frente (o Excel ignora e executa).
+  if (/^[\s]*[=+\-@]/.test(v) || /^[\t\r]/.test(v)) v = "'" + v;
   return '"' + v.replace(/"/g, '""') + '"';
 }
 app.get('/api/ficha/:telefone', async (req, res) => {
@@ -5007,7 +5319,11 @@ app.post('/api/contatos/importar', express.text({ type: ['text/csv', 'text/plain
         if (!valorAtual) { preencher[chave] = valorArq; preenchidos.push(rotulo); }
         else if (valorAtual !== valorArq) mantidos.push(rotulo);
       };
-      mesclarCampo('nome', nome, fichaExistente && fichaExistente.nome, 'nome');
+      // Lote A: nome que ja esta na CONVERSA (perfil/manual) tambem
+      // conta como existente: importar nao sobrescreve.
+      mesclarCampo('nome', nome,
+        (fichaExistente && fichaExistente.nome) ||
+        (conversaExistente ? nomeUtilContato(conversaExistente.nome, tel) : ''), 'nome');
       mesclarCampo('interesse', interesseArq, fichaExistente && fichaExistente.interesse, 'interesse');
       if (anotacoesArq) {
         const anotAtual = (fichaExistente && fichaExistente.anotacoes) || '';
@@ -5131,15 +5447,24 @@ function indiceValido(v) { if (v === null || v === undefined || v === '') return
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
+    // Lote A: etiqueta invalida (99, texto) e ERRO e nao grava nada;
+    // antes virava null e APAGAVA a etiqueta que ja estava la. Tirar a
+    // etiqueta continua sendo mandar null/vazio de proposito.
+    const bruto = req.body.etiqueta;
+    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
+      return res.status(400).json({ erro: 'Etiqueta inválida. Escolhe uma das etiquetas da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(req.body.etiqueta)]);
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(bruto)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/etiquetas/sub10', async (req, res) => {
   if (!banco) return res.json({ ok: true, semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
+    const bruto = req.body.sub10;
+    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
+      return res.status(400).json({ erro: 'Sub-etiqueta inválida. Escolhe uma da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(req.body.sub10)]);
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(bruto)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 app.post('/api/etiquetas/nomes', async (req, res) => {
@@ -5178,8 +5503,12 @@ app.post('/api/etiquetas/importar', async (req, res) => {
         lugares.push('($' + (j * 3 + 1) + ',$' + (j * 3 + 2) + ',$' + (j * 3 + 3) + ')');
         valores.push(tel, v.etiqueta, v.sub10);
       });
+      // Linha que ja existe com um campo vazio (ex.: so sub10) recebe o
+      // outro da importacao; campo ja preenchido nunca e sobrescrito.
       await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ' +
-        lugares.join(',') + ' ON CONFLICT (telefone) DO NOTHING', valores);
+        lugares.join(',') + ' ON CONFLICT (telefone) DO UPDATE SET ' +
+        'etiqueta=COALESCE(etiquetas_conversas.etiqueta, EXCLUDED.etiqueta), ' +
+        'sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10)', valores);
     }
     const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
@@ -5280,6 +5609,19 @@ let roboConfigInvalida = false;
 let roboProcessandoAtivos = 0;
 const roboTravasConversa = new Map(); // telefone -> cadeia (trava por conversa)
 const filaRoboAposRestauracao = [];
+// Lote A: reenfileirar sem perder nem duplicar. O dedupe por id ja
+// marcou a mensagem como processada ANTES do envio; sem a marca de
+// reprocesso, a fila pos-restauracao batia no dedupe e a resposta do
+// robo sumia. A etapa guarda onde parou (ex.: boas-vindas ja foram,
+// falta o menu; transferencia apos pausar).
+function reenfileirarRoboAposRestauracao(info, etapa) {
+  if (etapa) info._etapaRobo = etapa;
+  info._reprocessarAposRestauracao = true;
+  const id = info && info.msg && info.msg.id;
+  if (id && filaRoboAposRestauracao.some(i => i.msg && i.msg.id === id)) return;
+  filaRoboAposRestauracao.push(info);
+  if (filaRoboAposRestauracao.length > 500) filaRoboAposRestauracao.splice(0, filaRoboAposRestauracao.length - 500);
+}
 function textoRoboLimpo(v, max) { return String(v == null ? '' : v).slice(0, max || 1000); }
 function horaRoboValida(v, padrao) {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(v || ''));
@@ -5465,7 +5807,7 @@ async function enviarRobo(telefone, payload, textoHistorico) {
   } catch (e) {
     if (e && e.codigoMeta === 'restaurando')
       return { ok: false, restaurando: true, erro: e.message };
-    const incerto = !!(e && e.codigoMeta === 'timeout');
+    const incerto = !!(e && (e.incerto || e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto'));
     pegarConversa(telefone).mensagens.push({
       de: 'eu', texto: textoHistorico, ts: Date.now(), operador: 'Robô',
       status: incerto ? 'sent' : 'failed',
@@ -5552,7 +5894,7 @@ const SAUDACOES_ROBO = ['oi', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'menu'
 // duplicam). Durante restauracao, segura pra depois (sem perder).
 async function processarMensagemRobo(info) {
   const telefoneTrava = String((info && info.msg && info.msg.from) || '').replace(/\D/g, '');
-  if (restaurandoBackup) { filaRoboAposRestauracao.push(info); return; }
+  if (restaurandoBackup) { reenfileirarRoboAposRestauracao(info); return; }
   roboProcessandoAtivos++;
   const anterior = roboTravasConversa.get(telefoneTrava) || Promise.resolve();
   let liberarTrava;
@@ -5561,7 +5903,7 @@ async function processarMensagemRobo(info) {
   roboTravasConversa.set(telefoneTrava, cadeia);
   try {
     await anterior.catch(() => {});
-    if (restaurandoBackup) { filaRoboAposRestauracao.push(info); return; }
+    if (restaurandoBackup) { reenfileirarRoboAposRestauracao(info); return; }
     return await processarMensagemRoboInterno(info);
   } finally {
     roboProcessandoAtivos--;
@@ -5576,6 +5918,16 @@ function retomarRoboAposRestauracao() {
     acompanharFundo(processarMensagemRobo(info)
       .catch(e => console.log('robo: erro processando apos restauracao', e.message)));
 }
+// Mensagem reenfileirada por restauracao NAO pode ficar marcada como
+// processada: senao, ao retomar, o dedupe engole e o robo nunca responde.
+async function desmarcarRoboProcessada(id) {
+  if (!id) return;
+  roboIdsProcessados.delete(id);
+  if (banco) {
+    try { await banco.query('DELETE FROM robo_processadas WHERE id = $1', [String(id)]); }
+    catch (e) { console.log('robo: erro desmarcando processada', e.message); }
+  }
+}
 async function processarMensagemRoboInterno(info) {
   const { msg, nome, numeroEmpresa, ultimaClienteAnteriorTs, tinhaConversa } = info;
   const telefone = String(msg.from || '').replace(/\D/g, '');
@@ -5586,7 +5938,7 @@ async function processarMensagemRoboInterno(info) {
   if (banco && !roboConfigCarregada) return; // leitura falhou: nao marca processada
   // Dedupe por id da mensagem (webhook pode repetir a entrega).
   if (msg.id) {
-    if (roboIdsProcessados.has(msg.id)) return;
+    if (roboIdsProcessados.has(msg.id) && !info._reprocessarAposRestauracao) return;
     roboIdsProcessados.add(msg.id);
     if (roboIdsProcessados.size > 2000) roboIdsProcessados.delete(roboIdsProcessados.values().next().value);
     if (banco) {
@@ -5594,14 +5946,15 @@ async function processarMensagemRoboInterno(info) {
         await garantirRobo();
         const r = await banco.query('INSERT INTO robo_processadas (id, ts) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING',
           [String(msg.id), Date.now()]);
-        if (r.rowCount === 0) return; // ja processada antes de um restart
+        if (r.rowCount === 0 && !info._reprocessarAposRestauracao) return; // ja processada antes de um restart
       } catch (e) { /* dedupe em memoria ja valeu */ }
     }
   }
   if (!roboConfig.ligado) return; // DESLIGADO: zero envio automatico
-  if (restaurandoBackup) { filaRoboAposRestauracao.push(info); return; }
+  if (restaurandoBackup) { reenfileirarRoboAposRestauracao(info); return; }
   const agora = Date.now();
-  const tsMsg = Number(msg.timestamp) * 1000 || agora;
+  // Timestamp futuro nao trava o menu nem estica a janela de 24h.
+  const tsMsg = Math.min(Number(msg.timestamp) * 1000 || agora, agora + 5 * 60 * 1000);
   // Janela de 24h: fora dela nao tenta texto livre/interativo.
   if (agora - tsMsg > 24 * 60 * 60 * 1000) return;
   let texto = '', opcaoId = '';
@@ -5616,6 +5969,20 @@ async function processarMensagemRoboInterno(info) {
   const textoNorm = semAcentoMinusculo(texto);
   if (await roboNaListaNegra(telefone, textoNorm)) return;
   const estado = estadoRoboDe(telefone);
+  // Retomada pos-restauracao da etapa que faltou (mesmo pausado, no
+  // caso da transferencia: a pausa foi do proprio robo).
+  if (info._etapaRobo === 'transferencia') {
+    info._etapaRobo = null;
+    const rTransf = await enviarTextoRobo(telefone, roboConfig.transferencia, nome);
+    if (rTransf.restaurando) reenfileirarRoboAposRestauracao(info, 'transferencia');
+    return;
+  }
+  if (info._etapaRobo === 'menuAposBoasVindas') {
+    info._etapaRobo = null;
+    const rMenu = await enviarMenuRobo(telefone, nome, tsMsg);
+    if (rMenu.restaurando) reenfileirarRoboAposRestauracao(info, 'menuAposBoasVindas');
+    return;
+  }
   if (estado.pausado) return;
   const opcao = roboConfig.opcoes.find(o => o.id === opcaoId) ||
     roboConfig.opcoes.find(o => semAcentoMinusculo(o.titulo) === textoNorm && textoNorm) ||
@@ -5626,6 +5993,7 @@ async function processarMensagemRoboInterno(info) {
     const travaFora = estado.foraHorarioEm && (agora - estado.foraHorarioEm) < 6 * 60 * 60 * 1000;
     if (!travaFora && roboConfig.foraHorario.trim()) {
       const rFora = await enviarTextoRobo(telefone, roboConfig.foraHorario, nome);
+      if (rFora.restaurando) { reenfileirarRoboAposRestauracao(info); return; }
       if (rFora.ok || rFora.incerto) { // incerto marca tambem: nao duplica
         estado.foraHorarioEm = agora;
         await salvarEstadoRobo(telefone);
@@ -5635,7 +6003,8 @@ async function processarMensagemRoboInterno(info) {
   }
   if (querCorretor) {
     await pausarRobo(telefone, 'cliente pediu corretor');
-    await enviarTextoRobo(telefone, roboConfig.transferencia, nome);
+    const rTransf = await enviarTextoRobo(telefone, roboConfig.transferencia, nome);
+    if (rTransf.restaurando) reenfileirarRoboAposRestauracao(info, 'transferencia');
     return;
   }
   const trintaDias = 30 * 24 * 60 * 60 * 1000;
@@ -5646,7 +6015,7 @@ async function processarMensagemRoboInterno(info) {
   if (boasVindasDevidas) {
     let resultadoBoas = { ok: true };
     if (roboConfig.boasVindas.trim()) resultadoBoas = await enviarTextoRobo(telefone, roboConfig.boasVindas, nome);
-    if (resultadoBoas.restaurando) { filaRoboAposRestauracao.push(info); return; }
+    if (resultadoBoas.restaurando) { reenfileirarRoboAposRestauracao(info); return; }
     if (resultadoBoas.incerto) {
       // Timeout: pode ter chegado. Marca como enviada pra nao duplicar
       // na proxima mensagem e avisa no banner.
@@ -5662,21 +6031,37 @@ async function processarMensagemRoboInterno(info) {
     estado.boasVindasEm = agora;
     await salvarEstadoRobo(telefone);
     const resultadoMenuBoas = await enviarMenuRobo(telefone, nome, tsMsg);
-    if (resultadoMenuBoas.restaurando) { filaRoboAposRestauracao.push(info); return; }
+    if (resultadoMenuBoas.restaurando) { reenfileirarRoboAposRestauracao(info, 'menuAposBoasVindas'); return; }
     if (!resultadoMenuBoas.ok && !resultadoMenuBoas.incerto) {
       console.log('robo: menu apos boas-vindas FALHOU pra', telefone);
       try { registrarErro(telefone, '', 'Robô: menu de opções não foi enviado', 'As boas-vindas foram, mas o menu não. Confere a conversa.'); } catch (e) {}
     }
     return;
   }
-  if (opcao && opcao.resposta.trim()) { await enviarTextoRobo(telefone, opcao.resposta, nome); return; }
-  if (opcao) { await enviarMenuRobo(telefone, nome, tsMsg); return; }
+  if (opcao && opcao.resposta.trim()) {
+    const rOpcao = await enviarTextoRobo(telefone, opcao.resposta, nome);
+    if (rOpcao.restaurando) reenfileirarRoboAposRestauracao(info);
+    return;
+  }
+  if (opcao) {
+    const rMenuOpcao = await enviarMenuRobo(telefone, nome, tsMsg);
+    if (rMenuOpcao.restaurando) reenfileirarRoboAposRestauracao(info);
+    return;
+  }
   const regra = roboConfig.regras.find(r => {
     const palavra = semAcentoMinusculo(r.palavra);
     return palavra && textoNorm.includes(palavra);
   });
-  if (regra) { await enviarTextoRobo(telefone, regra.resposta, nome); return; }
-  if (SAUDACOES_ROBO.includes(textoNorm)) { await enviarMenuRobo(telefone, nome, tsMsg); return; }
+  if (regra) {
+    const rRegra = await enviarTextoRobo(telefone, regra.resposta, nome);
+    if (rRegra.restaurando) reenfileirarRoboAposRestauracao(info);
+    return;
+  }
+  if (SAUDACOES_ROBO.includes(textoNorm)) {
+    const rMenuSaud = await enviarMenuRobo(telefone, nome, tsMsg);
+    if (rMenuSaud.restaurando) reenfileirarRoboAposRestauracao(info);
+    return;
+  }
   // Sem regra/opcao: robo fica quieto, operador atende.
 }
 // Webhook: captura antes do handler final registrar (pra saber se a
@@ -5755,12 +6140,17 @@ app.post('/api/robo/config', async (req, res) => {
   await garantirRobo();
   if (banco && !roboConfigCarregada && !roboConfigInvalida)
     return res.status(503).json({ erro: 'Não consegui ler a configuração salva do robô no banco, então não sobrescrevi nada. Tenta de novo daqui a pouco.' });
-  roboConfig = sanitizarConfigRobo(req.body || {});
-  let semBanco = !banco;
-  try { if (banco) await salvarConfigRobo(true); }
-  catch (e) { semBanco = true; console.log('robo: erro salvando config', e.message); }
-  console.log('robo: config salva por', operador, '- ligado =', roboConfig.ligado);
-  res.json({ ok: true, config: roboConfig, semBanco });
+  // Celular e computador salvando ao mesmo tempo: um de cada vez, pra
+  // uma regra/config nao apagar a outra no meio.
+  const resultadoConfig = await comTravaEstado('robo-config', async () => {
+    roboConfig = sanitizarConfigRobo(req.body || {});
+    let semBanco = !banco;
+    try { if (banco) await salvarConfigRobo(true); }
+    catch (e) { semBanco = true; console.log('robo: erro salvando config', e.message); }
+    console.log('robo: config salva por', operador, '- ligado =', roboConfig.ligado);
+    return { ok: true, config: roboConfig, semBanco };
+  });
+  res.json(resultadoConfig);
 });
 app.get('/api/robo/conversa/:telefone', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
@@ -5793,16 +6183,21 @@ app.post('/api/robo/regras', async (req, res) => {
   const palavra = textoRoboLimpo(req.body && req.body.palavra, 60).trim();
   const resposta = textoRoboLimpo(req.body && req.body.resposta, 1000).trim();
   if (!palavra || !resposta) return res.status(400).json({ erro: 'Preenche a palavra-chave e a resposta.' });
-  const chave = semAcentoMinusculo(palavra);
-  const existente = roboConfig.regras.find(r => semAcentoMinusculo(r.palavra) === chave);
-  if (existente) { existente.palavra = palavra; existente.resposta = resposta; }
-  else {
-    if (roboConfig.regras.length >= 50) return res.status(400).json({ erro: 'Limite de 50 regras atingido.' });
-    roboConfig.regras.push({ palavra, resposta });
-  }
-  let semBanco = !banco;
-  try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
-  res.json({ ok: true, regras: roboConfig.regras, semBanco });
+  const resultadoRegra = await comTravaEstado('robo-config', async () => {
+    const chave = semAcentoMinusculo(palavra);
+    const existente = roboConfig.regras.find(r => semAcentoMinusculo(r.palavra) === chave);
+    if (existente) { existente.palavra = palavra; existente.resposta = resposta; }
+    else {
+      if (roboConfig.regras.length >= 50) return { erroLimite: true };
+      roboConfig.regras.push({ palavra, resposta });
+    }
+    let semBanco = !banco;
+    try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+    return { ok: true, regras: roboConfig.regras, semBanco };
+  });
+  if (resultadoRegra.erroLimite)
+    return res.status(400).json({ erro: 'Limite de 50 regras atingido.' });
+  res.json(resultadoRegra);
 });
 app.post('/api/robo/regras/remover', async (req, res) => {
   const operador = operadorDoPedido(req);
@@ -5812,11 +6207,14 @@ app.post('/api/robo/regras/remover', async (req, res) => {
   await garantirRobo();
   if (banco && !roboConfigCarregada)
     return res.status(503).json({ erro: 'Não consegui ler as regras salvas do robô no banco, então não sobrescrevi nada. Tenta de novo daqui a pouco.' });
-  const chave = semAcentoMinusculo(req.body && req.body.palavra);
-  roboConfig.regras = roboConfig.regras.filter(r => semAcentoMinusculo(r.palavra) !== chave);
-  let semBanco = !banco;
-  try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
-  res.json({ ok: true, regras: roboConfig.regras, semBanco });
+  const resultadoRemocao = await comTravaEstado('robo-config', async () => {
+    const chave = semAcentoMinusculo(req.body && req.body.palavra);
+    roboConfig.regras = roboConfig.regras.filter(r => semAcentoMinusculo(r.palavra) !== chave);
+    let semBanco = !banco;
+    try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+    return { ok: true, regras: roboConfig.regras, semBanco };
+  });
+  res.json(resultadoRemocao);
 });
 // ===== FIM ETAPA 3 ROBO =====
 // ===== ETAPA 4: CAMPANHAS =====
@@ -5956,10 +6354,11 @@ function garantirCampanhas() {
         respondidoEm: l.respondido_em ? Number(l.respondido_em) : null,
         tentativas: Number(l.tentativas) || 0
       };
-      // Restart no meio de um envio: nao reenvia (pode ter chegado).
+      // Restart no meio de um envio: INCERTO, nao reenvia (pode ter
+      // chegado) e nao conta como falha confirmada.
       if (d.status === 'enviando') {
-        d.status = 'falha';
-        d.erro = 'Envio interrompido por reinício do servidor. Não foi reenviado para não duplicar a mensagem.';
+        d.status = 'incerto';
+        d.erro = 'Envio incerto: o servidor reiniciou no meio e a mensagem pode ter chegado. Não foi reenviado para não duplicar.';
         d.statusTs = Date.now();
         acompanharFundo(salvarDestinatarioSeguro(d));
       }
@@ -6072,7 +6471,10 @@ async function reconciliarRegistrosCampanha() {
 async function pausarCampanhaInfra(c, d, motivo) {
   // Falha de banco/lista negra PAUSA a campanha (destinatario volta pra
   // fila), em vez de marcar falha em todo mundo.
-  if (d && d.status === 'enviando') { d.status = 'pendente'; d.statusTs = Date.now(); }
+  if (d && d.status === 'enviando') {
+    d.status = c.status === 'cancelada' ? 'cancelado' : 'pendente';
+    d.statusTs = Date.now();
+  }
   if (c.status === 'enviando') { c.status = 'pausada'; c.motivoPausa = motivo; }
   if (d) await salvarDestinatarioSeguro(d);
   await salvarCampanhaSeguro(c);
@@ -6127,13 +6529,14 @@ async function resolverPublicoCampanha(tipo, valor) {
 }
 function resumoCampanha(c) {
   const r = { total: c.destinatarios.length, pendentes: 0, enviados: 0, entregues: 0,
-    lidos: 0, respondidos: 0, falhas: 0, excluidos: 0, cancelados: 0, processados: 0, registrosPendentes: 0 };
+    lidos: 0, respondidos: 0, falhas: 0, incertos: 0, excluidos: 0, cancelados: 0, processados: 0, registrosPendentes: 0 };
   for (const d of c.destinatarios) {
     if (d.status === 'pendente' || d.status === 'enviando') r.pendentes++;
     else if (d.status === 'enviado') r.enviados++;
     else if (d.status === 'entregue') { r.enviados++; r.entregues++; }
     else if (d.status === 'lido') { r.enviados++; r.entregues++; r.lidos++; }
     else if (d.status === 'falha') r.falhas++;
+    else if (d.status === 'incerto') r.incertos++;
     else if (d.status === 'excluido') r.excluidos++;
     else if (d.status === 'cancelado') r.cancelados++;
     if (d.respondidoEm) r.respondidos++;
@@ -6152,6 +6555,8 @@ function resumoCampanha(c) {
     atrasoMs: c.atrasoMs || (vencida ? Date.now() - c.agendadaPara : null),
     motivoPausa: c.motivoPausa || '', relatorio: r,
     falhasAmostra: c.destinatarios.filter(d => d.status === 'falha').slice(0, 20)
+      .map(d => ({ telefone: d.telefone, nome: d.nome, erro: d.erro })),
+    incertosAmostra: c.destinatarios.filter(d => d.status === 'incerto').slice(0, 20)
       .map(d => ({ telefone: d.telefone, nome: d.nome, erro: d.erro }))
   };
 }
@@ -6167,7 +6572,16 @@ function esperarCampanha(ms, campanha) {
     passo();
   });
 }
-const ERROS_CONTA_CAMPANHA = [131042, 131031, 190, 368];
+// Lote A: erro SISTEMICO da Meta pausa a campanha (destinatario volta
+// pra fila), em vez de queimar a lista inteira como falha: cobranca/
+// conta, limite de velocidade/consultas (130429, 80007, 80008),
+// manutencao (131057), indisponivel/fora do ar (131016, 133004,
+// 131000), modelo pausado/desativado/inexistente (132015, 132016,
+// 132001). Erro do destinatario (sem WhatsApp, janela, limite de
+// marketing naquele numero) continua sendo falha so dele.
+const ERROS_CONTA_CAMPANHA = [131042, 131031, 190, 368,
+  80007, 80008, 130429, 131057, 131016, 133004, 131000,
+  132015, 132016, 132001];
 async function enviarCampanha(c) {
   campanhasEmEnvioAtivo.add(c.id);
   try { return await enviarCampanhaInterno(c); }
@@ -6188,11 +6602,15 @@ async function enviarCampanhaInterno(c) {
     await salvarCampanhaSeguro(c);
     return;
   }
-  if (!info || (info.status && info.status !== 'APPROVED')) {
+  if (!info || (info.status && info.status !== 'APPROVED') ||
+      (c.idioma && info.idioma && info.idioma !== c.idioma)) {
     c.status = 'pausada';
     c.motivoPausa = !info
       ? 'O modelo "' + c.modelo + '" não foi achado na conta da Meta. Confere o modelo e toca em Retomar.'
-      : 'O modelo "' + c.modelo + '" não está aprovado na Meta (status: ' + info.status + ').';
+      : (c.idioma && info.idioma && info.idioma !== c.idioma)
+        ? 'O modelo "' + c.modelo + '" não existe no idioma ' + c.idioma +
+          ' (achei em ' + info.idioma + '). Não enviei em outro idioma sem avisar: confere o modelo e toca em Retomar.'
+        : 'O modelo "' + c.modelo + '" não está aprovado na Meta (status: ' + info.status + ').';
     await salvarCampanhaSeguro(c);
     return;
   }
@@ -6295,15 +6713,40 @@ async function enviarCampanhaInterno(c) {
           msg + ' A campanha foi pausada sozinha pra não falhar pra todo mundo: toca em Retomar quando voltar.');
         return;
       }
-      if (ERROS_CONTA_CAMPANHA.includes(codigo)) {
-        // Problema da conta (ex.: cobranca 131042): pausa a campanha e
-        // devolve o destinatario pra fila, sem marcar falha pra todos.
-        d.status = 'pendente'; d.statusTs = Date.now();
+      if (e && (e.incerto || e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto')) {
+        // Lote A: timeout/erro de rede ambiguo = INCERTO. Quem pode ter
+        // recebido NAO volta pra fila (retomar nao duplica) e a
+        // campanha pausa pra nao seguir no escuro.
+        d.status = 'incerto';
+        d.erro = 'Envio incerto: a Meta não confirmou e a mensagem pode ter chegado. Não será reenviado para não duplicar.';
+        d.statusTs = Date.now();
         await salvarDestinatarioSeguro(d);
-        c.status = 'pausada';
-        c.motivoPausa = erroEnvioModelo(e) + ' A campanha foi pausada sozinha para não falhar para todo mundo: regulariza e toca em Retomar.';
-        await salvarCampanhaSeguro(c);
-        console.log('campanha pausada por erro de conta:', c.id, codigo);
+        pegarConversa(d.telefone, d.nome || undefined).mensagens.push({
+          de: 'eu', texto: textoHistorico, tipo: 'template', modeloInfo: registroCampanha,
+          ts: Date.now(), operador: 'Campanha',
+          status: 'sent', erroStatus: d.erro, statusTs: Date.now()
+        });
+        if (c.status === 'enviando') {
+          c.status = 'pausada';
+          c.motivoPausa = 'Um envio ficou incerto (a Meta não confirmou). Pausei a campanha: confere a conversa desse cliente e toca em Retomar — quem ficou incerto não recebe de novo.';
+          await salvarCampanhaSeguro(c);
+        }
+        console.log('campanha pausada por envio incerto:', c.id, d.telefone);
+        return;
+      }
+      if (ERROS_CONTA_CAMPANHA.includes(codigo)) {
+        // Erro sistemico/conta: pausa a campanha e devolve o
+        // destinatario pra fila, sem marcar falha pra todos. Se o
+        // operador CANCELOU no meio, nao ressuscita: vira cancelado.
+        d.status = c.status === 'cancelada' ? 'cancelado' : 'pendente';
+        d.statusTs = Date.now();
+        await salvarDestinatarioSeguro(d);
+        if (c.status === 'enviando') {
+          c.status = 'pausada';
+          c.motivoPausa = erroEnvioModelo(e) + ' A campanha foi pausada sozinha para não falhar para todo mundo: regulariza/espera e toca em Retomar.';
+          await salvarCampanhaSeguro(c);
+        }
+        console.log('campanha pausada por erro sistemico:', c.id, codigo);
         return;
       }
       d.status = 'falha'; d.erro = erroEnvioModelo(e); d.statusTs = Date.now();
@@ -6373,6 +6816,8 @@ async function verificarAgendamentosCampanha() {
     let mudou = false;
     for (const c of campanhasMem.values()) {
       if (restaurandoBackup) return;
+      if (c.registroPendente && c.status !== 'agendada' && c.status !== 'enviando')
+        continue; // cancelada/pausada aguardando gravar: nunca retoma
       if (c.status === 'agendada' && c.agendadaPara && c.agendadaPara <= agora) {
         // Servidor dormiu e acordou depois da hora: dispara atrasada,
         // com o atraso marcado no relatorio (enviarCampanha calcula).
@@ -6394,6 +6839,7 @@ const FRASES_OPTOUT_CAMPANHA = [
   'sair da lista', 'me tira da lista', 'tirar da lista', 'tira da lista',
   'nao quero', 'nao quero receber', 'nao quero mais receber',
   'nao quero mais receber mensagens', 'nao quero receber mensagens',
+  'nao quero receber mensagem', 'para de mandar mensagem',
   'nao me manda mais', 'nao me mande mais', 'para de me mandar',
   'bloquear', 'bloquear e denunciar', 'nao tenho interesse'
 ];
@@ -6688,6 +7134,18 @@ app.post('/api/campanhas', async (req, res) => {
   // duas campanhas. Sem chave, gera identidade estavel do conteudo e
   // segura por 30 min: retry identico devolve a mesma campanha.
   const chaveBruta = String(corpo.chaveIdempotencia || corpo.idLocal || '').trim();
+  // Lote A: a chave fica AMARRADA ao conteudo (modelo/idioma/publico/
+  // variaveis/agendamento). Reusar a mesma chave pra outro publico nao
+  // devolve a campanha errada nem cria duplicada em silencio: 409.
+  const variaveisOrdenadasChave = {};
+  const variaveisBrutasChave = (corpo.variaveis && typeof corpo.variaveis === 'object' &&
+    !Array.isArray(corpo.variaveis)) ? corpo.variaveis : {};
+  for (const k of Object.keys(variaveisBrutasChave).sort())
+    variaveisOrdenadasChave[k] = variaveisBrutasChave[k];
+  const impressaoCampanha = crypto.createHash('sha256').update(JSON.stringify([
+    modeloNome, corpo.idioma || '', tipo,
+    String(corpo.publicoValor == null ? '' : corpo.publicoValor),
+    variaveisOrdenadasChave, corpo.agendarPara || null])).digest('hex');
   let idIdempotente = null, chaveReserva, semChave = false;
   if (/^[A-Za-z0-9_-]{8,80}$/.test(chaveBruta)) {
     idIdempotente = 'camp_' + crypto.createHash('sha256')
@@ -6714,6 +7172,8 @@ app.post('/api/campanhas', async (req, res) => {
       reservasCampanha.delete(chaveReserva);
       continue;
     }
+    if (reservaExistente.impressao && reservaExistente.impressao !== impressaoCampanha)
+      return res.status(409).json({ erro: 'Essa chave de envio já foi usada para outra campanha (modelo/público diferente). Não criei nada: gera uma chave nova pra essa campanha.' });
     const resultadoReserva = await reservaExistente.promessa;
     if (resultadoReserva && resultadoReserva.campanhaId &&
         campanhasMem.has(resultadoReserva.campanhaId)) {
@@ -6730,7 +7190,8 @@ app.post('/api/campanhas', async (req, res) => {
   }
   let resolverReserva;
   const promessaReserva = new Promise(r => { resolverReserva = r; });
-  const reserva = { promessa: promessaReserva, ts: Date.now(), concluida: false };
+  const reserva = { promessa: promessaReserva, ts: Date.now(), concluida: false,
+    impressao: impressaoCampanha };
   reservasCampanha.set(chaveReserva, reserva); // sincrono: sem await antes
   if (reservasCampanha.size > 1000) {
     for (const [k, v] of reservasCampanha) {
@@ -6749,14 +7210,29 @@ app.post('/api/campanhas', async (req, res) => {
       falhar(503, { erro: 'Banco de dados indisponível agora: não criei a campanha pra não duplicar envio. Espera um pouco e tenta de novo.' });
     if (idIdempotente && campanhasMem.has(idIdempotente)) {
       const existente = campanhasMem.get(idIdempotente);
+      // Mesma chave, outro modelo/publico (ex.: depois de restart, sem
+      // a reserva em memoria): nao devolve a campanha errada.
+      const mesmoConteudo = existente.modelo === modeloNome &&
+        existente.publicoTipo === tipo &&
+        String(existente.publicoValor == null ? '' : existente.publicoValor) ===
+          (tipo === 'etiqueta' ? String(Number(corpo.publicoValor))
+            : String(corpo.publicoValor || '').trim()) &&
+        (!corpo.idioma || !existente.idioma || existente.idioma === corpo.idioma);
+      if (!mesmoConteudo)
+        falhar(409, { erro: 'Essa chave de envio já foi usada para outra campanha (modelo/público diferente). Não criei nada: gera uma chave nova pra essa campanha.' });
       reserva.concluida = true;
       resolverReserva({ campanhaId: existente.id });
       return res.json({ ok: true, duplicada: true, campanha: resumoCampanha(existente),
         semBanco: !banco || !campanhasBancoOk });
     }
-    const info = acharModelo(await buscarModelosMeta(false), modeloNome, corpo.idioma);
+    const listaModelosCampanha = await buscarModelosMeta(false);
+    const info = acharModelo(listaModelosCampanha, modeloNome, corpo.idioma);
     if (!info) falhar(400, {
       erro: 'Não achei o modelo "' + modeloNome + '" na conta da Meta. Atualiza a lista de modelos e escolhe de novo. (código 132001 da Meta)' });
+    if (corpo.idioma && info.idioma && info.idioma !== corpo.idioma)
+      falhar(400, { erro: 'O modelo "' + modeloNome + '" não existe no idioma ' + corpo.idioma +
+        ' (existe em: ' + [...new Set(listaModelosCampanha.filter(m => m.nome === modeloNome).map(m => m.idioma))].join(', ') +
+        '). Não criei a campanha em outro idioma sem avisar.' });
     if (info.status && info.status !== 'APPROVED') falhar(400, {
       erro: 'O modelo "' + modeloNome + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.' });
     const variaveis = (corpo.variaveis && typeof corpo.variaveis === 'object' && !Array.isArray(corpo.variaveis))
@@ -6929,9 +7405,30 @@ app.post('/api/campanhas/:id/cancelar', async (req, res) => {
         paraSalvar.push(d);
       }
     }
-    await salvarCampanhaSeguro(c);
+    // Lote A: cancelar com o banco falhando NAO pode retomar depois.
+    // Tenta gravar de verdade (retry curto); se nao der, a campanha
+    // fica cancelada em memoria com registro pendente e reconciliacao
+    // repetida ate gravar — o agendador nunca retoma cancelada, e a
+    // resposta avisa que o banco ainda nao confirmou.
+    let gravouCancelamento = false;
+    for (let tentativa = 0; tentativa < 3 && !gravouCancelamento; tentativa++) {
+      if (tentativa) await new Promise(r => setTimeout(r, 400 * tentativa));
+      gravouCancelamento = await salvarCampanhaSeguro(c);
+    }
     for (const d of paraSalvar) await salvarDestinatarioSeguro(d);
-    res.json({ ok: true, campanha: resumoCampanha(c) });
+    if (!gravouCancelamento) {
+      c.registroPendente = true;
+      const tentarDeNovo = () => {
+        if (!c.registroPendente || c.status !== 'cancelada') return;
+        acompanharFundo(reconciliarRegistrosCampanha()
+          .then(() => { if (c.registroPendente) setTimeout(tentarDeNovo, 15000).unref?.(); })
+          .catch(() => setTimeout(tentarDeNovo, 15000).unref?.()));
+      };
+      setTimeout(tentarDeNovo, 5000).unref?.();
+    }
+    res.json({ ok: true, campanha: resumoCampanha(c),
+      aviso: gravouCancelamento ? '' :
+        'Campanha cancelada aqui, mas o banco ainda não confirmou o cancelamento. Ela NÃO vai retomar: o painel continua tentando gravar sozinho.' });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
 // Agendador: verificacao periodica + uma logo na subida (campanha
@@ -7056,7 +7553,7 @@ function ehHistoricaGuaraci(operador) {
 }
 let cacheMapaFechadas = { ts: 0, mapa: null };
 let cacheMapaArquivadas = { ts: 0, mapa: null };
-async function mapaEstadoRelatorio(chave, tipo, cache) {
+async function mapaEstadoRelatorio(chave, tipo, cache, estrito) {
   if (!banco) return {};
   // Lista de conversas chama isto a cada reconstrucao do cache (1,5 s):
   // segura 2 s pra nao martelar o banco; POST de estado limpa o cache.
@@ -7068,21 +7565,41 @@ async function mapaEstadoRelatorio(chave, tipo, cache) {
     cache.ts = Date.now();
     cache.mapa = mapaEstadoPublico(itens, tipo);
     return cache.mapa;
-  } catch (e) { return {}; }
+  } catch (e) {
+    // Lote A: falhar lendo arquivadas/fechadas NAO vira "nenhuma
+    // arquivada" no relatorio (aguardando inflava). Com cache conhecido
+    // usa o cache; sem cache, o relatorio (estrito) falha avisando em
+    // vez de mostrar numero errado. A lista de conversas segue com {}
+    // (a tela ainda aplica o cache local dela).
+    if (cache.mapa) return cache.mapa;
+    if (estrito) {
+      const erro = new Error('Não consegui ler as conversas ' + tipo +
+        ' no banco, então o "aguardando resposta" do relatório ficaria errado. Não mostrei número errado: tenta de novo daqui a pouco.');
+      erro.status = 503;
+      throw erro;
+    }
+    return {};
+  }
 }
-function mapaFechadasRelatorio() {
-  return mapaEstadoRelatorio('fechadasConversas', 'fechadas', cacheMapaFechadas);
+function mapaFechadasRelatorio(estrito) {
+  return mapaEstadoRelatorio('fechadasConversas', 'fechadas', cacheMapaFechadas, estrito);
 }
-function mapaArquivadasRelatorio() {
-  return mapaEstadoRelatorio('arquivadasConversas', 'arquivadas', cacheMapaArquivadas);
+function mapaArquivadasRelatorio(estrito) {
+  return mapaEstadoRelatorio('arquivadasConversas', 'arquivadas', cacheMapaArquivadas, estrito);
 }
 function calcularRelatorio(periodo, agora, fechadas, vistas, arquivadas) {
   const janela = janelaRelatorio(periodo, agora);
   const inicio = janela.inicio, fim = janela.fim;
   const indiceDiaPorTs = ts => {
-    for (let i = janela.limites.length - 1; i >= 0; i--)
-      if (ts >= janela.limites[i]) return i;
-    return -1;
+    // Busca binaria nos limites do dia (mensagem antiga nao varre os
+    // 30 dias um a um a cada relatorio).
+    let lo = 0, hi = janela.limites.length - 1, achado = -1;
+    while (lo <= hi) {
+      const meio = (lo + hi) >> 1;
+      if (ts >= janela.limites[meio]) { achado = meio; lo = meio + 1; }
+      else hi = meio - 1;
+    }
+    return achado;
   };
   const porDia = janela.chaves.map(chave => ({
     data: chave, rotulo: chave.slice(8, 10) + '/' + chave.slice(5, 7),
@@ -7298,7 +7815,7 @@ async function montarRelatorio(periodo) {
   await garantirCampanhas();
   await garantirVistasAguardando();
   const [fechadas, arquivadas] = await Promise.all([
-    mapaFechadasRelatorio(), mapaArquivadasRelatorio()]);
+    mapaFechadasRelatorio(true), mapaArquivadasRelatorio(true)]);
   return calcularRelatorio(periodo, Date.now(), fechadas, vistasAguardando, arquivadas);
 }
 app.get('/api/relatorios', async (req, res) => {
@@ -7308,7 +7825,7 @@ app.get('/api/relatorios', async (req, res) => {
     delete relatorio._aguardandoCompleta;
     res.set('Cache-Control', 'no-store');
     res.json(relatorio);
-  } catch (e) { res.status(400).json({ erro: 'Nao consegui montar o relatorio: ' + e.message }); }
+  } catch (e) { res.status(e.status || 400).json({ erro: 'Nao consegui montar o relatorio: ' + e.message }); }
 });
 // Qualidade do numero: mesma consulta da rota existente /api/qualidade.
 // Cache persistente no banco (config), igual ao de modelos: sobrevive a
@@ -7603,7 +8120,11 @@ app.post('/webhook', (req, res) => {
         continue;
       }
       const contato = listaWebhook(value.contacts).find(c => c && c.wa_id === msg.from);
-      const conversa = pegarConversa(msg.from, contato && contato.profile && contato.profile.name);
+      // Telefone so digitos (igual ao resto do painel): '+' ou espaco
+      // criaria conversa separada da que o operador responde.
+      const telCliente = String(msg.from || '').replace(/\D/g, '');
+      if (telCliente.length < 10 || telCliente.length > 15) continue;
+      const conversa = pegarConversa(telCliente, contato && contato.profile && contato.profile.name);
       let texto = '[' + msg.type + ']', midiaId = null;
       if (msg.type === 'text') texto = (msg.text && msg.text.body) || texto;
       if (msg.type === 'image') { texto = (msg.image && msg.image.caption) || '📷 Foto'; midiaId = msg.image && msg.image.id; }
@@ -7643,12 +8164,16 @@ app.post('/webhook', (req, res) => {
         texto = '📩 Mensagem de um tipo que o WhatsApp oficial não mostra aqui (ex.: enquete). Pede pro cliente mandar em texto.';
       if (texto === '[' + msg.type + ']')
         texto = '📩 Mensagem recebida (' + msg.type + ')';
-      conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, localizacao, ts: Number(msg.timestamp) * 1000 || Date.now(), wamid: msg.id || null });
+      // Timestamp futuro (relogio da Meta/cliente) nao prende a conversa
+      // no topo nem estica a janela de 24h pra sempre.
+      const tsCliente = Math.min(Number(msg.timestamp) * 1000 || Date.now(),
+        Date.now() + 5 * 60 * 1000);
+      conversa.mensagens.push({ de: 'cliente', texto: String(texto || '').slice(0, 8192), tipo: msg.type, midiaId, localizacao, ts: tsCliente, wamid: msg.id || null });
       // Push so pra mensagem de verdade: aviso de sistema, tipo nao
       // suportado e opt-out (SAIR/para de mandar...) nao apitam.
       const ehAvisoSistema = ['system', 'unsupported', 'unknown'].includes(msg.type);
       if (!ehAvisoSistema && !ehOptoutCampanha(texto))
-        acompanharFundo(notificarPushCliente({ id: msg.id, telefone: msg.from,
+        acompanharFundo(notificarPushCliente({ id: msg.id, telefone: telCliente,
           nome: (contato && contato.profile && contato.profile.name) || conversa.nome, texto, tipo: msg.type }));
       } catch (e) { console.log('erro no webhook (item ignorado)', e.message); }
     }
@@ -7730,16 +8255,16 @@ async function buscarUrlMidiaMeta(id) {
         }
         if (midiaExpiradaDeVerdade(r.status, e)) {
           const expirada = erroMidiaExpirada();
-          erroMidiaCache.set(id, { status: 410, mensagem: expirada.message, ate: Date.now() + 30 * 60 * 1000 });
+          erroMidiaCache.set(id, { status: 410, mensagem: expirada.message, ate: Date.now() + 30 * 60 * 1000 }); podarMapa(erroMidiaCache, 500);
           throw expirada;
         }
         const transitorio = erroMidiaTransitorio();
-        erroMidiaCache.set(id, { status: 502, mensagem: transitorio.message, ate: Date.now() + 10000 });
+        erroMidiaCache.set(id, { status: 502, mensagem: transitorio.message, ate: Date.now() + 10000 }); podarMapa(erroMidiaCache, 500);
         throw transitorio;
       }
       const nova = { url: dados.url, mime: dados.mime_type || '', ts: Date.now() };
       cacheUrlMidia.set(id, nova);
-      if (cacheUrlMidia.size > 500) cacheUrlMidia.delete(cacheUrlMidia.keys().next().value);
+      podarMapa(cacheUrlMidia, 500);
       return nova;
     } catch (e) {
       if (e && (e.status || e.codigoMeta)) throw e;
@@ -7819,7 +8344,7 @@ app.get('/api/midia/:id', async (req, res) => {
         cacheUrlMidia.delete(id);
         if (midiaExpiradaDeVerdade(statusArquivo, null)) {
           const expirada = erroMidiaExpirada();
-          erroMidiaCache.set(id, { status: 410, mensagem: expirada.message, ate: Date.now() + 30 * 60 * 1000 });
+          erroMidiaCache.set(id, { status: 410, mensagem: expirada.message, ate: Date.now() + 30 * 60 * 1000 }); podarMapa(erroMidiaCache, 500);
           throw expirada;
         }
         throw erroMidiaTransitorio();
@@ -7873,6 +8398,7 @@ function resumoMensagemLista(m) {
 }
 app.get('/api/conversas', async (req, res) => {
   await garantirVistasAguardando();
+  await garantirFichas();
   const agora = Date.now();
   if (agora - cacheConversas.ts > 1500) {
     // Fechadas do servidor entram na conta unica de aguardando; se a
@@ -7890,28 +8416,46 @@ app.get('/api/conversas', async (req, res) => {
       let ultimoAtendimentoTs = null;
       const vistoBrutoLista = vistasAguardando.get(c.telefone) || 0;
       const vistoAteTs = vistoBrutoLista > agora + 5 * 60 * 1000 ? 0 : vistoBrutoLista;
-      // Ordem real (ts, seq), nao ordem de chegada: webhook fora de ordem
-      // nao pode trocar quem e a "ultima" mensagem.
-      for (const m of ordenarMensagens(c.mensagens)) {
-        ultima = m;
+      // Uma passada so, sem ordenar cada conversa a cada reconstrucao
+      // da lista (historico grande = polling pesado). "Ultima" e pela
+      // ordem real (ts, seq), nao pela de chegada: webhook fora de
+      // ordem nao troca quem e a ultima mensagem.
+      const maisRecente = (a, b) => !a ||
+        (Number(b.ts) || 0) > (Number(a.ts) || 0) ||
+        ((Number(b.ts) || 0) === (Number(a.ts) || 0) &&
+         (Number(b.seq) || 0) >= (Number(a.seq) || 0));
+      let ultimaEu = null;
+      for (const m of c.mensagens) {
+        if (maisRecente(ultima, m)) ultima = m;
         // Evento nao conversacional (sistema, nao suportado, reacao,
         // boas-vindas pedidas) nao conta como nao lida, nao renova a
         // janela de 24h e nao faz a conversa subir na lista.
         if (TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
-        ultimaConversacional = m;
+        if (maisRecente(ultimaConversacional, m)) ultimaConversacional = m;
         if (m.de === 'cliente') {
-          qtdCliente++; ultimaCliente = m; ultimaClienteTs = m.ts;
-          qtdClienteNotificavel++; ultimaClienteNotificavel = m;
+          qtdCliente++;
+          if (maisRecente(ultimaCliente, m)) {
+            ultimaCliente = m; ultimaClienteTs = m.ts;
+            ultimaClienteNotificavel = m;
+          }
+          qtdClienteNotificavel++;
           if (m.ts > vistoAteTs) naoLidas++;
         }
         if (m.de === 'eu') {
-          operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
-          if (ehRespostaAtendimento(m)) ultimoAtendimentoTs = m.ts;
+          if (maisRecente(ultimaEu, m)) {
+            ultimaEu = m;
+            operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
+          }
+          if (ehRespostaAtendimento(m) &&
+              (ultimoAtendimentoTs === null || m.ts > ultimoAtendimentoTs))
+            ultimoAtendimentoTs = m.ts;
         }
       }
       const fechada = !!(fechadasLista[c.telefone] && fechadasLista[c.telefone].fechada);
       const arquivada = !!arquivadasLista[c.telefone];
-      return { telefone: c.telefone, nome: c.nome,
+      const fichaLista = fichasContatos.get(c.telefone);
+      return { telefone: c.telefone,
+        nome: (fichaLista && fichaLista.nome) || cacheNomesSalvos.get(c.telefone) || c.nome,
         ultima: resumoMensagemLista(ultimaConversacional || ultima),
         ordenacaoTs: ultimaConversacional ? ultimaConversacional.ts : 0,
         ultimaCliente: resumoMensagemLista(ultimaCliente), ultimaClienteTs,
@@ -8093,7 +8637,8 @@ app.get('/api/assinatura', async (req, res) => {
 app.post('/api/assinatura', async (req, res) => {
   if (req.operador !== 'Guaraci Mariano')
     return res.status(403).json({ erro: 'Só o Guaraci pode mudar a assinatura.' });
-  const nome = String((req.body && req.body.nome) || '').trim().slice(0, 80);
+  const nome = String((req.body && req.body.nome) || '')
+    .replace(/[\r\n\u0000-\u001f]+/g, ' ').trim().slice(0, 80);
   if (!nome) return res.status(400).json({ erro: 'Escreve o nome da assinatura.' });
   const nova = { ligada: !!(req.body && req.body.ligada), nome: nome };
   if (banco) {
@@ -8161,6 +8706,13 @@ function garantirTabelaBackups() {
 function checksumBackup(tabelas) {
   return crypto.createHash('sha256').update(JSON.stringify(tabelas)).digest('hex');
 }
+// Lote A: checksum v2 cobre tabelas + contagens + data de geracao
+// (mexer na contagem pra "bater" com arquivo adulterado nao passa).
+function checksumBackupV2(backup) {
+  return crypto.createHash('sha256').update(JSON.stringify({
+    tabelas: backup.tabelas, contagens: backup.contagens || {},
+    geradoEmTs: backup.geradoEmTs || null })).digest('hex');
+}
 function validarIntegridadeBackup(backup) {
   if (!backup || backup.formato !== 'backup-painel-guaraci' ||
       !backup.tabelas || typeof backup.tabelas !== 'object' || Array.isArray(backup.tabelas))
@@ -8175,9 +8727,45 @@ function validarIntegridadeBackup(backup) {
       if (!linha || typeof linha !== 'object' || Array.isArray(linha))
         return 'Backup corrompido: linha inválida na tabela ' + nome + '.';
   }
+  if (backup.checksum && !/^[a-f0-9]{64}$/i.test(String(backup.checksum)))
+    return 'Backup corrompido: a soma de verificação está em formato inválido. Não restaurei/baixei esse arquivo.';
   if (backup.checksum && backup.checksum !== checksumBackup(backup.tabelas))
     return 'Backup corrompido: a soma de verificação não bate. Não restaurei/baixei esse arquivo.';
+  if (backup.checksumV2 && backup.checksumV2 !== checksumBackupV2(backup))
+    return 'Backup corrompido: a soma de verificação (v2) não bate. Não restaurei/baixei esse arquivo.';
   return null;
+}
+// INSERT em lote da restauracao: agrupa linhas com as mesmas colunas
+// (400 por vez, respeitando o teto de parametros do Postgres) em vez
+// de uma consulta por linha (historico grande = restauracao lenta).
+function montarLotesInsertBackup(nome, preparadas) {
+  const grupos = new Map();
+  for (const item of preparadas) {
+    const chave = item.colunas.join(',');
+    if (!grupos.has(chave)) grupos.set(chave, { colunas: item.colunas, linhas: [] });
+    grupos.get(chave).linhas.push(item.valores);
+  }
+  const lotes = [];
+  for (const grupo of grupos.values()) {
+    const porLote = Math.max(1, Math.min(400,
+      Math.floor(60000 / Math.max(1, grupo.colunas.length))));
+    for (let i = 0; i < grupo.linhas.length; i += porLote) {
+      const fatia = grupo.linhas.slice(i, i + porLote);
+      const lugares = [], valores = [];
+      fatia.forEach((linha, j) => {
+        lugares.push('(' + linha.map((_, k) =>
+          '$' + (j * grupo.colunas.length + k + 1)).join(',') + ')');
+        valores.push(...linha);
+      });
+      lotes.push({
+        sql: 'INSERT INTO "' + nome + '" (' +
+          grupo.colunas.map(c => '"' + c + '"').join(',') + ') VALUES ' +
+          lugares.join(','),
+        valores: valores
+      });
+    }
+  }
+  return lotes;
 }
 function queryLongaBackup(cliente, texto, params) {
   // Backup/restauracao podem passar do timeout normal do banco.
@@ -8232,6 +8820,7 @@ async function gerarBackup(origem) {
     avisos: [...avisos, 'Segredos (tokens, senhas, chave privada, endpoint de push) nunca vao neste arquivo. Ao restaurar, os segredos atuais do servidor sao mantidos.']
   };
   backup.checksum = checksumBackup(tabelas);
+  backup.checksumV2 = checksumBackupV2(backup);
   const problema = validarIntegridadeBackup(backup);
   if (problema) throw new Error(problema);
   return backup;
@@ -8339,7 +8928,8 @@ async function baixarBackupGuardadoRota(req, res, registrar) {
     await garantirTabelaBackups();
     const r = await banco.query('SELECT nome, conteudo FROM backups WHERE id = $1', [Number(req.params.id)]);
     if (!r.rows.length) return res.status(404).json({ erro: 'Backup não encontrado.' });
-    const texto = zlibBackup.gunzipSync(Buffer.from(r.rows[0].conteudo, 'base64')).toString('utf8');
+    const texto = zlibBackup.gunzipSync(Buffer.from(r.rows[0].conteudo, 'base64'),
+      { maxOutputLength: 512 * 1024 * 1024 }).toString('utf8');
     // Integridade antes de entregar: arquivo corrompido nao baixa como
     // se estivesse bom.
     let backupGuardado;
@@ -8399,6 +8989,7 @@ async function restaurarBackup(backup) {
     await queryLongaBackup(cliente, 'CREATE TABLE IF NOT EXISTS push_config (chave TEXT PRIMARY KEY, valor TEXT)');
     await queryLongaBackup(cliente, 'CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT, operador TEXT, criado_em BIGINT)');
     await queryLongaBackup(cliente, 'CREATE TABLE IF NOT EXISTS biblioteca_audio (arquivo TEXT PRIMARY KEY, versao TEXT, sha256 TEXT, conteudo TEXT, guardado_em BIGINT)');
+    await queryLongaBackup(cliente, 'CREATE TABLE IF NOT EXISTS envios_idempotentes (telefone TEXT, id_local TEXT, estado TEXT, wamid TEXT, erro TEXT, ts BIGINT, atualizado_em BIGINT, PRIMARY KEY (telefone, id_local))');
     for (const nome of ['push_config', 'push_subs', 'biblioteca_audio'])
       if (!permitidas.has(nome)) { permitidas.add(nome); criadas.push(nome); }
     const tipoInferido = (nome, coluna, linhas) => {
@@ -8470,7 +9061,7 @@ async function restaurarBackup(backup) {
       const colunasBanco = cols.rows.map(c => c.column_name).filter(nomeSeguroBackup);
       const linhas = Array.isArray(backup.tabelas[nome].linhas) ? backup.tabelas[nome].linhas : [];
       await queryLongaBackup(cliente, 'DELETE FROM "' + nome + '"');
-      let inseridas = 0;
+      const preparadas = [];
       for (const linha of linhas) {
         if (!linha || typeof linha !== 'object') continue;
         if (Object.values(linha).includes(MARCA_SEGREDO_BACKUP) &&
@@ -8482,10 +9073,11 @@ async function restaurarBackup(backup) {
           if (v === MARCA_SEGREDO_BACKUP) return null;
           return v != null && typeof v === 'object' ? JSON.stringify(v) : v;
         });
-        await queryLongaBackup(cliente, 'INSERT INTO "' + nome + '" (' + colunas.map(c => '"' + c + '"').join(',') + ') VALUES (' +
-          colunas.map((c, i) => '$' + (i + 1)).join(',') + ')', valores);
-        inseridas++;
+        preparadas.push({ colunas: colunas, valores: valores });
       }
+      for (const lote of montarLotesInsertBackup(nome, preparadas))
+        await queryLongaBackup(cliente, lote.sql, lote.valores);
+      const inseridas = preparadas.length;
       for (const segredo of (segredosPreservados[nome] || []))
         await queryLongaBackup(cliente, 'INSERT INTO "' + nome + '" (chave, valor) VALUES ($1,$2) ON CONFLICT (chave) DO UPDATE SET valor = $2', [segredo.chave, segredo.valor]);
       if (colunasBanco.includes('id'))
@@ -8545,7 +9137,7 @@ async function recarregarCachesAposRestaurar() {
   roboConfigCarregada = false; roboConfigInvalida = false;
   roboConfig = JSON.parse(JSON.stringify(ROBO_CONFIG_PADRAO)); // nasce desligado ate reler
   roboListaNegraMemoria.clear(); roboIdsProcessados.clear();
-  listaNegraSomenteMemoria.clear();
+  listaNegraSomenteMemoria.clear(); listaNegraMemoriaInfo.clear();
   cacheListaNegra.conjunto.clear(); cacheListaNegra.carregado = false;
   cacheListaNegra.ts = 0; promessaListaNegra = null;
   campanhasMem.clear(); campanhaPorWamid.clear(); optoutMem.clear();
@@ -8553,6 +9145,7 @@ async function recarregarCachesAposRestaurar() {
   assinaturaConfig = { ligada: true, nome: 'Guaraci | Vivaz' };
   promessaAssinatura = null; assinaturaCarregada = false;
   promessaTabelaConfig = null; promessaEtiquetasBanco = null;
+  promessaEnviosIdempotentes = null;
   promessaColunasStatus = null; promessaTabelaBackups = null;
   const cargaOk = await carregarBanco();
   await Promise.allSettled([
@@ -8613,7 +9206,7 @@ async function reaplicarFotoAposRestauracao(foto) {
     if (cacheListaNegra.conjunto.has(tel)) continue;
     cacheListaNegra.conjunto.add(tel);
     roboListaNegraMemoria.add(tel);
-    listaNegraSomenteMemoria.add(tel);
+    marcarListaNegraMemoria(tel, 'preservado na restauração');
     try { await porListaNegra(tel, 'preservado na restauracao'); }
     catch (e) { console.log('backup: lista negra preservada so em memoria', tel, e.message); }
   }
@@ -8672,6 +9265,15 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
   catch (e) { return res.status(400).json({ erro: 'Arquivo inválido: não consegui ler o backup.' }); }
   const problemaIntegridade = validarIntegridadeBackup(backup);
   if (problemaIntegridade) return res.status(400).json({ erro: problemaIntegridade });
+  // Lote A: backup SEM soma de verificacao e SEM contagens nao tem
+  // como provar integridade: exige confirmacao extra explicita, com
+  // aviso forte, em vez de restaurar no escuro.
+  const semProvaIntegridade = !backup.checksum && !backup.checksumV2 &&
+    !(backup.contagens && Object.keys(backup.contagens).length);
+  if (semProvaIntegridade &&
+      String(req.headers['x-confirmacao-sem-checksum'] || '') !== 'RESTAURAR-SEM-CHECKSUM')
+    return res.status(409).json({ semChecksum: true,
+      erro: '⚠️ Esse backup NÃO tem soma de verificação nem contagens: não dá pra provar que o arquivo não foi alterado/corrompido. NÃO restaurei nada. Se você confia 100% nesse arquivo, confirma de novo com a confirmação extra (RESTAURAR-SEM-CHECKSUM).' });
   // Trava global SINCRONA: daqui em diante escrita nova recebe 409,
   // webhook espera na fila, loop de campanha pausa sem queimar
   // destinatario e o robo segura pra depois.
@@ -8733,7 +9335,7 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     noBancoSemBackup: resultadoRestauracao.noBancoSemBackup,
     semChecksum: resultadoRestauracao.semChecksum,
     aviso: avisoRecarga || (resultadoRestauracao.semChecksum
-      ? 'Backup antigo, sem soma de verificação: restaurei conferindo formato e contagens.' : ''),
+      ? '⚠️ Backup antigo, SEM soma de verificação: restaurei conferindo só formato e contagens. Confere conversas, lista negra e campanhas agora; se algo parecer errado, o backup de antes da restauração foi guardado.' : ''),
     backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
 });
 // ===== FIM BACKUP DO BANCO =====
@@ -8745,7 +9347,6 @@ app.post('/api/enviar', async (req, res) => {
   if (!textoEnvio)
     return res.status(400).json({ erro: 'Escreve a mensagem primeiro (máximo 4096 letras).' });
   req.body.telefone = telefoneEnvio;
-  pegarConversa(telefoneEnvio);
   // Assinatura: aguarda a config do banco (ate 5s no 1o envio); se nao
   // carregar, manda SEM assinatura em vez de assinar com o padrao.
   if (!assinaturaCarregada)
@@ -8783,15 +9384,22 @@ app.post('/api/reagir', async (req, res) => {
     return res.status(404).json({ erro: 'Essa mensagem é antiga e não aceita reação. Reage numa mensagem mais nova.' });
   if (achada.mensagem.status === 'failed')
     return res.status(400).json({ erro: 'Essa mensagem não foi entregue, então não dá pra reagir nela.' });
+  // Troca rapida de emoji (clique duplo, celular+computador): uma de
+  // cada vez na mesma mensagem, na ordem dos pedidos. Mesmo emoji que
+  // ja esta la nao chama a Meta de novo.
   try {
-    await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'reaction',
-      reaction: { message_id: wamid, emoji: emoji } });
+    await comTravaEstado('reacao:' + wamid, async () => {
+      const atualReacao = achada.mensagem.reacaoOperador || '';
+      if (atualReacao === emoji) return;
+      await enviarWhats({ messaging_product: 'whatsapp', to: telefone, type: 'reaction',
+        reaction: { message_id: wamid, emoji: emoji } });
+      try { await aplicarReacao(wamid, 'operador', emoji); }
+      catch (e) { console.log('erro gravando reacao do operador', e.message); }
+    });
   } catch (e) {
     // enviarWhats ja traduz o erro da Meta pro portugues.
     return res.status(400).json({ erro: 'Não consegui ' + (emoji ? 'reagir' : 'tirar a reação') + ': ' + e.message });
   }
-  try { await aplicarReacao(wamid, 'operador', emoji); }
-  catch (e) { console.log('erro gravando reacao do operador', e.message); }
   // Reagir e resposta do operador na conversa: pausa o robo nela.
   pausarRoboPorOperador(telefone, req.operador);
   res.json({ ok: true, emoji: emoji || null });
@@ -8858,6 +9466,29 @@ function montarEncaminhada(m, destino) {
     textoRegistro: textoLimpo, tipoRegistro: 'text', midiaId: null
   };
 }
+// Le o corpo da resposta com teto: arquivo gigante (CDN/midia
+// comprometida ou erro) nao estoura a memoria do servidor.
+async function lerRespostaComLimite(resposta, limiteBytes) {
+  const declarado = Number(resposta.headers && resposta.headers.get('content-length'));
+  if (declarado && declarado > limiteBytes)
+    throw new Error('arquivo grande demais (' + declarado + ' bytes)');
+  if (!resposta.body || !resposta.body.getReader)
+    return Buffer.from(await resposta.arrayBuffer());
+  const leitor = resposta.body.getReader();
+  const pedacos = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    total += value.length;
+    if (total > limiteBytes) {
+      try { await leitor.cancel(); } catch (e) {}
+      throw new Error('arquivo grande demais (passou de ' + limiteBytes + ' bytes)');
+    }
+    pedacos.push(Buffer.from(value));
+  }
+  return Buffer.concat(pedacos, total);
+}
 async function enviarEncaminhadaComFallback(montada, m) {
   try {
     return await enviarWhats(montada.payload);
@@ -8875,7 +9506,8 @@ async function enviarEncaminhadaComFallback(montada, m) {
     const mime = info.mime || arquivo.headers.get('content-type') || 'application/octet-stream';
     const nome = (montada.payload.document && montada.payload.document.filename) ||
       ('encaminhada.' + (EXTENSAO_MIDIA[String(mime).split(';')[0].trim()] || 'bin'));
-    const novoId = await subirMidia(Buffer.from(await arquivo.arrayBuffer()), mime, nome);
+    const novoId = await subirMidia(
+      await lerRespostaComLimite(arquivo, 100 * 1024 * 1024), mime, nome);
     const payload = JSON.parse(JSON.stringify(montada.payload));
     payload[payload.type].id = novoId;
     const resultado = await enviarWhats(payload);
@@ -8974,7 +9606,7 @@ app.post('/api/encaminhar', async (req, res) => {
         const falha = { telefone: destino, nome: nomeDestino, ok: false, erro: e.message };
         // Timeout e incerto (Meta pode ter recebido): mantem a reserva
         // pra nao duplicar no retry. Recusa clara libera nova tentativa.
-        if (e && e.codigoMeta === 'timeout') falha._manterReserva = true; else falha._liberarReserva = true;
+        if (e && (e.incerto || e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto')) falha._manterReserva = true; else falha._liberarReserva = true;
         return falha;
       }
     };
@@ -8984,6 +9616,7 @@ app.post('/api/encaminhar', async (req, res) => {
       const corte = Date.now() - 10 * 60 * 1000;
       for (const [k, v] of encaminhadasRecentes)
         if (v.ts < corte) encaminhadasRecentes.delete(k);
+      podarMapa(encaminhadasRecentes, 1000);
     }
     const resultadoDestino = await promessa;
     if (!resultadoDestino._manterReserva && (resultadoDestino._liberarReserva || !resultadoDestino.ok)) {
@@ -9249,6 +9882,11 @@ app.post('/api/audio', lerCorpoComLimite(16 * 1024 * 1024, 'Áudio grande demais
     // o mesmo idLocal (ou mesmo conteudo, sem idLocal) nao envia 2x.
     const resultado = await enviarMidiaUmaVez(telefone, idLocal,
       assinaturaConteudoMidia(req.body, ['audio']), async () => {
+        try { await conferirListaNegra(telefone); } // antes de subir pra Meta
+        catch (e) {
+          registrarEnvioOperador(telefone, { de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', ts: ts, operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now(), idLocal: idLocal });
+          throw e;
+        }
         const midiaId = await subirMidia(req.body, 'audio/ogg', 'audio.ogg');
         let envio;
         try {
@@ -9317,10 +9955,16 @@ app.post('/api/arquivo', (req, res, next) => {
     // Upload + envio + registro dentro da trava anti-duplicacao.
     const resultado = await enviarMidiaUmaVez(telefone, idLocal,
       assinaturaConteudoMidia(req.body, [tipoMime, nome, legenda]), async () => {
+        try { await conferirListaNegra(telefone); } // antes de subir pra Meta
+        catch (e) {
+          registrarEnvioOperador(telefone, { de: 'eu', texto, tipo, ts: ts, operador: req.operador, status: 'failed', erroStatus: e.message, statusTs: Date.now(), idLocal: idLocal });
+          throw e;
+        }
         const midiaId = await subirMidia(req.body, tipoMime, nome);
         const payload = { messaging_product: 'whatsapp', to: telefone, type: tipo };
         payload[tipo] = { id: midiaId };
-        if (legenda) payload[tipo].caption = legenda; // documento tambem leva legenda
+        // Legenda so em foto/video/documento: audio com caption a Meta recusa.
+        if (legenda && tipo !== 'audio') payload[tipo].caption = legenda;
         if (tipo === 'document') payload[tipo].filename = nome;
         let envio;
         try {
@@ -9394,7 +10038,14 @@ async function lerBibliotecaAudioDoBanco(arquivo) {
   const r = await banco.query(
     'SELECT versao, sha256, conteudo FROM biblioteca_audio WHERE arquivo = $1', [arquivo]);
   if (!r.rows.length || r.rows[0].versao !== VERSAO_BIBLIOTECA_AUDIO) return null;
-  const buf = require('zlib').gunzipSync(Buffer.from(r.rows[0].conteudo, 'base64'));
+  let buf;
+  try {
+    buf = require('zlib').gunzipSync(Buffer.from(r.rows[0].conteudo, 'base64'),
+      { maxOutputLength: 4 * 1024 * 1024 + 1 });
+  } catch (e) {
+    console.log('biblioteca de audio guardada ilegivel/grande demais, buscando de novo:', arquivo);
+    return null;
+  }
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   if (sha !== r.rows[0].sha256 || !conteudoBibliotecaAudioValido(arquivo, buf)) {
     console.log('biblioteca de audio guardada nao confere, buscando de novo:', arquivo);
@@ -9414,21 +10065,34 @@ async function guardarBibliotecaAudioNoBanco(arquivo, buf) {
 }
 async function baixarBibliotecaAudioDaCdn(arquivo) {
   // Dois espelhos publicos do mesmo pacote/versao; so na primeira vez.
+  // Sem hash fixo conhecido no codigo, a conferencia possivel sem
+  // quebrar: baixar dos DOIS espelhos e exigir o mesmo sha256. Se os
+  // dois responderem diferente, nao guarda nenhum (um deles esta
+  // comprometido/quebrado). Se so um responder, usa ele (disponibilidade)
+  // e o sha fica guardado no banco pras proximas subidas.
   const bases = [
     'https://cdn.jsdelivr.net/npm/opus-media-recorder@' + VERSAO_BIBLIOTECA_AUDIO + '/',
     'https://unpkg.com/opus-media-recorder@' + VERSAO_BIBLIOTECA_AUDIO + '/'
   ];
+  const baixados = [];
   let ultimoErro = null;
   for (const base of bases) {
     try {
       const r = await fetchMeta(base + arquivo, {}, 20000);
       if (!r.ok) throw new Error('CDN respondeu ' + r.status);
-      const buf = Buffer.from(await r.arrayBuffer());
+      const buf = await lerRespostaComLimite(r, 4 * 1024 * 1024);
       if (!conteudoBibliotecaAudioValido(arquivo, buf))
         throw new Error('conteudo da biblioteca nao confere');
-      return buf;
+      baixados.push(buf);
     } catch (e) { ultimoErro = e; }
   }
+  if (baixados.length === 2) {
+    const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+    if (sha(baixados[0]) !== sha(baixados[1]))
+      throw new Error('espelhos da biblioteca de audio divergem (sha256 diferente); nao guardei nenhum');
+    return baixados[0];
+  }
+  if (baixados.length === 1) return baixados[0];
   throw ultimoErro || new Error('biblioteca de audio indisponivel');
 }
 function obterBibliotecaAudio(arquivo) {
@@ -9720,12 +10384,13 @@ function abrirSeletorReacao(ev,balao){
     previaBalao=String(cloneBalao.textContent||'').replace(/\\s+/g,' ').trim().slice(0,240);
     if(!previaBalao)previaBalao=balao.querySelector('audio')?'🎤 Áudio':balao.querySelector('video')?'🎥 Vídeo':balao.querySelector('img')?'📷 Foto':'Mensagem';
   }catch(e){}
-  reacaoAlvo={wamid:wamid,idLocal:balao.dataset.idLocal||'',ts:Number(balao.dataset.ts)||0,encaminhavel:encaminhavel,telefone:telefoneDaConversaAberta(),atual:(balao.dataset.reacao||''),previa:previaBalao};
+  reacaoAlvo={wamid:wamid,idLocal:balao.dataset.idLocal||'',ts:Number(balao.dataset.ts)||0,encaminhavel:encaminhavel,telefone:telefoneDaConversaAberta(),atual:(balao.dataset.reacao||''),previa:previaBalao,textoCopiar:previaBalao};
   const emojis=['❤️','👍','😂','😮','😢','🙏'];
   const caixa=document.createElement('div');caixa.id='seletorReacao';
   caixa.innerHTML=(wamid?emojis.map(function(e){
     return '<button type="button" class="'+(e===reacaoAlvo.atual?'atual':'')+'" title="Reagir com '+e+'" onclick="enviarReacao(this.textContent)">'+e+'</button>';
   }).join('')+(reacaoAlvo.atual?'<button type="button" class="tirarReacao" onclick="enviarReacao()">Remover</button>':''):'')
+  +(previaBalao?'<button type="button" class="btnEncaminhar" title="Copiar texto da mensagem" onclick="copiarTextoBalao()">⧉ Copiar</button>':'')
   +(encaminhavel?'<button type="button" class="btnEncaminhar" title="Encaminhar pra outro cliente" onclick="abrirEncaminhar()">↪ Encaminhar</button>':'');
   document.body.appendChild(caixa);
   const r=balao.getBoundingClientRect(),largura=caixa.offsetWidth,altura=caixa.offsetHeight;
@@ -9735,6 +10400,17 @@ function abrirSeletorReacao(ev,balao){
   if(y<8)y=8;
   caixa.style.left=x+'px';caixa.style.top=y+'px';
 }
+async function copiarTextoBalao(){
+  const texto=reacaoAlvo&&reacaoAlvo.textoCopiar?reacaoAlvo.textoCopiar:'';
+  fecharSeletorReacao();if(!texto)return;
+  try{await navigator.clipboard.writeText(texto);
+    if(typeof avisoEmbaixo==='function')avisoEmbaixo('Texto copiado.');}
+  catch(e){
+    const ta=document.createElement('textarea');ta.value=texto;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy');if(typeof avisoEmbaixo==='function')avisoEmbaixo('Texto copiado.')}
+    catch(err){if(typeof avisoEmbaixo==='function')avisoEmbaixo('Não consegui copiar agora.')}
+    ta.remove();}}
 async function enviarReacao(emoji){
   emoji=emoji||'';
   if(!reacaoAlvo)return;
@@ -9825,7 +10501,12 @@ async function abrirEncaminhar(){
   if(!lista.length){
     try{const r=await fetch('/api/conversas',{cache:'no-store'});lista=await r.json()}catch(e){lista=[]}
   }
-  encaminharConversas=(Array.isArray(lista)?lista:[]).filter(function(c){return c&&c.telefone});
+  encaminharConversas=(Array.isArray(lista)?lista:[]).filter(function(c){
+    if(!c||!c.telefone)return false;
+    if(c.telefone===encaminharAlvo.origem)return false; // nao encaminha pra propria origem
+    if(c.arquivada)return false;
+    try{if(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone])return false}catch(e){}
+    return true});
   const modal=document.createElement('div');modal.id='modalEncaminhar';
   modal.innerHTML='<div id="caixaEncaminhar" role="dialog" aria-label="Encaminhar mensagem">'
     +'<div class="cabEncaminhar">Encaminhar pra...</div>'
@@ -9859,7 +10540,8 @@ function renderizarDestinosEncaminhar(){
     const sel=encaminharDestinos.includes(c.telefone);
     const jaFoi=!!encaminharEnviados[c.telefone];
     const janelaFechada=!c.ultimaClienteTs||Date.now()-c.ultimaClienteTs>86400000;
-    return '<button type="button" class="itemEncaminhar'+(sel?' selecionado':'')+(jaFoi?' jaEnviado':'')+'" data-telefone="'+esc(c.telefone)+'"'+(jaFoi?' disabled title="Já encaminhada pra esse cliente"':' onclick="alternarDestinoEncaminhar(this.dataset.telefone)"')+'>'
+    const bloqueado=janelaFechada&&!jaFoi;
+    return '<button type="button" class="itemEncaminhar'+(sel?' selecionado':'')+(jaFoi||bloqueado?' jaEnviado':'')+'" data-telefone="'+esc(c.telefone)+'"'+(jaFoi?' disabled title="Já encaminhada pra esse cliente"':bloqueado?' disabled title="Fora da janela de 24h: só modelo aprovado"':' onclick="alternarDestinoEncaminhar(this.dataset.telefone)"')+'>'
       +'<span class="avatarEnc">'+esc(String(c.nome||'?').trim().charAt(0).toUpperCase())+'</span>'
       +'<span><span class="nomeEnc">'+esc(c.nome||c.telefone)+'</span><br><span class="telEnc">'+esc(c.telefone)+'</span>'
       +(jaFoi?' <span class="janelaEnc">já encaminhada ✓</span>':janelaFechada?' <span class="janelaEnc">janela fechada — só modelo</span>':'')+'</span>'
@@ -10142,6 +10824,8 @@ cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
 if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil))assinaturaFunil='';
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
+let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={};
+function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');if(campo){campo.disabled=!!travado;campo.placeholder=travado?'Carregando conversa...':'Digite a mensagem'}if(btn)btn.disabled=!!travado}
 /* Funil em triangulo: faixas na ordem das etapas, largura diminuindo por
    POSICAO (100% no topo ate 45% na ultima), mesmo se uma etapa tiver mais
    gente que a de cima. O numero ao lado mostra a quantidade real. */
@@ -10184,6 +10868,7 @@ if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
 if(q&&!q.children.length)q.innerHTML='<div style="padding:18px;color:#c62828;font-weight:600">⚠️ Não consegui carregar. Tentando de novo...</div>';
 return}
 const nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
+lista.forEach(function(c){nomesFunil[c.telefone]=c.nome});
 const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
 colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
@@ -10200,7 +10885,8 @@ if(!ancora.tel&&cartao.offsetTop+cartao.offsetHeight>cx.scrollTop){ancora.tel=ca
 ancorasCartoes[col.dataset.idx]=ancora});
 quadroEl.innerHTML=colunas.map(function(col){
 const clientes=col.clientes;
-const cartoes=clientes.map(function(c){return '<div class="cartao" draggable="true" data-tel="'+c.telefone+'" onclick="abrirCliente(\\''+c.telefone+'\\')"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('');
+const limiteColuna=limitesCartoesFunil[col.idx]||60;
+const cartoes=clientes.slice(0,limiteColuna).map(function(c){return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa" data-tel="'+c.telefone+'" onclick="abrirCliente(\\''+c.telefone+'\\')"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
 return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
 quadroEl.scrollLeft=rolagemQuadro;
 quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes'),ancora=ancorasCartoes[col.dataset.idx];
@@ -10218,6 +10904,7 @@ if(idx===-1)delete cacheMapaFunil[tel];else cacheMapaFunil[tel]=idx;
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
 fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})}).catch(function(){});
 arrastandoTel='';assinaturaFunil='';carregarFunil(true)})});}
+function mostrarMaisCartoesFunil(idx){limitesCartoesFunil[idx]=(limitesCartoesFunil[idx]||60)+60;assinaturaFunil='';carregarFunil(true)}
 ${JS_BALAO}
 let historicoChatFunil={tel:'',mensagens:[],temMais:false,total:0,proximoCursor:null};
 function novasClienteDesdeFunil(anteriores,atuais){
@@ -10245,12 +10932,16 @@ const tel=chatAtual,minhaSeq=++seqChatFunil;
 const anteriores=historicoChatFunil.tel===tel?historicoChatFunil.mensagens:[];
 let c;
 try{const r=await fetch('/api/conversas/'+tel+'?limite=200',{cache:'no-store',headers:etagChatFunil?{'If-None-Match':etagChatFunil}:{}});
-if(r.status===304)return;
+if(r.status===304){if(chatCarregandoFunil===tel){chatCarregandoFunil='';travarChatFunil(false)}return}
 etagChatFunil=r.headers.get('etag')||'';
 c=await r.json();
 if(!r.ok||!c||!Array.isArray(c.mensagens))throw new Error('resposta invalida');
-}catch(e){return}
+}catch(e){
+if(minhaSeq===seqChatFunil&&chatAtual===tel&&chatCarregandoFunil===tel){
+document.getElementById('msgsFunil').innerHTML='<div style="align-self:center;margin:auto;text-align:center;background:#fff;padding:16px 20px;border-radius:12px;box-shadow:0 1px 4px rgba(11,20,26,.14)"><div style="font-weight:600;color:#b3261e;margin-bottom:10px">Não consegui carregar essa conversa.</div><button type="button" class="btnTentarDeNovo" onclick="tentarCarregarChatFunil()">↻ Tentar de novo</button></div>'}
+return}
 if(minhaSeq!==seqChatFunil||chatAtual!==tel)return;
+if(chatCarregandoFunil===tel){chatCarregandoFunil='';travarChatFunil(false)}
 const trocaChatFunil=historicoChatFunil.tel!==tel;
 if(!trocaChatFunil&&c.mensagens.length){
 // Mescla por identidade (chaveBalao: wamid/idLocal/seq), nao so por ts:
@@ -10280,15 +10971,61 @@ historicoChatFunil.temMais=!!d.temMais;historicoChatFunil.total=d.totalMensagens
 assinaturaChat='';
 renderizarChatFunil({nome:document.getElementById('tituloChat').textContent.replace(/ \\(\\d+\\)$/,''),telefone:tel,mensagens:historicoChatFunil.mensagens},false,false,anteriores);
 }catch(e){}}
-function abrirCliente(t){chatAtual=t;assinaturaChat='';etagChatFunil='';historicoChatFunil={tel:'',mensagens:[],temMais:false,total:0,proximoCursor:null};document.getElementById('modalChat').style.display='flex';carregarChatFunil();document.getElementById('textoFunil').focus()}
-function fecharChatFunil(){chatAtual='';desativarSetaDescer('msgsFunil');document.getElementById('modalChat').style.display='none';carregarFunil()}
+function tentarCarregarChatFunil(){if(!chatAtual)return;chatCarregandoFunil=chatAtual;travarChatFunil(true);
+document.getElementById('msgsFunil').innerHTML='<div role="status" style="align-self:center;margin:auto;background:rgba(255,255,255,.94);color:#54656f;font-weight:600;padding:12px 20px;border-radius:999px">Carregando conversa...</div>';
+carregarChatFunil()}
+function abrirCliente(t){
+const campo=document.getElementById('textoFunil');
+if(chatAtual&&chatAtual!==t&&campo)rascunhosFunil[chatAtual]=campo.value;
+chatAtual=t;assinaturaChat='';etagChatFunil='';historicoChatFunil={tel:'',mensagens:[],temMais:false,total:0,proximoCursor:null};
+document.getElementById('tituloChat').textContent=(nomesFunil[t]||t)+' ('+t+')';
+document.getElementById('msgsFunil').innerHTML='<div role="status" style="align-self:center;margin:auto;background:rgba(255,255,255,.94);color:#54656f;font-weight:600;padding:12px 20px;border-radius:999px">Carregando conversa de '+esc(nomesFunil[t]||t)+'...</div>';
+if(campo)campo.value=rascunhosFunil[t]||'';
+chatCarregandoFunil=t;travarChatFunil(true);
+document.getElementById('modalChat').style.display='flex';carregarChatFunil()}
+function fecharChatFunil(){
+const campo=document.getElementById('textoFunil');
+if(chatAtual&&campo)rascunhosFunil[chatAtual]=campo.value;
+chatAtual='';chatCarregandoFunil='';seqChatFunil++;desativarSetaDescer('msgsFunil');
+document.getElementById('modalChat').style.display='none';carregarFunil()}
 document.getElementById('modalChat').addEventListener('click',function(e){if(e.target===this)fecharChatFunil()});
+document.addEventListener('keydown',function(e){const cartao=e.target&&e.target.closest?e.target.closest('.cartao'):null;if(cartao&&(e.key==='Enter'||e.key===' ')){e.preventDefault();abrirCliente(cartao.dataset.tel)}});
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&chatAtual)fecharChatFunil()});
-async function enviarFunil(){const campo=document.getElementById('textoFunil'),texto=campo.value.trim();if(!chatAtual||!texto)return;
-campo.value='';campo.focus();
-try{const d=await(await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:chatAtual,texto:texto})})).json();
-if(d.erro){alert(d.erro);if(!campo.value)campo.value=texto;return}carregarChatFunil(true)}
-catch(e){alert(e.message);if(!campo.value)campo.value=texto}}
+async function enviarFunil(){const campo=document.getElementById('textoFunil'),texto=campo.value.trim();
+const tel=chatAtual;
+if(!tel||!texto||enviandoFunil)return;
+if(chatCarregandoFunil)return alert('Espera a conversa carregar pra enviar.');
+enviandoFunil=true;travarChatFunil(true);campo.value='';delete rascunhosFunil[tel];
+const idLocalFunil='env'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+try{const r=await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,texto:texto,idLocal:idLocalFunil})});
+const d=await r.json().catch(function(){return{}});
+if(!r.ok||d.erro)throw new Error(d.erro||('O servidor respondeu erro '+r.status));
+if(chatAtual===tel)carregarChatFunil(true)}
+catch(e){alert(e.message);if(chatAtual===tel&&!campo.value)campo.value=texto;else if(!rascunhosFunil[tel])rascunhosFunil[tel]=texto}
+finally{enviandoFunil=false;if(chatAtual===tel&&!chatCarregandoFunil){travarChatFunil(false);campo.focus()}}}
+async function tentarDeNovoEnvio(id){
+if(!chatAtual||retryFunilAgora[id])return;
+const tel=chatAtual;
+const m=(historicoChatFunil.mensagens||[]).find(function(x){return x.idLocal===id});
+if(!m){alert('Não achei essa mensagem pra tentar de novo. Atualiza a conversa.');return}
+if(m.status==='sent'||m.status==='delivered'||m.status==='read'){alert('Essa mensagem já entregou. Não vou mandar de novo.');carregarChatFunil();return}
+let pedido=null;
+if(m.tipo==='template'&&m.modeloInfo&&m.modeloInfo.nome)
+pedido={url:'/api/modelo',corpo:{telefone:tel,modelo:m.modeloInfo.nome,idioma:m.modeloInfo.idioma||undefined,variaveis:m.modeloInfo.variaveis||{},idLocal:id}};
+else if(m.texto)pedido={url:'/api/enviar',corpo:{telefone:tel,texto:m.texto,idLocal:id}};
+if(!pedido){alert('Essa mensagem não dá pra reenviar daqui. Manda de novo pelo campo de mensagem.');return}
+retryFunilAgora[id]=true;
+try{const r=await fetch(pedido.url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(pedido.corpo)});
+const d=await r.json().catch(function(){return{}});
+if(!r.ok||d.erro||d.ok===false)throw new Error(d.erro||('O servidor respondeu erro '+r.status));
+if(chatAtual===tel)carregarChatFunil(true)}
+catch(e){alert(e.message);if(chatAtual===tel)carregarChatFunil()}
+finally{delete retryFunilAgora[id]}}
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(evento){
+var dadosPush=evento.data||{};if(dadosPush.tipo!=='abrir-conversa-push')return;
+var telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
+if(telPush&&nomesFunil[telPush]!==undefined){abrirCliente(telPush);return}
+location.href='/?tel='+encodeURIComponent(telPush)});
 carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();if(chatAtual)carregarChatFunil()},5000);
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest?v=${VERSAO_PAINEL}"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}"><style>
@@ -10846,6 +11583,30 @@ body.celular-paisagem .fecharFicha{display:inline-block}
 body.celular-paisagem.ficha-aberta #fichaCliente{display:block;position:fixed;top:0;right:0;bottom:0;width:min(350px,94vw);z-index:40;box-shadow:-8px 0 28px rgba(11,20,26,.3);padding-top:calc(20px + env(safe-area-inset-top))}
 body.celular-paisagem #fichaCliente{display:none}
 body.celular-paisagem.ficha-aberta #fichaCliente{display:block}
+/* Lote B acessibilidade: fonte 16px nos campos (iPhone nao da zoom),
+   alvos de toque maiores, foco visivel na lista, copiar texto. */
+@media(pointer:coarse){
+input,textarea,select,#busca,.fichaCampo,.campoRobo,.campoCampanha,.caixaVariaveisModelo input,#variaveisModeloCampanha input,#buscaContatos,#filtroEtiquetaContatos{font-size:16px!important}
+#btnVoltarMobile{width:44px!important;height:44px!important;flex-basis:44px!important}
+#btnEmoji,#btnAnexar{width:44px!important;height:44px!important;flex-basis:44px!important}
+#modeloBtn,#btnEnviarModelo,#btnAtualizarModelos{min-height:40px}
+#btnAbertas,#btnFechadas{min-height:40px}
+#acoesConversaMobile button{min-height:40px}
+#btnSinoCelular{min-height:40px}
+.opcaoEtiqueta{min-height:44px}
+.itemEncaminhar{min-height:52px}
+.btnTentarDeNovo{min-height:36px;padding:8px 14px}
+#etiquetaTopo{min-height:32px}
+}
+.item:focus-visible,.cartao:focus-visible{outline:2px solid #dc2626;outline-offset:-2px}
+.balao{-webkit-user-select:text;user-select:text}
+@media(min-width:769px) and (max-width:1024px){
+/* Notebook/tablet estreito (touch): coluna menor, conversa respira */
+#coluna{width:272px!important}
+#menuPlataforma{width:68px!important;padding:14px 6px!important}
+#msgs{padding:16px 4% 12px}
+.balao{max-width:80%}
+}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
@@ -10863,7 +11624,7 @@ body.celular-paisagem.ficha-aberta #fichaCliente{display:block}
 <div id="coluna"><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
-<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="montarFiltro();desenharLista(listaAtual);carregarLista()">
+<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 </div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
@@ -11102,12 +11863,6 @@ Oi, tudo bem?</div>
 <button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
 <button id="btnSair" onclick="location.href='/logout'">Sair</button>
 <button class="botaoTela" onclick="mostrarTela('atendimento')" style="margin-top:12px">Ir para o Atendimento</button></div>
-<div class="cartaoTela"><h2>Atalhos</h2>
-<p>Etiquetas, lista negra e som de alerta seguem funcionando como antes.</p>
-<button class="botaoTela secundario" onclick="abrirEtiquetas()">Etiquetas da conversa</button>
-<button class="botaoTela secundario" onclick="location.href='/lista-negra'">Lista negra</button>
-<button class="botaoTela secundario" onclick="testarSirene()">Som de alerta</button>
-<button class="botaoTela secundario" onclick="location.href='/logout'">Sair do painel</button></div>
 </section>
 <div id="modalFechar" class="modal"><div class="caixa"><h2>🔒 Fechar conversa</h2>
 <p>Quer deixar uma próxima tarefa agendada pra essa conversa? É opcional.</p>
@@ -11152,7 +11907,11 @@ function marcarConversaVista(tel,tsCliente){if(!tel||!tsCliente)return false;con
    (registro local de lidas) sobem pro servidor uma vez, pra numeracao
    ficar exata em todo lugar sem ele precisar abrir tudo de novo. */
 function sincronizarVistasLocais(lista){const lidas=lidasConversas(),pendentes=[];(lista||[]).forEach(function(c){const vistoServidor=c.vistoAteTs||0;if((vistasLocais[c.telefone]||0)>vistoServidor)c.vistoAteTs=vistasLocais[c.telefone];const ts=c.ultimaClienteTs;if(ts&&(lidas[c.telefone]||0)>=ts&&vistoServidor<ts){vistasLocais[c.telefone]=ts;c.vistoAteTs=ts;pendentes.push({telefone:c.telefone,vistoAteTs:ts})}});if(pendentes.length){fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({vistas:pendentes})}).catch(function(){});try{assinaturaLista=''}catch(e){}}}
-function alternarFiltroAguardando(){filtroAguardando=!filtroAguardando;assinaturaLista='';desenharLista(listaAtual)}
+let ultimoToqueAguardando=0;
+function alternarFiltroAguardando(){const agora=Date.now();if(agora-ultimoToqueAguardando<500)return;ultimoToqueAguardando=agora;
+filtroAguardando=!filtroAguardando;
+if(filtroAguardando){verFechadas=false;verArquivadas=false;atualizarBotoesFechadas()}
+assinaturaLista='';desenharLista(listaAtual);if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando()}
 function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;assinaturaLista=''}}
 /* Preferencia da esquerda e SO do menu Vivaz House (chave nova). A chave
    antiga 'abinhaesquerda' fechava menu+lista: e apagada na leitura/gravacao
@@ -11226,11 +11985,7 @@ try{fecharMenu()}catch(e){}
 try{fecharEmojis()}catch(e){}
 try{fecharSeletorReacao()}catch(e){}
 document.querySelectorAll('.listaEtiquetas.aberta').forEach(function(l){l.classList.remove('aberta')});
-const meta=document.querySelector('meta[name="viewport"]');
-if(meta){const original=meta.getAttribute('content');meta.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover');
-setTimeout(function(){meta.setAttribute('content',original||'width=device-width, initial-scale=1, viewport-fit=cover')},350)}
-window.scrollTo(0,0);
-['msgs','msgsFunil'].forEach(function(id){const c=document.getElementById(id);if(c)c.scrollTop=c.scrollHeight});
+/* Sem mexer em rolagem, zoom ou texto: so fecha o que esta por cima. */
 avisoTelaRestaurada()}
 function gestoDoisToques(alvo){
 if(!alvoNeutroDoisToques(alvo))return false;
@@ -11239,7 +11994,6 @@ if(!alvoNeutroDoisToques(alvo))return false;
 const selecao=window.getSelection?String(window.getSelection()):'';
 if(selecao&&selecao.trim().length>30)return false;
 restaurarTela();
-try{const sel=window.getSelection&&window.getSelection();if(sel&&sel.removeAllRanges)sel.removeAllRanges()}catch(e){}
 return true}
 /* Deteccao propria dos dois toques/cliques: nao depender so do dblclick
    nativo (janela curta do sistema; dois toquinhos no ritmo dele nao
@@ -11411,10 +12165,10 @@ cacheFechadas=d.mapa;
 try{localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas))}catch(e){}
 assinaturaLista='';desenharLista(listaAtual);atualizarBtnFechar();atualizarBotoesFechadas();carregarLista()}
 }catch(e){}}
-function alternarVerFechadas(v){verFechadas=v;desligarFiltroAguardando();desenharLista(listaAtual);atualizarBotoesFechadas();carregarLista()}
-function atualizarBotoesFechadas(){const q=listaAtual.filter(function(c){return cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada}).length;
-document.getElementById('btnAbertas').textContent='🔴 Abertas ('+(listaAtual.length-q)+')';
-document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+q+')';
+function alternarVerFechadas(v){verFechadas=v;verArquivadas=false;desligarFiltroAguardando();assinaturaLista='';desenharLista(listaAtual);atualizarBotoesFechadas();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();carregarLista()}
+function atualizarBotoesFechadas(){const cont=contagensFiltro();
+document.getElementById('btnAbertas').textContent='🔴 Abertas ('+cont.abertas+')';
+document.getElementById('btnFechadas').textContent='🔴 Fechadas ('+cont.fechadas+')';
 document.getElementById('btnAbertas').style.background=verFechadas?'#999':'#c81e1e';
 document.getElementById('btnFechadas').style.background=verFechadas?'#e53935':'#999'}
 function atualizarBtnFechar(){const f=atual?cacheFechadas[atual]:null,b=document.getElementById('btnFecharConversa');
@@ -11423,7 +12177,7 @@ b.style.background=f&&f.fechada?'#c81e1e':'#e53935';
 const bt=document.getElementById('btnConcluirTarefa');bt.style.display=f&&f.tarefa?'':'none';
 if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 function abrirFecharConversa(){if(!atual)return;const f=cacheFechadas[atual];
-if(f&&f.fechada){delete cacheFechadas[atual];salvarFechadas();atualizarBtnFechar();carregarLista();return}
+if(f&&f.fechada){delete cacheFechadas[atual];salvarFechadas();atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();return}
 document.getElementById('tarefaFechar').value='';document.getElementById('quandoFechar').value='';
 document.getElementById('modalFechar').style.display='flex'}
 function fecharComTarefa(){const t=document.getElementById('tarefaFechar').value.trim(),q=document.getElementById('quandoFechar').value;
@@ -11431,7 +12185,7 @@ if(!t)return alert('Escreve a próxima tarefa, ou clica em Fechar sem tarefa');
 if(!q)return alert('Escolhe a data e o horário da tarefa');
 executarFechar(t,new Date(q).getTime())}
 function executarFechar(tarefa,quando){cacheFechadas[atual]={fechada:true,tarefa:tarefa,quando:quando||null};
-salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();carregarLista()}
+salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista()}
 function concluirTarefa(){const f=cacheFechadas[atual];if(!f)return;f.tarefa='';f.quando=null;salvarFechadas();atualizarBtnFechar();carregarLista()}
 function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
 async function postEtiquetas(rota,corpo,desfazer){
@@ -11494,7 +12248,7 @@ function midiaDoModelo(m){return (m.variaveis||[]).find(function(v){return v.cha
 function acceptMidiaModelo(tipo){return tipo==='image'?'image/jpeg,image/png':tipo==='video'?'video/mp4,video/3gpp':'.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf'}
 function rotuloMidiaModelo(tipo){return tipo==='image'?'📷 Escolher foto':tipo==='video'?'🎥 Escolher vídeo':'📄 Escolher documento'}
 function limiteMidiaModelo(tipo){return tipo==='image'?5*1024*1024:tipo==='video'?16*1024*1024:32*1024*1024}
-function camposVariaveisHtml(m,prefixo,disparo){const vars=m.variaveis||[];
+function camposVariaveisHtml(m,prefixo,disparo){const vars=m.variaveis||[];const valoresAntes=(typeof coletarValoresModelo==='function')?coletarValoresModelo(prefixo):{};const nomeAutoAntes=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-auto-nome]');const nomeEditadoAntes=!!(nomeAutoAntes&&nomeAutoAntes.dataset.editado==='1');
 const estadoMidia=midiaModeloEscolhida[prefixo];
 if(estadoMidia&&estadoMidia.modelo!==m.nome)midiaModeloEscolhida[prefixo]=null;
 let html='<div class="tituloVariaveis">📋 Modelo: '+esc(m.nome)+'</div>';
@@ -11502,7 +12256,8 @@ if(m.naoSuportado)html+='<div style="color:#b3261e;font-size:14px">'+esc(m.naoSu
 else if(!vars.length)html+='<div style="font-size:13px;color:#667781">Esse modelo não tem variáveis: é só enviar.</div>';
 vars.forEach(function(v,i){const primeiroTexto=v.componente==='body'&&vars.findIndex(function(x){return x.componente==='body'})===i;
 let valor='',dica=v.exemplo?'Ex.: '+v.exemplo:'Preenche aqui';
-if(primeiroTexto&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
+if(valoresAntes[v.chave]!==undefined&&valoresAntes[v.chave]!=='')valor=valoresAntes[v.chave];
+else if(primeiroTexto&&disparo){valor='{{nome}}';dica='{{nome}} vira o nome de cada cliente'}
 else if(primeiroTexto){valor=nomeClienteAtual()}
 if(v.tipo==='image'||v.tipo==='video'||v.tipo==='document'){
 const est=midiaModeloEscolhida[prefixo];
@@ -11522,8 +12277,8 @@ html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 '</div>';return}
 html+='<label for="'+prefixo+i+'">'+esc(v.rotulo)+'</label>'+
 '<input id="'+prefixo+i+'" data-modelo-campo="'+prefixo+'" data-chave="'+esc(v.chave)+'"'+
-(primeiroTexto&&!disparo?' data-auto-nome="1"':'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
-' oninput="'+(prefixo==='varCampanha'?'atualizarPreviaCampanha()':disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
+(primeiroTexto&&!disparo?' data-auto-nome="1"'+(nomeEditadoAntes?' data-editado="1"':''):'')+' value="'+esc(valor)+'" placeholder="'+esc(dica)+'"'+
+' oninput="if(this.dataset.autoNome)this.dataset.editado=\\'1\\';'+(prefixo==='varCampanha'?'atualizarPreviaCampanha()':disparo?'atualizarPreviaDisparo()':'atualizarPreviaModelo()')+'">'});
 html+='<div class="previaVariaveis" id="'+prefixo+'Previa"></div>';return html}
 function atualizarCaixaMidia(prefixo){
 const est=midiaModeloEscolhida[prefixo];
@@ -11722,8 +12477,29 @@ if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:
 else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
-function alternarArquivar(){if(!atual)return;if(cacheArquivadas[atual])delete cacheArquivadas[atual];else cacheArquivadas[atual]=true;salvarArquivadas();atualizarBtnArquivar();assinaturaLista='';desenharLista(listaAtual);carregarLista()}
-function alternarVerArquivadas(){verArquivadas=!verArquivadas;if(verArquivadas)desligarFiltroAguardando();desenharLista(listaAtual);carregarLista()}
+let ultimoToqueArquivar=0;
+function alternarArquivar(){if(!atual)return;const agora=Date.now();if(agora-ultimoToqueArquivar<500)return;ultimoToqueArquivar=agora;
+const telArquivar=atual;
+if(cacheArquivadas[telArquivar]){delete cacheArquivadas[telArquivar];salvarArquivadas();atualizarBtnArquivar();assinaturaLista='';desenharLista(listaAtual);carregarLista();return}
+cacheArquivadas[telArquivar]=true;salvarArquivadas();
+/* Arquivou a conversa aberta: ela sai da tela e nao fica respondivel
+   por engano. Rascunho fica guardado pra quando reabrir. */
+seqAberturaConversa++;conversaCarregando='';
+const campoArq=document.getElementById('texto');
+if(campoArq){rascunhosComposer[telArquivar]=campoArq.value;salvarRascunhosComposer();campoArq.value='';try{atualizarComposer()}catch(e){}}
+atual='';document.getElementById('telefone').value='';
+try{sessionStorage.removeItem('conversaAbertaPainel')}catch(e){}
+document.getElementById('titulo').textContent='Selecione uma conversa';
+document.getElementById('subtituloTopo').textContent='';
+document.getElementById('msgs').innerHTML='';assinaturaAtual='';
+historicoCarregado={tel:'',mensagens:[],temMais:false,total:0,proximoCursor:null};
+document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');
+travarComposerCarregando(false);
+try{montarSelectConversa();atualizarBtnArquivar();atualizarBtnFechar();atualizarFichaCliente(true);atualizarAbinhas()}catch(e){}
+assinaturaLista='';desenharLista(listaAtual);carregarLista();
+if(typeof avisoEmbaixo==='function')avisoEmbaixo('Conversa arquivada.')}
+let ultimoToqueVerArquivadas=0;
+function alternarVerArquivadas(){const agora=Date.now();if(agora-ultimoToqueVerArquivadas<500)return;ultimoToqueVerArquivadas=agora;verArquivadas=!verArquivadas;if(verArquivadas)desligarFiltroAguardando();assinaturaLista='';desenharLista(listaAtual);if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();carregarLista()}
 function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
 function atualizarPrazos(){
 document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
@@ -11737,24 +12513,49 @@ function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(f
    mesmos filtros combinados da lista (busca, arquivadas, fechadas e
    aguardando). Assim o numero do botao/opcao bate com o total que a
    lista mostra ao clicar, pra qualquer etiqueta. */
-function contagemFiltroEtiqueta(v,subV){
-const arq=arquivadasConversas();
+/* Uma passada so pela lista calcula TODAS as contagens (todas, sem,
+   10 etiquetas, sub da 10, aguardando, abertas/fechadas): antes eram
+   ~24 varreduras por tecla da busca. Mesmos filtros combinados da
+   lista (busca, arquivadas, fechadas, aguardando), entao o numero do
+   botao/opcao/resumo bate com o que a lista mostra ao clicar. */
+let cacheContagensFiltro=null,chaveContagensFiltro='',versaoContagensFiltro=0;
+function invalidarContagensFiltro(){versaoContagensFiltro++;cacheContagensFiltro=null}
+function contagensFiltro(){
 const campoBusca=document.getElementById('busca');
 const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.replace(/\D/g,'');
-let total=0;
+const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,verFechadas,filtroAguardando,filtroValor,filtroSubValor].join('|');
+if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
+const arq=arquivadasConversas();
+const cont={todas:0,sem:0,etiquetas:[0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0};
 for(const c of listaAtual){
-if(typeof filtroAguardando!=='undefined'&&filtroAguardando&&arq[c.telefone])continue;
-if(!(typeof filtroAguardando!=='undefined'&&filtroAguardando)&&!!arq[c.telefone]!==verArquivadas)continue;
-if(!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)!==verFechadas)continue;
-if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))continue;
-if(v==='sem'&&cacheMapa[c.telefone]!==undefined)continue;
-if(v!=='todas'&&v!=='sem'&&cacheMapa[c.telefone]!==Number(v))continue;
-if(v==='9'){const sv=subV===undefined?filtroSubValor:String(subV);
-if(sv==='sem'&&cacheSub[c.telefone]!==undefined)continue;
-if(sv!=='todas'&&sv!=='sem'&&cacheSub[c.telefone]!==Number(sv))continue}
-if(typeof filtroAguardando!=='undefined'&&filtroAguardando&&!conversaAguardando(c))continue;
-total++}
-return total}
+const buscaOk=!busca||semAcento(c.nome).indexOf(busca)!==-1||(buscaNum&&c.telefone.indexOf(buscaNum)!==-1);
+if(!buscaOk)continue;
+const idx=cacheMapa[c.telefone],sub=cacheSub[c.telefone];
+const fechada=!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada);
+const etiquetaOk=filtroValor==='sem'?idx===undefined:filtroValor!=='todas'?idx===Number(filtroValor):true;
+const subOk=filtroValor!=='9'||filtroSubValor==='todas'||(filtroSubValor==='sem'?sub===undefined:sub===Number(filtroSubValor));
+// Abertas/Fechadas: previsao do clique (sai de arquivadas/aguardando), com busca+etiqueta atuais
+if(!arq[c.telefone]&&etiquetaOk&&subOk){if(fechada)cont.fechadas++;else cont.abertas++}
+// Aguardando: previsao do clique (sai de fechadas/arquivadas), com busca+etiqueta atuais
+if(etiquetaOk&&subOk&&conversaAguardando(c))cont.aguardando++;
+// Contagens das opcoes de etiqueta: estado atual da lista
+if(filtroAguardando){if(arq[c.telefone]||!conversaAguardando(c))continue}
+else if(!!arq[c.telefone]!==verArquivadas)continue;
+if(fechada!==verFechadas)continue;
+cont.todas++;
+if(idx===undefined)cont.sem++;else if(idx>=0&&idx<10)cont.etiquetas[idx]++;
+if(idx===9){cont.subTodas++;if(sub===undefined)cont.subSem++;else if(sub>=0&&sub<10)cont.sub[sub]++}
+}
+cacheContagensFiltro=cont;chaveContagensFiltro=chave;return cont}
+function contagemFiltroEtiqueta(v,subV){
+const cont=contagensFiltro();
+if(v==='todas')return cont.todas;
+if(v==='sem')return cont.sem;
+if(v==='9'&&subV!==undefined){
+if(subV==='todas')return cont.subTodas;
+if(subV==='sem')return cont.subSem;
+return cont.sub[Number(subV)]||0}
+return cont.etiquetas[Number(v)]||0}
 let ultimaAtualizacaoEtiquetasFiltro=0;
 function atualizarEtiquetasAoFiltrar(){
 const agora=Date.now();
@@ -11770,7 +12571,8 @@ function escolherFiltro(v){v=String(v);
 /* Clicar de novo na etiqueta ja escolhida limpa o filtro. */
 if(v!=='todas'&&v===filtroValor)v='todas';
 filtroValor=v;filtroSubValor='todas';
-if(filtroValor==='todas')desligarFiltroAguardando();
+/* Limpar a etiqueta nao desliga o Aguardando (ele continua filtrando,
+   visivel no botao verde e no resumo da lista). */
 document.getElementById('listaFiltro').classList.remove('aberta');
 assinaturaLista='';montarFiltro();desenharLista(listaAtual);carregarLista();atualizarEtiquetasAoFiltrar()}
 function montarFiltroSub10(){const nomes=nomesSub10(),btn=document.getElementById('filtroSub10Btn');
@@ -11822,6 +12624,10 @@ fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();
 if(typeof avisoEmbaixo==='function')avisoEmbaixo('Etiquetas salvas!');else alert('Etiquetas salvas!')}
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
+let timerBuscaConversas=null;
+function buscarConversasDigitou(){assinaturaLista='';desenharLista(listaAtual);
+if(timerBuscaConversas)clearTimeout(timerBuscaConversas);
+timerBuscaConversas=setTimeout(function(){timerBuscaConversas=null;carregarLista()},700)}
 let carregandoListaDesde=0,etagListaConversas='';
 async function carregarLista(){montarFiltroSub10();
 if(carregandoListaDesde&&Date.now()-carregandoListaDesde<15000)return;
@@ -11844,6 +12650,7 @@ const el=document.getElementById('lista');
 if(el&&!listaAtual.length)el.innerHTML='<div style="padding:18px 14px;color:#c62828;font-weight:600;text-align:center">⚠️ Não consegui carregar as conversas.<br>Tentando de novo...</div>';
 }finally{carregandoListaDesde=0}}
 function desenharLista(lista){
+invalidarContagensFiltro();
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
 let filtrada=lista.filter(function(c){
@@ -11856,14 +12663,14 @@ if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(fi
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
-window.__aguardandoFiltradas=lista.filter(function(c){if(!conversaAguardando(c))return false;if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}return true}).length;
+window.__aguardandoFiltradas=contagensFiltro().aguardando;
 if(filtroAguardando)filtrada=filtrada.filter(conversaAguardando);
 filtrada=filtrada.slice().sort(function(a,b){const d=((b.ordenacaoTs!=null?b.ordenacaoTs:(b.ultima?b.ultima.ts:0))-(a.ordenacaoTs!=null?a.ordenacaoTs:(a.ultima?a.ultima.ts:0)));return d||String(a.telefone).localeCompare(String(b.telefone))});
 const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+verFechadas+'|'+(filtroAguardando?'aguardando':'');
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 /* Contagens das etiquetas sempre junto com a lista (botao e opcoes). */
-try{montarFiltro()}catch(e){}
+try{montarFiltro();atualizarBotoesFechadas()}catch(e){}
 const visiveis=filtrada.slice(0,limiteLista);
 const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
@@ -11879,7 +12686,7 @@ const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
-return '<div class="item" data-telefone="'+esc(c.telefone)+'" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
+return '<div class="item" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
@@ -11888,7 +12695,9 @@ if(rolagemLista>8){const itensAntes=elLista.querySelectorAll('.item[data-telefon
 for(let i=0;i<itensAntes.length;i++){const it=itensAntes[i];
 if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('data-telefone')||'';ancoraDeltaLista=rolagemLista-it.offsetTop;break}}}
 const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
-const resumoFiltroEtiqueta=filtroValor!=='todas'?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+filtrada.length+(filtrada.length===1?' cliente':' clientes')+' com a etiqueta '+esc(nomeFiltroEtiqueta)+'</div></div><button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar</button></div>':'';
+const nomeFiltroSub=filtroValor==='9'&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da 10':'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
+const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'');
+const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
 elLista.innerHTML=resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':'');
 if(ancoraTelLista){const alvoLista=elLista.querySelector('.item[data-telefone="'+ancoraTelLista+'"]');
 elLista.scrollTop=alvoLista?Math.max(0,alvoLista.offsetTop+ancoraDeltaLista):rolagemLista}
@@ -11924,21 +12733,70 @@ function salvarRascunhosComposer(){try{sessionStorage.setItem('rascunhosComposer
 function conversaAtualFechadaComposer(){return !!(typeof atual!=='undefined'&&atual&&typeof cacheFechadas!=='undefined'&&cacheFechadas[atual]&&cacheFechadas[atual].fechada)}
 /* Libera botao do composer respeitando a trava de conversa fechada:
    upload/audio que termina nao reabilita botao em conversa fechada. */
+var conversaCarregando='';
 function liberarBotaoComposer(btn){if(!btn)return;
+if(typeof conversaCarregando!=='undefined'&&conversaCarregando){btn.dataset.travaCarregando='1';btn.disabled=true;return}
+delete btn.dataset.travaCarregando;
 if(conversaAtualFechadaComposer()){btn.dataset.travaFechada='1';btn.disabled=true}
 else{delete btn.dataset.travaFechada;btn.disabled=false}}
+/* Troca de conversa: tela mostra NA HORA o cliente certo (nome, numero,
+   etiqueta) em estado carregando e o composer fica travado ate as
+   mensagens dele chegarem. Nunca da pra digitar/enviar olhando um
+   cliente e mandar pra outro. */
+function travarComposerCarregando(travado){
+['texto','btnGravar','btnAnexar','btnEmoji','modeloBtn','btnEnviarModelo','btnAtualizarModelos'].forEach(function(id){
+const el=document.getElementById(id);if(!el)return;
+if(travado){el.dataset.travaCarregando='1';el.disabled=true}
+else liberarBotaoComposer(el)});
+document.querySelectorAll('#caixaVariaveisModelo input,#caixaVariaveisModelo button').forEach(function(el){
+if(travado){el.dataset.travaCarregando='1';el.disabled=true}else liberarBotaoComposer(el)});
+const campo=document.getElementById('texto');
+if(campo)campo.placeholder=travado?'Carregando conversa...':(conversaAtualFechadaComposer()?'🔒 Conversa fechada. Reabre pra responder':'Mensagem')}
 async function abrir(tel,marcar){
+tel=String(tel||'').replace(/\D/g,'');if(!tel)return;
 const minhaSeq=++seqAberturaConversa;
 const campoTexto=document.getElementById('texto');
+const telAnterior=atual,trocaConversaAbertura=telAnterior!==tel;
+const precisaCarregar=trocaConversaAbertura||historicoCarregado.tel!==tel;
+let snapshotAnterior=null;
+if(precisaCarregar&&telAnterior&&conversaCarregando!==telAnterior&&historicoCarregado.tel===telAnterior){
+const fotoAnt=document.getElementById('fotoTopo');
+snapshotAnterior={tel:telAnterior,titulo:document.getElementById('titulo').textContent,
+subtitulo:document.getElementById('subtituloTopo').textContent,
+fotoTexto:fotoAnt?fotoAnt.textContent:'',fotoFundo:fotoAnt?fotoAnt.style.background:'',
+fotoDisplay:fotoAnt?fotoAnt.style.display:'',msgs:document.getElementById('msgs').innerHTML,
+assinatura:assinaturaAtual,historico:historicoCarregado,etag:etagConversaAberta,
+rascunho:campoTexto?campoTexto.value:''}}
 if(atual&&atual!==tel&&campoTexto){rascunhosComposer[atual]=campoTexto.value;salvarRascunhosComposer();campoTexto.value=rascunhosComposer[tel]||'';try{atualizarComposer()}catch(e){}}
 if(atual!==tel){limparModeloAoTrocarConversa(tel);etagConversaAberta={tel:tel,etag:''}}
 const anterioresAbertura=historicoCarregado.tel===tel?historicoCarregado.mensagens:[];
 atual=tel;try{sessionStorage.setItem('conversaAbertaPainel',tel)}catch(e){}document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;try{atualizarAbinhas()}catch(e){}
+if(marcar!==false&&typeof ehCelularPainel==='function'&&ehCelularPainel()&&!window.__voltandoHistorico){
+try{if(!(history.state&&history.state.conversa===tel))history.pushState({conversa:tel},'','#/atendimento')}catch(e){}}
+if(precisaCarregar){
+conversaCarregando=tel;
+const itemLista=listaAtual.find(function(x){return x.telefone===tel});
+const nomeCerto=(itemLista&&itemLista.nome)||tel;
+document.getElementById('titulo').textContent=nomeCerto;
+document.getElementById('subtituloTopo').textContent=tel;
+const fotoCerta=document.getElementById('fotoTopo');
+if(fotoCerta){const partes=String(nomeCerto).trim().split(/\s+/);
+fotoCerta.textContent=(partes[0].charAt(0)+(partes.length>1?partes[partes.length-1].charAt(0):'')).toUpperCase();
+let soma=0;for(const ch of String(nomeCerto))soma+=ch.charCodeAt(0);
+fotoCerta.style.background=CORES[soma%CORES.length];fotoCerta.style.display='flex'}
+assinaturaAtual='__carregando__'+tel;
+document.getElementById('msgs').innerHTML='<div class="carregandoConversa" role="status" style="align-self:center;margin:auto;background:rgba(255,255,255,.94);color:#54656f;font-weight:600;padding:12px 20px;border-radius:999px;box-shadow:0 1px 4px rgba(11,20,26,.14)">Carregando conversa de '+esc(nomeCerto)+'...</div>';
+try{montarSelectConversa()}catch(e){}
+try{atualizarBtnArquivar();atualizarBtnFechar()}catch(e){}
+try{atualizarFichaCliente(true)}catch(e){}
+travarComposerCarregando(true);
+}
 let c=null;
 try{
 const respostaConversa=await fetch('/api/conversas/'+tel+'?limite=200',{cache:'no-store',
 headers:etagConversaAberta.tel===tel&&etagConversaAberta.etag?{'If-None-Match':etagConversaAberta.etag}:{}});
 if(respostaConversa.status===304){ // nada mudou: nem baixa as 200 de novo
+if(conversaCarregando===tel){conversaCarregando='';travarComposerCarregando(false)}
 atualizarBtnArquivar();atualizarBtnFechar();
 if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile();
 return}
@@ -11948,10 +12806,36 @@ if(!respostaConversa.ok)throw new Error('resposta invalida');
 }catch(e){
 if(minhaSeq===seqAberturaConversa&&atual===tel){
 etagConversaAberta={tel:tel,etag:''};
-if(marcar!==false)avisoEmbaixo('Não consegui carregar essa conversa. Tentando de novo...');}
+if(precisaCarregar){
+conversaCarregando='';
+if(snapshotAnterior){
+atual=snapshotAnterior.tel;document.getElementById('telefone').value=atual;
+try{sessionStorage.setItem('conversaAbertaPainel',atual)}catch(err){}
+document.getElementById('titulo').textContent=snapshotAnterior.titulo;
+document.getElementById('subtituloTopo').textContent=snapshotAnterior.subtitulo;
+const fotoVolta=document.getElementById('fotoTopo');
+if(fotoVolta){fotoVolta.textContent=snapshotAnterior.fotoTexto;fotoVolta.style.background=snapshotAnterior.fotoFundo;fotoVolta.style.display=snapshotAnterior.fotoDisplay}
+document.getElementById('msgs').innerHTML=snapshotAnterior.msgs;
+assinaturaAtual=snapshotAnterior.assinatura;historicoCarregado=snapshotAnterior.historico;
+etagConversaAberta=snapshotAnterior.etag;
+if(campoTexto){rascunhosComposer[tel]=campoTexto.value;campoTexto.value=snapshotAnterior.rascunho;salvarRascunhosComposer();try{atualizarComposer()}catch(err){}}
+try{montarSelectConversa();atualizarBtnArquivar();atualizarBtnFechar();atualizarFichaCliente(true)}catch(err){}
+}else{
+atual='';document.getElementById('telefone').value='';
+try{sessionStorage.removeItem('conversaAbertaPainel')}catch(err){}
+document.getElementById('titulo').textContent='Selecione uma conversa';
+document.getElementById('subtituloTopo').textContent='';
+document.getElementById('msgs').innerHTML='';assinaturaAtual='';
+document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');
+try{montarSelectConversa();atualizarBtnArquivar();atualizarBtnFechar();atualizarFichaCliente(true)}catch(err){}
+}
+travarComposerCarregando(false);
+}
+if(marcar!==false)avisoEmbaixo('Não consegui carregar essa conversa. Toca nela de novo pra tentar.');}
 return}
 // Troca rapida: resposta velha nao pinta a tela de outro cliente.
 if(minhaSeq!==seqAberturaConversa||atual!==tel||!c||!Array.isArray(c.mensagens))return;
+if(conversaCarregando===tel){conversaCarregando='';travarComposerCarregando(false)}
 // Junta a pagina recente com o historico antigo ja carregado (rolar pra
 // cima), sem duplicar: antigo e tudo com ts menor que o inicio da pagina.
 if(historicoCarregado.tel===tel&&c.mensagens.length){
@@ -11988,7 +12872,7 @@ sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:tr
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
 const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
-if(campoNomeModelo&&modeloConversaTel===tel){campoNomeModelo.value=nomeClienteAtual();atualizarPreviaModelo()}
+if(campoNomeModelo&&modeloConversaTel===tel&&campoNomeModelo.dataset.editado!=='1'){const nomeAutoNovo=nomeClienteAtual();if(campoNomeModelo.value!==nomeAutoNovo){campoNomeModelo.value=nomeAutoNovo;atualizarPreviaModelo()}}
 if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 /* ===== Composer estilo WhatsApp: mic/enviar, Enter, emojis ===== */
 const ICONE_MIC='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2h2v2a5 5 0 0 0 10 0v-2h2z"/><path d="M11 19h2v3h-2z"/></svg>';
@@ -12043,6 +12927,8 @@ campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e
 document.addEventListener('click',function(e){if(!e.target.closest('#painelEmojis,#btnEmoji'))fecharEmojis()});
 document.addEventListener('keydown',function(e){
 if(e.key!=='Escape')return;
+const alvoEsc=e.target;
+if(alvoEsc&&(alvoEsc.tagName==='TEXTAREA'||alvoEsc.tagName==='INPUT'||alvoEsc.tagName==='SELECT')&&alvoEsc.id==='texto'){fecharEmojis();return}
 fecharEmojis();
 if(typeof fecharFotoAmpliada==='function')fecharFotoAmpliada();
 if(typeof window.dispensarBannerErroLocal==='function'&&document.getElementById('bannerErro'))window.dispensarBannerErroLocal();
@@ -12116,6 +13002,7 @@ if(d.texto)entrada.m.texto=d.texto;
 if(d.modeloInfo)entrada.m.modeloInfo=d.modeloInfo;
 pintarBolhaOtista(entrada);
 try{carregarLista()}catch(e){}
+return true;
 }catch(e){
 entrada.estado='falhou';entrada.m.status='failed';entrada.m.erroStatus=e.message;
 pintarBolhaOtista(entrada);
@@ -12125,8 +13012,15 @@ var btn=document.createElement('button');btn.type='button';btn.className='btnTen
 btn.textContent='↻ Tentar de novo';
 btn.onclick=(function(id){return function(){tentarDeNovoEnvio(id)}})(entrada.id);
 elServidor.appendChild(btn)}
-avisoEmbaixo(e.message)}}
+avisoEmbaixo(e.message);return false}}
 function tentarDeNovoEnvio(id){
+var msgsAtuais=(typeof historicoCarregado!=='undefined'&&historicoCarregado&&historicoCarregado.mensagens)||[];
+var msgServidor=msgsAtuais.find(function(x){return x.idLocal===id});
+if(msgServidor&&['sent','delivered','read'].indexOf(msgServidor.status)!==-1){
+delete enviosOtistas[id];
+var elDup=elementoBolhaOtista(id);if(elDup)elDup.remove();
+avisoEmbaixo('Essa mensagem já entregou. Não vou mandar de novo.');
+if(atual)abrir(atual,false);return}
 var entrada=enviosOtistas[id];
 if(!entrada){
   // Apos recarregar a pagina a fila em memoria some: reconstroi o pedido
@@ -12145,23 +13039,34 @@ if(!entrada){
 entrada=criarBolhaOtista(tel,Object.assign({},m,{status:'sending',erroStatus:null}),pedido);
   entrada.estado='falhou'; // criarBolhaOtista nasce 'enviando'; aqui e retry
 }
-if(entrada.estado==='enviando')return;
+if(entrada.estado==='enviando'||entrada.estado==='enfileirada')return;
+entrada.estado='enfileirada'; // trava ja no toque: segundo toque nao enfileira outro
 enfileirarEnvio(entrada.telefone,function(){return executarEnvioOtista(entrada)})}
 function reaplicarBolhasOtistas(tel,mensagensServidor){
 var caixa=document.getElementById('msgs');if(!caixa)return;
 Object.keys(enviosOtistas).forEach(function(id){
 var entrada=enviosOtistas[id];if(entrada.telefone!==tel)return;
-var noServidor=(mensagensServidor||[]).some(function(m){
+var msgServidor=(mensagensServidor||[]).find(function(m){
 return m.idLocal===id||(entrada.m.wamid&&m.wamid===entrada.m.wamid)});
-if(noServidor){
-if(entrada.estado==='confirmada')delete enviosOtistas[id];
+if(msgServidor){
+var elOtista=elementoBolhaOtista(id);
+if(['sent','delivered','read'].indexOf(msgServidor.status)!==-1){
+/* Falhou aqui mas entregou no servidor: a bolha do servidor e a
+   verdade; some a otimista e o retry nao existe mais. */
+delete enviosOtistas[id];if(elOtista)elOtista.remove();return}
+if(entrada.estado==='confirmada'){delete enviosOtistas[id];if(elOtista)elOtista.remove();return}
+if(msgServidor.status==='failed'&&elOtista){
+/* Servidor ja desenhou a falhada com Tentar de novo: nao duplica. */
+elOtista.remove();return}
 return}
 if(!elementoBolhaOtista(id)){
 var el=document.createElement('div');
 el.className='balao eu'+(entrada.m.status==='sending'?' enviando':'');
 el.setAttribute('data-otimista',id);el.setAttribute('data-id-local',id);aplicarAtributosBolhaOtista(el,entrada);
 el.innerHTML=conteudoBalao(entrada.m);caixa.appendChild(el)}})}
-function enviar(){const telefoneBruto=(typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim();
+function enviar(){if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra enviar.');
+if(conversaAtualFechadaComposer())return avisoEmbaixo('Conversa fechada: reabre pra responder.');
+const telefoneBruto=(typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim();
 const telefone=String(telefoneBruto||'').replace(/\\D/g,''),campo=document.getElementById('texto'),texto=campo.value.trim();
 if(!telefone||telefone.length<10||telefone.length>15)return avisoEmbaixo('Abre uma conversa primeiro.');
 if(!texto)return avisoEmbaixo('Escreve a mensagem primeiro.');
@@ -12177,12 +13082,16 @@ function avisoEmbaixo(msg){
   if(!el){el=document.createElement('div');el.id='avisoEmbaixoPainel';el.setAttribute('role','alert');document.body.appendChild(el)}
   el.textContent=msg;el.style.opacity='1';
   if(avisoEmbaixoTimer)clearTimeout(avisoEmbaixoTimer);
-  const duracao=Math.min(6500,Math.max(2000,String(msg||'').length*45));
+  const duracao=2000;
   avisoEmbaixoTimer=setTimeout(function(){el.style.opacity='0';
     avisoEmbaixoTimer=setTimeout(function(){if(el.parentNode)el.remove()},360)},duracao);
 }
-async function enviarModelo(){const telefone=String(((typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim())||'').replace(/\\D/g,'');
+let modeloEnviandoAgora=false;
+async function enviarModelo(){const telefone=String(((typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim())||'').replace(/\D/g,'');
+if(modeloEnviandoAgora)return;
+if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra enviar o modelo.');
 if(!telefone||telefone.length<10||telefone.length>15)return avisoEmbaixo('Abre uma conversa primeiro.');
+if(typeof conversaAtualFechadaComposer==='function'&&conversaAtualFechadaComposer())return avisoEmbaixo('Conversa fechada: reabre pra enviar modelo.');
 if(!modeloEscolhido)return avisoEmbaixo('Escolhe o modelo primeiro.');
 if(modeloObj&&modeloObj.naoSuportado)return alert(modeloObj.naoSuportado);
 if(subindoMidiaModelo)return alert('Espera a foto terminar de subir e envia de novo.');
@@ -12198,8 +13107,17 @@ const entrada=criarBolhaOtista(telefone,
 modeloInfo:{nome:nomeModelo,texto:previa,botoes:[],cabecalho:null,idioma:idiomaModelo||null,variaveis:valores},
 ts:Date.now(),status:'sending',idLocal:idLocal},
 {url:'/api/modelo',corpo:{telefone:telefone,modelo:nomeModelo,idioma:idiomaModelo,variaveis:valores,idLocal:idLocal}});
-fecharAreaModelo();
-enfileirarEnvio(telefone,function(){return executarEnvioOtista(entrada)})}
+modeloEnviandoAgora=true;
+const btnEnvModelo=document.getElementById('btnEnviarModelo');
+if(btnEnvModelo){btnEnvModelo.disabled=true;btnEnvModelo.textContent='Enviando modelo...'}
+try{
+const confirmou=await enfileirarEnvio(telefone,function(){return executarEnvioOtista(entrada)});
+// So fecha depois que o servidor confirma; se falhar, a caixa continua
+// aberta com tudo preenchido pra corrigir e tentar de novo.
+if(confirmou&&atual===telefone&&modeloEscolhido===nomeModelo)fecharAreaModelo();
+}catch(e){/* executarEnvioOtista ja avisou; mantem preenchido */}
+finally{modeloEnviandoAgora=false;
+if(btnEnvModelo){btnEnvModelo.disabled=false;btnEnvModelo.textContent='Enviar modelo'}}}
 /* Enviou o modelo: a area do modelo (variaveis, previa, foto) fecha
    sozinha e volta ao composer normal. Se falhar, continua aberta com o
    erro na tela pra corrigir e tentar de novo. */
@@ -12214,6 +13132,8 @@ if(caixa){caixa.style.display='none';caixa.innerHTML=''}}
 async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!arq)return;
 const btn=document.getElementById('btnAnexar');
 if(btn&&(btn.disabled||btn.dataset.enviandoAnexo))return;
+if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra anexar.');
+if(conversaAtualFechadaComposer())return avisoEmbaixo('Conversa fechada: reabre pra anexar.');
 const telefone=document.getElementById('telefone').value.trim();if(!telefone)return alert('Abre uma conversa primeiro');
 const legenda=document.getElementById('texto').value.trim();
 if(!confirm('Enviar "'+arq.name+'" pra '+telefone+'?'+(legenda?'\\nLegenda: '+legenda:'')))return;
@@ -12240,6 +13160,8 @@ let gravador=null,pedacos=[],fluxoMic=null,inicioGravacao=0,relogio=null,abrindo
 async function alternarGravacao(){const btn=document.getElementById('btnGravar');
 if(gravador&&gravador.state==='recording'){if(!encerrandoGravacao){encerrandoGravacao=true;gravador.stop()}return}
 if(abrindoMic||encerrandoGravacao)return; // toque duplo: um microfone so
+if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra gravar.');
+if(conversaAtualFechadaComposer())return avisoEmbaixo('Conversa fechada: reabre pra gravar áudio.');
 const telefone=document.getElementById('telefone').value.trim();if(!telefone)return avisoEmbaixo('Abre uma conversa primeiro.');
 abrindoMic=true;btn.disabled=true;
 try{fluxoMic=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}})}
@@ -12379,6 +13301,29 @@ if(!telPush&&dadosPush.url){try{telPush=new URLSearchParams(String(dadosPush.url
 if(typeof mostrarTela==='function')mostrarTela('atendimento');
 if(telPush)abrir(telPush)});
 window.addEventListener('offline',function(){avisoEmbaixo('Sem internet agora. A conversa continua aberta aqui — quando voltar, atualiza sozinha.')});
+/* Pagina velha no PWA: avisa e so atualiza se ele tocar (sem recarga automatica). */
+const VERSAO_TELA_PAINEL='${VERSAO_PAINEL}';
+let avisoVersaoMostrado=false;
+async function verificarVersaoPainel(){
+if(avisoVersaoMostrado||document.hidden)return;
+try{const d=await(await fetch('/api/versao',{cache:'no-store'})).json();
+if(d&&d.versao&&d.versao!==VERSAO_TELA_PAINEL){
+avisoVersaoMostrado=true;
+let el=document.getElementById('avisoVersaoNova');
+if(!el){el=document.createElement('div');el.id='avisoVersaoNova';el.setAttribute('role','status');
+el.style.cssText='position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom));z-index:100001;background:#4a0d10;color:#fff;font-weight:600;font-size:13.5px;padding:10px 14px;border-radius:999px;box-shadow:0 10px 32px rgba(11,20,26,.35);display:flex;gap:10px;align-items:center;max-width:calc(100vw - 24px)';
+el.innerHTML='<span>Versão nova do painel disponível.</span>';
+const btn=document.createElement('button');btn.type='button';btn.textContent='Atualizar agora';
+btn.style.cssText='background:#dc2626;color:#fff;border:0;border-radius:999px;padding:8px 14px;font-weight:700;cursor:pointer;flex-shrink:0';
+btn.onclick=function(){location.reload()};
+const fechar=document.createElement('button');fechar.type='button';fechar.textContent='Depois';fechar.setAttribute('aria-label','Deixar pra depois');
+fechar.style.cssText='background:transparent;color:#f3d9db;border:0;font-weight:600;cursor:pointer;flex-shrink:0';
+fechar.onclick=function(){el.remove()};
+el.appendChild(btn);el.appendChild(fechar);document.body.appendChild(el)}
+}}catch(e){}}
+setTimeout(verificarVersaoPainel,4000);
+setInterval(verificarVersaoPainel,5*60*1000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)verificarVersaoPainel()});
 window.addEventListener('online',function(){carregarLista();carregarArquivadasBanco(true);carregarFechadasBanco(true);if(atual)abrir(atual,false)});
 let ciclosRelogio=0;
 function atualizarRelogio(){const a=new Date();
@@ -12401,8 +13346,26 @@ carregarLista();if(atual)abrir(atual,false)},3000);
 setInterval(function(){if(!document.hidden){carregarArquivadasBanco();carregarFechadasBanco()}},15000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();carregarArquivadasBanco(true);carregarFechadasBanco(true);if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
+document.getElementById('lista').addEventListener('keydown',function(e){const item=e.target&&e.target.closest?e.target.closest('.item[data-telefone]'):null;if(item&&(e.key==='Enter'||e.key===' ')){e.preventDefault();abrir(item.dataset.telefone)}});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){desativarSetaDescer('msgs');fecharSeletorReacao();try{const campoVolta=document.getElementById('texto');if(atual&&campoVolta){rascunhosComposer[atual]=campoVolta.value;salvarRascunhosComposer()}sessionStorage.removeItem('conversaAbertaPainel')}catch(e){}document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
+function fecharChatVisual(){
+desativarSetaDescer('msgs');fecharSeletorReacao();
+seqAberturaConversa++;if(conversaCarregando){conversaCarregando='';travarComposerCarregando(false)}
+try{const campoVolta=document.getElementById('texto');if(atual&&campoVolta){rascunhosComposer[atual]=campoVolta.value;salvarRascunhosComposer()}sessionStorage.removeItem('conversaAbertaPainel')}catch(e){}
+document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
+function voltarParaLista(){
+/* Voltar do celular e o botao da tela usam a MESMA pilha: se a conversa
+   entrou no historico, volta por ele (sem prender no hash). */
+if(history.state&&history.state.conversa){history.back();return}
+fecharChatVisual()}
+window.addEventListener('popstate',function(e){
+const estado=e.state||{};
+if(estado.conversa){
+window.__voltandoHistorico=true;
+try{if(typeof mostrarTela==='function')mostrarTela('atendimento');abrir(estado.conversa)}finally{window.__voltandoHistorico=false}
+return}
+if(document.body.classList.contains('chat-aberto'))fecharChatVisual();
+if(typeof mostrarTela==='function')mostrarTela(telaDoHash())});
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
@@ -12429,6 +13392,10 @@ function chaveInscricaoPush(sub){
    do servidor + inscricao conferida no servidor. Quebrou qualquer elo,
    repara sozinho (reinscreve/salva) ou devolve false pro sininho voltar. */
 let pushVerificacaoAndamento = null;
+/* Quem desativou neste aparelho NAO e reinscrito pela verificacao:
+   a escolha fica guardada e so o toque em Ativar limpa. */
+function pushDesativadoNesteAparelho(){try{return localStorage.getItem('pushDesativadoNesteAparelho')==='1'}catch(e){return false}}
+function marcarPushDesativado(v){try{if(v)localStorage.setItem('pushDesativadoNesteAparelho','1');else localStorage.removeItem('pushDesativadoNesteAparelho')}catch(e){}}
 let pushVerificacaoCache = { em: 0, resultado: null };
 function verificarPushAtivado(forcar) {
   if (pushVerificacaoAndamento) {
@@ -12450,17 +13417,20 @@ function verificarPushAtivado(forcar) {
 }
 async function verificarPushAtivadoReal(){
   try{
+    if(pushDesativadoNesteAparelho())return false;
     if(!pushSuportado()||Notification.permission!=='granted')return false;
     const reg=await registroSW();
     let sub=await reg.pushManager.getSubscription();
     const resp=await fetch('/api/push/chave-publica',{cache:'no-store'});
     const dados=await resp.json().catch(function(){return{}});
     if(!resp.ok||!dados.chavePublica)return false;
+    let tinhaInscricao=!!sub;
     if(sub&&chaveInscricaoPush(sub)!==dados.chavePublica){
       await fetch('/api/push/desinscrever',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:sub.endpoint})}).catch(function(){});
       await sub.unsubscribe().catch(function(){});
       sub=null;
     }
+    if(!sub&&!tinhaInscricao)return false; // verificar nao inscreve quem nao ativou/desativou
     if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:chaveParaBytes(dados.chavePublica)});
     const estado=await fetch('/api/push/estado?endpoint='+encodeURIComponent(sub.endpoint),{cache:'no-store'});
     const dEstado=await estado.json().catch(function(){return{}});
@@ -12501,14 +13471,20 @@ async function alternarNotificacoes(){
     }
     const atual=await inscricaoAtual();
     if(Notification.permission==='granted'&&atual&&await verificarPushAtivado()){
+      marcarPushDesativado(true);
+      pushVerificacaoCache={em:Date.now(),resultado:false};
+      try{localStorage.removeItem('pushAtivadoNesteAparelho')}catch(e){}
       await fetch('/api/push/desinscrever',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({endpoint:atual.endpoint})}).catch(function(){});
-      await atual.unsubscribe();
-      await atualizarBotaoNotificacoes(true);
+      await atual.unsubscribe().catch(function(){});
+      const bDes=document.getElementById('btnNotificacoes');if(bDes)bDes.textContent='🔔 Ativar notificações';
+      const tDes=document.getElementById('btnTestarNotificacao');if(tDes)tDes.style.display='none';
+      atualizarSinoCelular(true);
       alert('Notificações desativadas neste aparelho.');
       return;
     }
     const permissao=await Notification.requestPermission();
     if(permissao!=='granted'){await atualizarBotaoNotificacoes();return}
+    marcarPushDesativado(false);pushVerificacaoCache={em:0,resultado:null};
     const reg=await registroSW();
     await navigator.serviceWorker.ready;
     const resp=await fetch('/api/push/chave-publica');
@@ -12554,6 +13530,7 @@ async function ativarNotificacoesCelular(){
     }
     const permissao=await Notification.requestPermission();
     if(permissao!=='granted'){await atualizarSinoCelular();return}
+    marcarPushDesativado(false);pushVerificacaoCache={em:0,resultado:null};
     const reg=await registroSW();
     await navigator.serviceWorker.ready;
     const resp=await fetch('/api/push/chave-publica');
@@ -12691,7 +13668,7 @@ function atualizarA1() {
   if (typeof montarSelectConversa === 'function') montarSelectConversa();
   if (!atual) {
     aviso.className = 'semConversa';
-    aviso.textContent = 'Nenhuma conversa aberta. Volta no Atendimento, abre uma conversa e depois usa o A1: arquivar, fechar, etiqueta, janela de 24h e robô agem na conversa que estiver aberta. Os outros botões (funil, sirene, etiquetas, caixa de entrada, lista negra e resgate) funcionam mesmo sem conversa.';
+    aviso.textContent = 'Nenhuma conversa aberta. Volta no Atendimento, abre uma conversa e depois usa o A1: arquivar, fechar, etiqueta, janela de 24h e robô agem na conversa que estiver aberta. Os outros botões (funil, sirene, etiquetas, caixa de entrada e lista negra) funcionam mesmo sem conversa.';
     return;
   }
   var c = listaAtual.find(function(x) { return x.telefone === atual; });
@@ -12790,20 +13767,27 @@ function alternarFichaMobile() {
   try { definirAbinha('direita', !aberta); } catch (e) {}
   if (aberta) atualizarFichaCliente(true);
 }
+let fichaCarregandoDesde = 0;
 async function carregarFicha(tel) {
-  if (!tel || fichaCarregandoTel === tel) return;
-  fichaCarregandoTel = tel;
+  if (!tel) return;
+  if (fichaCarregandoTel === tel && Date.now() - fichaCarregandoDesde < 15000) return;
+  fichaCarregandoTel = tel; fichaCarregandoDesde = Date.now();
   const itemFichaBusca = listaAtual.find(function(x) { return x.telefone === tel; });
   fichaBuscaMarcador[tel] = itemFichaBusca && itemFichaBusca.ultima ? itemFichaBusca.ultima.ts : 0;
   try {
-    const r = await fetch('/api/ficha/' + encodeURIComponent(tel), { cache: 'no-store' });
+    const ctrlFicha = ('AbortController' in window) ? new AbortController() : null;
+    const timerFicha = ctrlFicha ? setTimeout(function() { ctrlFicha.abort(); }, 12000) : null;
+    let r;
+    try { r = await fetch('/api/ficha/' + encodeURIComponent(tel), { cache: 'no-store', signal: ctrlFicha ? ctrlFicha.signal : undefined }); }
+    finally { if (timerFicha) clearTimeout(timerFicha); }
     const d = await r.json();
     if (r.status === 401) { location.href = '/login'; return; }
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao carregar a ficha');
     if (atual === tel) { fichaDados = d; atualizarFichaCliente(true); }
   } catch (e) {
     if (atual === tel) {
-      fichaDados = { telefone: tel, nome: tel, interesse: '', anotacoes: '', historico: null, erroCarregar: e.message };
+      const msgFicha = e && e.name === 'AbortError' ? 'demorou demais pra carregar' : e.message;
+      fichaDados = { telefone: tel, nome: tel, interesse: '', anotacoes: '', historico: null, erroCarregar: msgFicha };
       atualizarFichaCliente(true);
     }
   } finally { if (fichaCarregandoTel === tel) fichaCarregandoTel = ''; }
@@ -12892,7 +13876,8 @@ function htmlHistoricoFicha(dados) {
     return html;
   }
   if (dados && dados.erroCarregar)
-    return '<div class="fichaValor" style="color:#b3261e">Não consegui carregar: ' + esc(dados.erroCarregar) + '</div>';
+    return '<div class="fichaValor" style="color:#b3261e">Não consegui carregar: ' + esc(dados.erroCarregar) + '</div>' +
+      '<button type="button" class="btnSalvarFicha" style="margin-top:8px" onclick="fichaDados=null;assinaturaFicha=\\'\\';atualizarFichaCliente(true)">↻ Tentar de novo</button>';
   return '<div class="fichaValor">Carregando histórico...</div>';
 }
 function atualizarHistoricoJanelaFicha(c, dados) {
@@ -12933,6 +13918,7 @@ function atualizarFichaCliente(forcar) {
     c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, nomesEtiquetas().join(',')].join('|');
   if (!forcar && assinatura === assinaturaFicha && fichaRenderizadaTel === atual) return;
   assinaturaFicha = assinatura;
+  const fichaRenderizadaTelAnterior = fichaRenderizadaTel;
   fichaRenderizadaTel = atual;
   fichaSuja = !!rascunhosFicha[atual];
   const nome = (dados && dados.nome) || (c && c.nome) || atual;
@@ -12951,6 +13937,8 @@ function atualizarFichaCliente(forcar) {
   const janela = textoJanelaFicha(c);
   const historicoHtml = htmlHistoricoFicha(dados);
   const desabilitado = carregando ? ' disabled' : '';
+  const fichaCaixaExterna = document.getElementById('fichaCliente');
+  const rolagemFichaAntes = (fichaCaixaExterna && fichaRenderizadaTelAnterior === atual) ? fichaCaixaExterna.scrollTop : 0;
   caixa.innerHTML =
     '<div class="fichaAvatar">' + esc(String(nome).trim().charAt(0).toUpperCase() || '?') + '</div>' +
     '<label class="fichaRotulo" for="fichaNomeCampo">Nome</label>' +
@@ -12969,6 +13957,7 @@ function atualizarFichaCliente(forcar) {
     '<div class="fichaLinha"><div class="fichaRotulo">Situação</div><div class="fichaValor">' + (fechada ? 'Conversa fechada' : 'Conversa aberta') + '</div></div>' +
     '<div class="fichaLinha"><div class="fichaRotulo">Janela de 24h</div><div class="fichaValor" id="fichaJanelaValor">' + janela + '</div></div>' +
     '<div class="fichaLinha"><div class="fichaRotulo">Histórico resumido</div><div id="fichaHistoricoValor">' + historicoHtml + '</div></div>';
+  if (fichaCaixaExterna && rolagemFichaAntes) fichaCaixaExterna.scrollTop = rolagemFichaAntes;
 }
 function atualizarBadgeMenu() {
   const badge = document.getElementById('badgeAguardando');
@@ -13615,10 +14604,17 @@ async function confirmarRestaurarBackup() {
   const f = document.getElementById('backupFeedback');
   if (btn) { btn.disabled = true; btn.textContent = 'Restaurando...'; }
   try {
-    const r = await fetch('/api/backup/restaurar', { method: 'POST',
+    let r = await fetch('/api/backup/restaurar', { method: 'POST',
       headers: { 'Content-Type': 'text/plain', 'X-Confirmacao-Restaurar': 'RESTAURAR' },
       body: arquivoBackupRestaurar.texto });
-    const d = await r.json();
+    let d = await r.json();
+    if (r.status === 409 && d && d.semChecksum) {
+      if (!confirm(d.erro + '\\n\\nConfia 100% nesse arquivo e quer restaurar mesmo assim?')) throw new Error('Restauração cancelada: backup sem soma de verificação.');
+      r = await fetch('/api/backup/restaurar', { method: 'POST',
+        headers: { 'Content-Type': 'text/plain', 'X-Confirmacao-Restaurar': 'RESTAURAR', 'X-Confirmacao-Sem-Checksum': 'RESTAURAR-SEM-CHECKSUM' },
+        body: arquivoBackupRestaurar.texto });
+      d = await r.json();
+    }
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao restaurar');
     if (f) { f.textContent = '✅ Backup restaurado! Tabelas: ' + Object.keys(d.restauradas || {}).join(', ') +
       ((d.criadas || []).length ? '. Criadas no banco novo: ' + d.criadas.join(', ') : '') +
@@ -13701,6 +14697,7 @@ let campanhaTotalPublico = null;
 let campanhaDescricaoPublico = '';
 let campanhaExcluidosPublico = null;
 let campanhaContagemTimer = null;
+let campanhaContagemSeq = 0;
 let campanhaCriando = false;
 let campanhasFalhasAbertas = {};
 function alternarListaModelosCampanha() {
@@ -13764,6 +14761,10 @@ function mudouQuandoCampanha() {
 }
 function atualizarContagemCampanha() {
   if (campanhaContagemTimer) clearTimeout(campanhaContagemTimer);
+  const minhaSeqContagem = ++campanhaContagemSeq;
+  campanhaTotalPublico = null; // trocar o publico invalida a contagem anterior na hora
+  const caixaImediata = document.getElementById('campanhaContagem');
+  if (caixaImediata) caixaImediata.textContent = 'Contando o público...';
   campanhaContagemTimer = setTimeout(async function() {
     const caixa = document.getElementById('campanhaContagem');
     if (!caixa) return;
@@ -13779,6 +14780,7 @@ function atualizarContagemCampanha() {
       const r = await fetch('/api/campanhas/publico?tipo=' + encodeURIComponent(tipo) +
         '&valor=' + encodeURIComponent(valor), { cache: 'no-store' });
       const d = await r.json();
+      if (minhaSeqContagem !== campanhaContagemSeq) return; // resposta velha nao sobrescreve a nova
       if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao contar');
       campanhaTotalPublico = d.total;
       campanhaDescricaoPublico = d.descricao;
@@ -13794,6 +14796,7 @@ function atualizarContagemCampanha() {
           ? '<br><span style="color:#667781;font-size:13.5px">Ex.: ' +
             esc(d.amostra.slice(0, 5).map(function(a) { return a.nome || a.telefone; }).join(', ')) + '</span>' : '');
     } catch (e) {
+      if (minhaSeqContagem !== campanhaContagemSeq) return;
       campanhaTotalPublico = null;
       caixa.textContent = 'Não consegui contar o público: ' + e.message;
     }
@@ -13810,6 +14813,7 @@ async function carregarOpcoesCampanha() {
       return '<option value="' + e.indice + '">' + esc(e.nome) + ' (' + e.total + ' contatos)</option>';
     }).join('');
     if (atualSel !== '') sel.value = atualSel;
+    if (sel.value !== atualSel) atualizarContagemCampanha();
     document.getElementById('campanhaInteresses').innerHTML = (d.interesses || []).map(function(i) {
       return '<option value="' + esc(i.interesse) + '">';
     }).join('');
