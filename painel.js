@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-botoes-independentes-1';
+const VERSAO_PAINEL = '2026-12-31-etiquetas-limpo-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -15201,7 +15201,7 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
 btn.innerHTML=filtroValor==='todas'?'🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'com\\')">🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+')'+(filtroValor==='com'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 if(v==='sem'||v==='com'){
