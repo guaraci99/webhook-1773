@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-header-whatsapp-1';
+const VERSAO_PAINEL = '2026-12-30-acabamento-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1759,9 +1759,9 @@ const SCRIPT_SINO = `<script>
     if (!b || typeof listaAtual === 'undefined') return;
     var lista = listaAtual.filter(aguardando);
     b.textContent = '🔔 Aguardando resposta (' + lista.length + ')' + (aguardandoAtivo ? ' ✔️ filtrando' : '');
-    b.style.background = aguardandoAtivo ? '#fb8c00' : (lista.length ? '#ffebee' : '#fff');
+    b.style.background = aguardandoAtivo ? '#e8a13a' : (lista.length ? '#fff8e6' : '#fff');
     b.style.color = aguardandoAtivo ? '#fff' : '#333';
-    b.style.borderColor = lista.length ? '#e53935' : '#d1d7db';
+    b.style.borderColor = lista.length ? '#e8a13a' : '#d1d7db';
     var novos = [];
     lista.forEach(function(c) {
       if (!primeiraVez && vistos[c.telefone] !== c.ultima.ts &&
@@ -1948,9 +1948,17 @@ app.use((req, res, next) => {
 const SCRIPT_ALERTA2MIN = `<script>
 (function() {
   var estilo = document.createElement('style');
-  estilo.textContent = '@keyframes piscarVermelho{from{background:#ffebee}to{background:#ffcdd2}}' +
-    '.alerta2min{animation:piscarVermelho .6s infinite alternate;box-shadow:inset 4px 0 0 #e53935}';
+  estilo.textContent = '.alerta2min{background:#fffaf0!important;box-shadow:inset 3px 0 0 #e8a13a}';
   document.head.appendChild(estilo);
+  function tempoHumanoEspera(seg) {
+    var min = Math.floor(seg / 60);
+    if (min < 1) return 'menos de 1 min';
+    if (min < 60) return min + ' min';
+    var horas = Math.floor(min / 60), restoMin = min % 60;
+    if (horas < 24) return horas + 'h' + (restoMin ? ' ' + restoMin + 'min' : '');
+    var dias = Math.floor(horas / 24), restoHoras = horas % 24;
+    return dias + (dias === 1 ? ' dia' : ' dias') + (restoHoras ? ' e ' + restoHoras + 'h' : '');
+  }
   function aguardando2min(c) {
     return c.ultima && c.ultima.de === 'cliente' &&
       Date.now() - c.ultima.ts >= 120000 &&
@@ -1976,13 +1984,12 @@ const SCRIPT_ALERTA2MIN = `<script>
       if (!cron) {
         cron = document.createElement('div');
         cron.className = 'cronometroEspera';
-        cron.style.cssText = 'font-weight:bold;font-size:14px;margin-top:2px';
+        cron.style.cssText = 'font-weight:600;font-size:12.5px;margin-top:2px;color:#b26a00';
         (el.children[1] || el).appendChild(cron);
       }
       var seg = Math.max(0, Math.floor((Date.now() - c.ultima.ts) / 1000));
-      var texto = '⏱️ ' + String(Math.floor(seg / 60)).padStart(2, '0') + ':' + String(seg % 60).padStart(2, '0');
+      var texto = 'aguardando há ' + tempoHumanoEspera(seg);
       if (cron.textContent !== texto) cron.textContent = texto;
-      cron.style.color = seg >= 120 ? '#c62828' : '#e65100';
     });
   }
   var pintando=false;
@@ -5380,7 +5387,21 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 .qualidadeRelatorio{font-size:17px;font-weight:700;color:var(--vh-verde);line-height:1.5}
 .qualidadeDetalhe{color:#667781;font-size:13.5px;margin-top:3px;line-height:1.5}
 .listaDefinicoes{margin:0;padding-left:20px;color:#54656f;font-size:14px;line-height:1.65}
-</style></head><body data-tela="atendimento">
+/* ===== Acabamento 30/12: lista livre, espera discreta, estado vazio limpo ===== */
+.pontoEspera{width:10px;height:10px;border-radius:50%;background:#e8a13a;flex-shrink:0;margin-top:8px;margin-left:6px}
+.esperaAguardando{color:#b26a00!important;font-weight:600!important}
+#btnAguardando{border-color:#ecd9ae!important;padding:8px 12px!important;font-size:13px!important;margin-bottom:8px!important}
+#filtroEtiqueta{padding:10px 12px 8px!important}
+#filtroBtn,#filtroSub10Btn{padding:8px 12px!important;font-size:13.5px!important}
+#busca{margin-top:8px!important;padding:9px 12px!important}
+#qualidadeNumero{border:1px solid #e9edef;border-radius:10px;padding:10px 12px!important;background:#f7f8fa;font-weight:600;font-size:13.5px;margin:10px 0}
+#btnInstalarApp,#btnNotificacoes,#btnTestarNotificacao,#btnSair{max-width:340px}
+body.sem-conversa #rodape,body.sem-conversa #caixaVariaveisModelo{display:none!important}
+body.sem-conversa #relogioDigital,body.sem-conversa #timer24h{display:none!important}
+body.sem-conversa:not(.ficha-aberta) #fichaCliente{display:none!important}
+body.sem-conversa #msgs{position:relative}
+body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(255,255,255,.92);color:#54656f;font-size:15px;font-weight:600;padding:12px 22px;border-radius:999px;box-shadow:0 1px 4px rgba(11,20,26,.14);white-space:nowrap}
+</style></head><body data-tela="atendimento" class="sem-conversa">
 
 <nav id="menuPlataforma" aria-label="Menu principal">
 <div class="marcaVivaz"><div class="marcaSimbolo">VH</div><div class="marcaTexto"><div class="marcaNome">VIVAZ HOUSE</div><div class="marcaSub">Painel WhatsApp</div></div></div>
@@ -5390,17 +5411,13 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 <button class="itemMenu" id="menuFunil" onclick="mostrarTela('funil')"><svg viewBox="0 0 24 24"><path d="M4 4h16l-6.5 8v6L10 20v-8L4 4z"/></svg><span>Funil</span></button>
 <button class="itemMenu" id="menuRelatorios" onclick="mostrarTela('relatorios')"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-8M21 20H3"/></svg><span>Relatórios</span></button>
 <button class="itemMenu" id="menuConfiguracoes" onclick="mostrarTela('configuracoes')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Configurações</span></button>
-<div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House</div>
+<div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House<br><span id="qualidadeMenu" title="Qualidade do número">Qualidade: ⚪ carregando</span></div>
 </nav>
-<div id="coluna"><div style="display:flex;gap:10px;align-items:center;padding:10px;border-bottom:1px solid #e9edef"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#546e7a;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div><div id="filtroEtiqueta">
+<div id="coluna"><div id="filtroEtiqueta">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" oninput="carregarLista()">
-<button id="btnInstalarApp" onclick="instalarApp()">📲 Instalar aplicativo</button>
-<button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
-<button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
-<button id="btnSair" onclick="location.href='/logout'">Sair</button>
-</div><div id="qualidadeNumero" style="padding:6px 10px;border-bottom:1px solid #e9edef;font-weight:bold;font-size:12px">🚨 Qualidade do número: carregando...</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
+</div><div style="display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid #e9edef"><button id="btnAbertas" onclick="alternarVerFechadas(false)" style="flex:1;background:#128c7e;font-weight:bold;padding:3px 4px;font-size:11px">🟢 Abertas</button><button id="btnFechadas" onclick="alternarVerFechadas(true)" style="flex:1;background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button></div><div id="lista"></div></div>
 <div id="chat">
 <div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span></span>
 <span id="topoAcoes">
@@ -5582,9 +5599,14 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 <div id="roboFeedback" class="fichaFeedback"></div>
 </div>
 <div class="cartaoTela"><h2>Conta</h2>
-<p>Operador: <b>${req.operador}</b><br>Empresa: Vivaz House</p>
-<p>Notificações push: os botões de ativar e testar continuam na coluna do Atendimento, do mesmo jeito de antes.</p>
-<button class="botaoTela" onclick="mostrarTela('atendimento')">Ir para o Atendimento</button></div>
+<div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#008069;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#128c7e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
+<div id="qualidadeNumero">Qualidade do número: carregando...</div>
+<p>Notificações push, instalar o aplicativo e sair ficam aqui, pra lista de conversas ficar livre.</p>
+<button id="btnInstalarApp" onclick="instalarApp()">📲 Instalar aplicativo</button>
+<button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
+<button id="btnTestarNotificacao" onclick="testarNotificacao()">🔔 Testar notificação</button>
+<button id="btnSair" onclick="location.href='/logout'">Sair</button>
+<button class="botaoTela" onclick="mostrarTela('atendimento')" style="margin-top:12px">Ir para o Atendimento</button></div>
 <div class="cartaoTela"><h2>Atalhos</h2>
 <p>Etiquetas, lista negra e som de alerta seguem funcionando como antes.</p>
 <button class="botaoTela secundario" onclick="abrirEtiquetas()">Etiquetas da conversa</button>
@@ -5844,9 +5866,9 @@ let d;
 try{d=await(await fetch('/api/qualidade',{signal:ctrl?ctrl.signal:undefined})).json()}finally{if(timer)clearTimeout(timer)}
 if(d.erro)throw new Error(d.erro);
 const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
-el.textContent='🚨 Qualidade do número: '+(mapa[d.qualidade]||d.qualidade);
+el.textContent='Qualidade do número: '+(mapa[d.qualidade]||d.qualidade);const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+(mapa[d.qualidade]||d.qualidade);
 }catch(e){
-if(el)el.textContent='🚨 Qualidade do número: não consegui buscar, tentando de novo...';
+if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ buscando...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},30000);
 }}
 function tocarSirene(){/* sirene desativada a pedido do Guaraci em 30/12/2026 */return}
@@ -5864,7 +5886,7 @@ montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}
 function alternarArquivar(){if(!atual)return;const a=arquivadasConversas();if(a[atual])delete a[atual];else a[atual]=true;localStorage.setItem('arquivadasConversas',JSON.stringify(a));atualizarBtnArquivar();carregarLista()}
 function alternarVerArquivadas(){verArquivadas=!verArquivadas;carregarLista()}
-function formatarDuracao(ms){const s=Math.max(0,Math.floor(ms/1000));return String(Math.floor(s/3600)).padStart(2,'0')+':'+String(Math.floor(s%3600/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
+function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
 function atualizarPrazos(){
 document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
 document.querySelectorAll('.cronometro').forEach(function(el){el.textContent='⏱ Parada há '+formatarDuracao(Date.now()-Number(el.dataset.ts))});
@@ -5956,7 +5978,7 @@ const naoLida=c.ultima&&c.ultima.de==='cliente'&&c.telefone!==atual&&(lidas[c.te
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
-return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="sirene">🚨</div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
+return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida"></div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas';
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
@@ -5965,7 +5987,7 @@ elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
-async function abrir(tel,marcar){atual=tel;if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;
+async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;
 const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
 document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
 const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
@@ -6154,7 +6176,7 @@ setInterval(function(){if(document.hidden)return;carregarLista();if(atual)abrir(
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
-function voltarParaLista(){document.body.classList.remove('chat-aberto')}
+function voltarParaLista(){document.body.classList.remove('chat-aberto');document.body.classList.add('sem-conversa')}
 let promptInstalarApp=null;
 window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();promptInstalarApp=e;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='block'});
 window.addEventListener('appinstalled',function(){promptInstalarApp=null;const b=document.getElementById('btnInstalarApp');if(b)b.style.display='none'});
@@ -6600,9 +6622,9 @@ function fmtDuracaoRelatorio(ms) {
   const min = Math.floor(seg / 60);
   if (min < 60) return min + ' min';
   const horas = Math.floor(min / 60), restoMin = min % 60;
-  if (horas < 24) return horas + ' h' + (restoMin ? ' ' + String(restoMin).padStart(2, '0') + ' min' : '');
+  if (horas < 24) return horas + 'h' + (restoMin ? ' ' + restoMin + 'min' : '');
   const dias = Math.floor(horas / 24), restoHoras = horas % 24;
-  return dias + (dias === 1 ? ' dia' : ' dias') + (restoHoras ? ' e ' + restoHoras + ' h' : '');
+  return dias + (dias === 1 ? ' dia' : ' dias') + (restoHoras ? ' e ' + restoHoras + 'h' : '');
 }
 function fmtDataRelatorio(ts) {
   if (!ts) return 'sem dados';
