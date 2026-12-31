@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-tamanho-original-1';
+const VERSAO_PAINEL = '2026-12-31-aguardando-sirene-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -3464,7 +3464,7 @@ carregar();setInterval(function(){if(!document.hidden)carregar()},5000);document
 // ===== NOTIFICACAO NO COMPUTADOR (estilo WhatsApp Web) + BOTAO AGUARDANDO =====
 // Mensagem nova de cliente: sonzinho de dois toques, toast clicavel,
 // notificacao do navegador (com permissao) e contador no titulo da aba.
-// A sirene de aguardando continua DESLIGADA: isto aqui e outra coisa.
+// A sirene de aguardando (2 min) e outra coisa: fica em verificarSirene.
 const SCRIPT_SINO = `<script>
 (function() {
   var TITULO_ORIGINAL = document.title || 'Vivaz House — Painel WhatsApp';
@@ -3835,7 +3835,7 @@ const SCRIPT_SINO = `<script>
     atualizarStatusNotificacaoPC();
   };
 
-  /* ---------- botao Aguardando resposta (sem sino, sem sirene) ---------- */
+  /* ---------- botao Aguardando resposta (sem sino) ---------- */
   function criarBotao() {
     if (document.getElementById('btnAguardando')) return;
     var caixa = document.getElementById('filtroEtiqueta');
@@ -4058,16 +4058,17 @@ app.use((req, res, next) => {
 const SCRIPT_ALERTA2MIN = `<script>
 (function() {
   var estilo = document.createElement('style');
-  estilo.textContent = '.alerta2min{background:#f0fdf4!important;box-shadow:inset 3px 0 0 #22c55e}';
+  // Conversa aguardando: item inteiro com fundo vermelho (pedido do
+  // Guaraci). Volta ao normal ao abrir/responder (sai do aguardando).
+  estilo.textContent = '.alerta2min{background:#fca5a5!important;box-shadow:inset 3px 0 0 #dc2626}';
   document.head.appendChild(estilo);
-  function tempoHumanoEspera(seg) {
-    var min = Math.floor(seg / 60);
-    if (min < 1) return 'menos de 1 min';
-    if (min < 60) return min + ' min';
-    var horas = Math.floor(min / 60), restoMin = min % 60;
-    if (horas < 24) return horas + 'h' + (restoMin ? ' ' + restoMin + 'min' : '');
-    var dias = Math.floor(horas / 24), restoHoras = horas % 24;
-    return dias + (dias === 1 ? ' dia' : ' dias') + (restoHoras ? ' e ' + restoHoras + 'h' : '');
+  function doisDigitos(n) { return (n < 10 ? '0' : '') + n; }
+  function cronometroEspera(seg) {
+    var horas = Math.floor(seg / 3600);
+    var min = Math.floor(seg % 3600 / 60);
+    var s = seg % 60;
+    if (horas > 0) return horas + 'h' + doisDigitos(min) + ':' + doisDigitos(s);
+    return doisDigitos(min) + ':' + doisDigitos(s);
   }
   function aguardando2min(c) {
     /* So mensagem REAL do cliente conta: reacao/sistema/nao-suportado
@@ -4085,38 +4086,40 @@ const SCRIPT_ALERTA2MIN = `<script>
   function pintar() {
     if (typeof listaAtual === 'undefined' || !listaAtual.length) return;
     if (document.body.dataset.tela && document.body.dataset.tela !== 'atendimento') return;
-    var tels = {};
-    listaAtual.filter(aguardando2min).forEach(function(c) { tels[c.telefone] = true; });
+    var porTel = {};
+    listaAtual.forEach(function(c) { porTel[c.telefone] = c; });
       document.querySelectorAll('#lista .item').forEach(function(el) {
       var m = (el.getAttribute('onclick') || '').match(/\\d{10,}/);
       var tel = m ? m[0] : '';
-      el.classList.toggle('alerta2min', !!tels[tel]);
-      var c = listaAtual.find(function(x) { return x.telefone === tel; });
-      var esperando = c && !!c.ultimaClienteTs &&
-        (!c.ultimoAtendimentoTs || c.ultimoAtendimentoTs < c.ultimaClienteTs) &&
-        (typeof atual === 'undefined' || atual !== tel) &&
-        (c.vistoAteTs || 0) < c.ultimaClienteTs &&
-        (typeof lidasConversas === 'undefined' || (lidasConversas()[tel] || 0) < c.ultimaClienteTs) &&
-        !c.arquivada &&
-        !(typeof cacheArquivadas !== 'undefined' && cacheArquivadas[tel]) &&
-        !(typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada);
+      var c = porTel[tel];
+      // Mesma definicao de aguardando do botao/badge (conversaAguardando);
+      // a conversa aberta na tela nao pinta nem conta cronometro.
+      var esperando = !!c && (typeof atual === 'undefined' || atual !== tel) &&
+        (typeof conversaAguardando === 'function' ? conversaAguardando(c) : aguardando2min(c) ||
+          (!!c.ultimaClienteTs &&
+          (!c.ultimoAtendimentoTs || c.ultimoAtendimentoTs < c.ultimaClienteTs) &&
+          (c.vistoAteTs || 0) < c.ultimaClienteTs &&
+          !c.arquivada &&
+          !(typeof cacheArquivadas !== 'undefined' && cacheArquivadas[tel]) &&
+          !(typeof cacheFechadas !== 'undefined' && cacheFechadas[tel] && cacheFechadas[tel].fechada)));
+      el.classList.toggle('alerta2min', esperando);
       var cron = el.querySelector('.cronometroEspera');
       if (!esperando) { if (cron) cron.remove(); return; }
       if (!cron) {
         cron = document.createElement('div');
         cron.className = 'cronometroEspera';
-        cron.style.cssText = 'font-weight:600;font-size:12.5px;margin-top:2px;color:#15803d';
+        cron.style.cssText = 'font-weight:700;font-size:12.5px;margin-top:2px;color:#b91c1c;font-variant-numeric:tabular-nums';
         (el.children[1] || el).appendChild(cron);
       }
       var seg = Math.max(0, Math.floor((Date.now() - c.ultimaClienteTs) / 1000));
-      var texto = 'aguardando há ' + tempoHumanoEspera(seg);
+      var texto = 'aguardando ' + cronometroEspera(seg);
       if (cron.textContent !== texto) cron.textContent = texto;
     });
   }
-  var pintando=false;
   // Sem MutationObserver no corpo inteiro (travava o celular): a lista
-  // re-renderiza no polling e este timer calmo atualiza o cronometro.
-  setInterval(function(){if(!document.hidden)pintar()}, 5000);
+  // re-renderiza no polling e este timer de 1s faz o cronometro andar.
+  pintar();
+  setInterval(function(){if(!document.hidden)pintar()}, 1000);
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -14266,7 +14269,7 @@ Oi, tudo bem?</div>
 
 <div class="cartaoTela"><h2>🔔 Notificação no computador</h2>
 <p>Quando um cliente mandar mensagem, o painel toca um sonzinho igual ao WhatsApp Web, mostra um avisinho no canto da tela e conta as não lidas no título da aba — mesmo se você estiver em outra aba ou em outra tela do painel.</p>
-<label class="roboLiga"><input type="checkbox" id="notifPcLigada" checked onchange="alternarNotificacaoPC(this)"> <span><b>Notificação no computador</b> — sonzinho, avisinho na tela e aviso do navegador quando chegar mensagem nova de cliente. Isto é separado da sirene de aguardando, que continua desligada.</span></label>
+<label class="roboLiga"><input type="checkbox" id="notifPcLigada" checked onchange="alternarNotificacaoPC(this)"> <span><b>Notificação no computador</b> — sonzinho, avisinho na tela e aviso do navegador quando chegar mensagem nova de cliente. Isto é separado da sirene de aguardando, que toca quando uma conversa passa de 2 minutos aguardando resposta.</span></label>
 <p id="notifPcStatus">Carregando o estado da notificação...</p>
 <p>Pra o aviso aparecer fora da aba do painel (igual WhatsApp Web), o navegador pede sua permissão uma vez. Toque no botão abaixo e depois em <b>Permitir</b> na janelinha do navegador. Se você já bloqueou antes, libere nas configurações do site no navegador.</p>
 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px"><button class="botaoTela" id="btnPermissaoNotifPC" onclick="pedirPermissaoNotificacaoPC()">Permitir notificações no navegador</button>
@@ -15110,11 +15113,30 @@ const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='
 if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},60000);
 }}
-function tocarSirene(){/* sirene desativada a pedido do Guaraci em 30/12/2026 */return}
-function verificarSirene(){const arq=arquivadasConversas();
-const tarefaVencida=Object.values(cacheFechadas).some(function(f){return f&&f.tarefa&&f.quando&&f.quando<=Date.now()});
-const atrasada=tarefaVencida||listaAtual.some(function(c){return !arq[c.telefone]&&c.ultima&&c.ultima.de==='cliente'&&Math.max(lidasConversas()[c.telefone]||0,vistoAteConversa(c))<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000});
-if(atrasada&&Date.now()-ultimaSirene>30*1000){ultimaSirene=Date.now();tocarSirene()}}
+function tocarSirene(){/* sirene RELIGADA a pedido do Guaraci em 31/12/2026: aguardando ha mais de 2 min */
+try{
+const ctx=(typeof audioCtx!=='undefined'&&audioCtx)?audioCtx:(window.__notifAudioCtx||null);
+if(!ctx)return false;
+if(ctx.state==='suspended'&&ctx.resume){const p=ctx.resume();if(p&&p.catch)p.catch(function(){})}
+if(ctx.state!=='running')return false;/* navegador ainda nao liberou o audio: tenta de novo no proximo ciclo, depois de qualquer clique/toque */
+const t0=ctx.currentTime,o=ctx.createOscillator(),g=ctx.createGain();
+o.type='sine';
+g.gain.setValueAtTime(0.0001,t0);
+g.gain.exponentialRampToValueAtTime(0.22,t0+0.05);
+g.gain.setValueAtTime(0.22,t0+2.2);
+g.gain.exponentialRampToValueAtTime(0.0001,t0+2.4);
+o.connect(g);g.connect(ctx.destination);
+for(let i=0;i<6;i++)o.frequency.setValueAtTime(i%2?700:1200,t0+i*0.4);
+o.start(t0);o.stop(t0+2.45);
+return true;
+}catch(e){return false}}
+function verificarSirene(){
+/* Mesma definicao de aguardando do botao/badge; conversa aberta na
+   tela nao toca. Cruza 2 min: toca. Continua aguardando: repete a
+   cada 1 min. Abriu/respondeu: para (sai do aguardando). */
+const atrasada=listaAtual.some(function(c){return c.telefone!==atual&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000});
+if(atrasada&&Date.now()-ultimaSirene>=60*1000&&tocarSirene())ultimaSirene=Date.now()}
+setInterval(verificarSirene,5000);/* tambem com a aba em segundo plano */
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
 const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length;
