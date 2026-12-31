@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-abinhas-fix-1';
+const VERSAO_PAINEL = '2026-12-31-abinha-menu-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -6047,7 +6047,8 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #a1Painel #btnArquivar{order:1}#a1Painel #btnFecharConversa{order:2}#a1Painel #btnConcluirTarefa{order:3}
 #a1Painel #btnFunil{order:4}#a1Painel #btnSirene{order:5}#a1Painel #btnEtiquetas{order:6}
 #a1Painel .listaTopo{left:0;right:auto}
-/* ===== Abinhas laterais (desktop): fechar menu+lista / ficha ===== */
+/* ===== Abinhas laterais (desktop): fechar SO o menu Vivaz House / ficha =====
+   A lista de conversas (#coluna) NUNCA fecha: fica sempre visivel no desktop. */
 #avisoTelaRestaurada{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99998;background:#4a0d10;color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:999px;box-shadow:0 8px 28px rgba(11,20,26,.35);opacity:0;transition:opacity .25s;pointer-events:none}
 body{touch-action:manipulation}
 .abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:9990;width:36px;height:88px;padding:0;border:2px solid #c9a227;background:linear-gradient(180deg,#b91c1c,#7f1d1d);color:#fff;font-size:26px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 4px 16px rgba(11,20,26,.38);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s;pointer-events:auto;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none}
@@ -6055,13 +6056,13 @@ body{touch-action:manipulation}
 /* Sem isto, o button:active global (transform:scale) apagava o translateY(-50%)
    e a abinha pulava pra baixo no meio do clique: o clique se perdia. */
 .abinhaLateral:active{transform:translateY(-50%) scale(.94)}
-#abinhaEsquerda{left:566px;border-radius:0 12px 12px 0;border-left:0}
+#abinhaEsquerda{left:216px;border-radius:0 12px 12px 0;border-left:0}
 #abinhaDireita{right:292px;border-radius:12px 0 0 12px;border-right:0}
-@media(max-width:1280px){#abinhaEsquerda{left:526px}#abinhaDireita{right:262px}}
-@media(max-width:1100px){#abinhaEsquerda{left:380px}}
+@media(max-width:1280px){#abinhaEsquerda{left:196px}#abinhaDireita{right:262px}}
+@media(max-width:1100px){#abinhaEsquerda{left:78px}}
 @media(min-width:769px){
 body[data-tela="atendimento"] #abinhaEsquerda{display:flex}
-body.esquerda-fechada[data-tela="atendimento"] #menuPlataforma,body.esquerda-fechada[data-tela="atendimento"] #coluna{display:none!important}
+body.esquerda-fechada[data-tela="atendimento"] #menuPlataforma{display:none!important}
 body.esquerda-fechada #abinhaEsquerda{left:0}
 }
 @media(min-width:1025px){
@@ -6075,7 +6076,7 @@ body.direita-fechada #abinhaDireita{right:0}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
 </style></head><body data-tela="atendimento" class="sem-conversa">
-<button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu e lista de conversas" aria-label="Fechar menu e lista de conversas" aria-expanded="true">‹</button>
+<button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Fechar ficha do cliente" aria-label="Fechar ficha do cliente" aria-expanded="true">›</button>
 
 <nav id="menuPlataforma" aria-label="Menu principal">
@@ -6355,8 +6356,12 @@ let filtroAguardando=false;
 function conversaAguardando(c){return !!(c&&c.ultima&&c.ultima.de==='cliente'&&!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada))}
 function alternarFiltroAguardando(){filtroAguardando=!filtroAguardando;assinaturaLista='';desenharLista(listaAtual)}
 function desligarFiltroAguardando(){if(filtroAguardando){filtroAguardando=false;assinaturaLista=''}}
-function abinhaFechada(lado){try{return localStorage.getItem('abinha'+lado)==='fechada'}catch(e){return false}}
-function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);try{localStorage.setItem('abinha'+lado,fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
+/* Preferencia da esquerda e SO do menu Vivaz House (chave nova). A chave
+   antiga 'abinhaesquerda' fechava menu+lista: e apagada na leitura/gravacao
+   pra ninguem ficar com a lista de conversas escondida sem querer. */
+function chaveAbinha(lado){return lado==='esquerda'?'abinhaMenuVivaz':'abinha'+lado}
+function abinhaFechada(lado){try{if(lado==='esquerda')localStorage.removeItem('abinhaesquerda');return localStorage.getItem(chaveAbinha(lado))==='fechada'}catch(e){return false}}
+function definirAbinha(lado,fechada){document.body.classList.toggle(lado+'-fechada',!!fechada);try{if(lado==='esquerda')localStorage.removeItem('abinhaesquerda');localStorage.setItem(chaveAbinha(lado),fechada?'fechada':'aberta')}catch(e){}atualizarAbinhas()}
 function alternarAbinha(lado){definirAbinha(lado,!document.body.classList.contains(lado+'-fechada'))}
 function reposicionarAbinhas(){
 /* Ancora cada abinha na borda real da coluna (vale pra qualquer largura/zoom
@@ -6364,12 +6369,12 @@ function reposicionarAbinhas(){
    borda da tela, visivel pra reabrir com um toque. */
 try{
 const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
-if(e){let x=0;if(!document.body.classList.contains('esquerda-fechada')){const c=document.getElementById('coluna');if(c&&c.offsetParent!==null)x=Math.max(0,Math.round(c.getBoundingClientRect().right))}e.style.left=x+'px'}
+if(e){let x=0;if(!document.body.classList.contains('esquerda-fechada')){const m=document.getElementById('menuPlataforma');if(m){const r=m.getBoundingClientRect();if(r.width>0)x=Math.max(0,Math.round(r.right))}}e.style.left=x+'px'}
 if(d){let x=0;if(!document.body.classList.contains('direita-fechada')){const f=document.getElementById('fichaCliente');if(f&&f.offsetParent!==null)x=Math.max(0,Math.round(window.innerWidth-f.getBoundingClientRect().left))}d.style.right=x+'px'}
 }catch(err){}}
 function atualizarAbinhas(){
 const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
-if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu e lista de conversas':'Fechar menu e lista de conversas';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
+if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu Vivaz House':'Fechar menu Vivaz House';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
 if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}
 reposicionarAbinhas();requestAnimationFrame(reposicionarAbinhas)}
 function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));document.body.classList.toggle('direita-fechada',abinhaFechada('direita'));atualizarAbinhas()}
