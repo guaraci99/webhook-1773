@@ -3,8 +3,11 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-envio-rapido-1';
+const VERSAO_PAINEL = '2026-12-31-todos-erros-1';
 app.disable('etag');
+// Atras do proxy do Render: req.ip passa a ser o IP real do cliente
+// (ultimo da cadeia), nao o primeiro x-forwarded-for que pode ser forjado.
+app.set('trust proxy', 1);
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
 app.use((req, res, next) => {
@@ -79,7 +82,54 @@ async function fetchMeta(url, opcoes, timeoutMs) {
 const cryptoLogin = require('crypto');
 const COOKIE_SESSAO = 'painel_sessao';
 const DURACAO_SESSAO_MS = 30 * 24 * 60 * 60 * 1000;
-const tentativasLogin = new Map(); // ip -> [timestamps de falhas]
+const tentativasLogin = new Map(); // chave (ip/usuario/global) -> [timestamps de falhas]
+// Sessoes revogadas (Sair derruba a sessao DAQUELE aparelho de verdade,
+// mesmo se o cookie for copiado). Guardadas em memoria + tabela config
+// pra sobreviver a restart. Token novo tem jti; token antigo e revogado
+// pelo hash dele mesmo.
+const sessoesRevogadas = new Map(); // hash -> exp
+let promessaSessoesRevogadas = null;
+function hashSessao(v) { return cryptoLogin.createHash('sha256').update(String(v)).digest('hex'); }
+function garantirSessoesRevogadas() {
+  if (!promessaSessoesRevogadas) {
+    promessaSessoesRevogadas = (async () => {
+      try {
+        if (typeof banco !== 'undefined' && banco) {
+          await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+          const r = await banco.query("SELECT valor FROM config WHERE chave = 'sessoesRevogadas'");
+          const lista = r.rows.length ? JSON.parse(r.rows[0].valor) : [];
+          for (const item of lista) if (item && item.h && item.exp > Date.now()) sessoesRevogadas.set(item.h, item.exp);
+        }
+      } catch (e) { /* sem banco: vale a memoria */ }
+    })();
+  }
+  return promessaSessoesRevogadas;
+}
+async function revogarSessaoAtual(req) {
+  try {
+    const bruto = req.headers.cookie || '';
+    let token = '';
+    for (const parte of bruto.split(';')) {
+      const i = parte.indexOf('=');
+      if (i > 0 && parte.slice(0, i).trim() === COOKIE_SESSAO) token = parte.slice(i + 1).trim();
+    }
+    if (!token) return;
+    await garantirSessoesRevogadas();
+    let exp = Date.now() + DURACAO_SESSAO_MS, jti = '';
+    try {
+      const dados = JSON.parse(Buffer.from(token.slice(0, token.lastIndexOf('.')), 'base64url').toString());
+      if (dados.exp) exp = dados.exp;
+      jti = dados.jti || '';
+    } catch (e) {}
+    sessoesRevogadas.set(hashSessao(jti || token), exp);
+    for (const [h, e2] of sessoesRevogadas) if (e2 < Date.now()) sessoesRevogadas.delete(h);
+    if (typeof banco !== 'undefined' && banco) {
+      const lista = [...sessoesRevogadas.entries()].slice(-200).map(([h, e2]) => ({ h, exp: e2 }));
+      await banco.query("INSERT INTO config (chave, valor) VALUES ('sessoesRevogadas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+        [JSON.stringify(lista)]);
+    }
+  } catch (e) { console.log('erro revogando sessao', e.message); }
+}
 
 function igualSeguro(a, b) {
   const ha = cryptoLogin.createHash('sha256').update(String(a == null ? '' : a)).digest();
@@ -106,7 +156,7 @@ function segredoSessao() {
   ].join('\n')).digest();
 }
 function criarTokenSessao(operador) {
-  const payload = Buffer.from(JSON.stringify({ op: operador, exp: Date.now() + DURACAO_SESSAO_MS })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ op: operador, exp: Date.now() + DURACAO_SESSAO_MS, jti: cryptoLogin.randomBytes(16).toString('hex') })).toString('base64url');
   const assinatura = cryptoLogin.createHmac('sha256', segredoSessao()).update(payload).digest('base64url');
   return payload + '.' + assinatura;
 }
@@ -128,6 +178,7 @@ function operadorDaSessao(req) {
     const dados = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!dados || dados.op !== 'Guaraci Mariano') return null; // sessao antiga de outro operador nao vale mais
     if (!dados.exp || dados.exp < Date.now()) return null;
+    if (sessoesRevogadas.has(hashSessao(dados.jti || token))) return null; // saiu neste aparelho
     return dados.op;
   } catch (e) { return null; }
 }
@@ -155,8 +206,8 @@ function paginaLogin(erro) {
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Painel Guaraci">
-<link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}">
 <style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;min-height:100dvh;background:#eae6df;color:#111b21;display:flex;align-items:center;justify-content:center;padding:calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom))}
@@ -173,7 +224,7 @@ button:hover{background:#b91c1c}
 .rodape{margin-top:18px;color:#8696a0;font-size:12px}
 </style></head><body>
 <main class="caixa">
-<img src="/icon-192.png" alt="Painel Guaraci">
+<img src="/icon-192.png?v=${VERSAO_PAINEL}" alt="Painel Guaraci">
 <h1>Painel Guaraci</h1>
 <p class="sub">Atendimento do WhatsApp — Vivaz House</p>
 ${aviso}
@@ -196,23 +247,31 @@ app.get('/login', (req, res) => {
 });
 app.post('/login', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const ip = String(req.headers['x-forwarded-for'] || req.ip || (req.socket && req.socket.remoteAddress) || 'desconhecido').split(',')[0].trim();
+  // IP real via trust proxy (req.ip), nunca o primeiro x-forwarded-for
+  // cru (forjavel). Trava em 3 niveis: IP, usuario e global.
+  const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || 'desconhecido');
   const agora = Date.now();
-  const falhas = (tentativasLogin.get(ip) || []).filter(t => agora - t < 15 * 60 * 1000);
-  if (falhas.length >= 10) { tentativasLogin.set(ip, falhas); return res.redirect(302, '/login?erro=2'); }
   const corpo = req.body || {};
+  const usuarioTentado = String(corpo.usuario || corpo.user || '').toLowerCase().slice(0, 80);
+  const chaves = [['ip:' + ip, 10], ['usuario:' + usuarioTentado, 20], ['global', 100]];
+  for (const [chave, limite] of chaves) {
+    const falhas = (tentativasLogin.get(chave) || []).filter(t => agora - t < 15 * 60 * 1000);
+    tentativasLogin.set(chave, falhas);
+    if (falhas.length >= limite) return res.redirect(302, '/login?erro=2');
+  }
   const operador = operadorPorCredenciais(corpo.usuario || corpo.user || '', corpo.senha || corpo.password || '');
   if (!operador) {
-    falhas.push(agora);
-    tentativasLogin.set(ip, falhas);
+    for (const [chave] of chaves) tentativasLogin.get(chave).push(agora);
     return res.redirect(302, '/login?erro=1');
   }
-  tentativasLogin.delete(ip);
+  tentativasLogin.delete('ip:' + ip);
+  tentativasLogin.delete('usuario:' + usuarioTentado);
   res.set('Set-Cookie', COOKIE_SESSAO + '=' + criarTokenSessao(operador) +
     '; Path=/; Max-Age=' + Math.floor(DURACAO_SESSAO_MS / 1000) + '; HttpOnly; Secure; SameSite=Lax');
   res.redirect(302, '/');
 });
-function sairDoPainel(req, res) {
+async function sairDoPainel(req, res) {
+  await revogarSessaoAtual(req); // derruba a sessao deste aparelho de verdade
   res.set('Cache-Control', 'no-store');
   res.set('Set-Cookie', COOKIE_SESSAO + '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
   res.redirect(302, '/login');
@@ -806,9 +865,9 @@ app.get('/manifest.webmanifest', (req, res) => {
     background_color: '#f4f1ea',
     theme_color: '#4a0d10',
     icons: [
-      { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+      { src: '/icon-192.png?v=' + VERSAO_PAINEL, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icon-512.png?v=' + VERSAO_PAINEL, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icon-512.png?v=' + VERSAO_PAINEL, sizes: '512x512', type: 'image/png', purpose: 'maskable' }
     ]
   });
 });
@@ -844,8 +903,8 @@ self.addEventListener('push', function (event) {
   var titulo = dados.title || 'Painel Guaraci';
   var opcoes = {
     body: dados.body || 'Mensagem nova no painel',
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
+    icon: '/icon-192.png?v=${VERSAO_PAINEL}',
+    badge: '/icon-192.png?v=${VERSAO_PAINEL}',
     tag: dados.tag || 'painel',
     renotify: true,
     requireInteraction: true,
@@ -923,16 +982,32 @@ app.post('/api/erros-meta/limpar', (req, res) => {
   for (const t of Object.keys(errosMeta)) delete errosMeta[t];
   res.json({ ok:true });
 });
+// Envio UNICO pra Meta (auditoria: antes eram 4 definicoes e a do banner
+// nunca executava). Esta faz tudo: trava da lista negra, chama a Meta,
+// alimenta o banner de erro E lanca o erro traduzido em portugues.
 async function enviarWhats(payload) {
+  const tel = String(payload.to || '').replace(/\D/g, '');
+  if (typeof banco !== 'undefined' && banco && tel) {
+    await garantirListaNegra();
+    const neg = await banco.query('SELECT motivo FROM lista_negra WHERE telefone=$1', [tel]);
+    if (neg.rows.length) {
+      console.log('LISTA NEGRA bloqueou envio', tel, neg.rows[0].motivo);
+      throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
+    }
+  }
   const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
-    method:'POST', headers:{'Authorization':'Bearer '+WHATSAPP_TOKEN,'Content-Type':'application/json'},
-    body:JSON.stringify(payload)
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
   });
   const dados = await r.json().catch(() => ({}));
   if (!r.ok) {
     const e = dados.error || {};
-    throw new Error(registrarErro(payload.to || 'conta', e.code, e.message,
-      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | ')));
+    registrarErro(payload.to || 'conta', e.code, e.message,
+      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | '));
+    const erro = new Error(traduzirErroMeta(e.code, e.message));
+    erro.codigoMeta = e.code;
+    throw erro;
   }
   return dados;
 }
@@ -1612,6 +1687,7 @@ const SCRIPT_TUDO = '<script>' +
 'function assinaturaErroMeta(d,tels){return tels.map(function(t){var e=d.atuais[t]||{};return t+"|"+(e.ts||"")+"|"+(e.codigo||"")}).sort().join(";")}' +
 'function errosDispensados(){try{return sessionStorage.getItem("bannerErroDispensado")||""}catch(e){return ""}}' +
 'window.fecharBannerErro=function(){pararTimerBannerErro();sumirBannerErro()};' +
+'function escBannerErro(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}' +
 'setInterval(async function(){try{' +
 'var d=await(await fetch("/api/erros-meta")).json();' +
 'var tels=Object.keys(d.atuais||{});var el=document.getElementById("bannerErro");' +
@@ -1621,7 +1697,7 @@ const SCRIPT_TUDO = '<script>' +
 'if(!el){el=document.createElement("div");el.id="bannerErro";' +
 'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px;opacity:1;transition:opacity .35s ease";' +
 'document.body.appendChild(el);}' +
-'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
+'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return escBannerErro(t)+" — "+escBannerErro(d.atuais[t].erro)}).join("<br>")+' +
 '"<br><button onclick=\\"fecharBannerErro()\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
 'el.style.opacity="1";' +
 '/* som de erro desativado a pedido do Guaraci; banner some sozinho em 4s */' +
@@ -1693,29 +1769,7 @@ app.use((req, res, next) => {
 // ===== FIM CAMPO NOME MANUAL VISIVEL =====
 // ===== LISTA NEGRA COMPLETA =====
 // ===== LISTA NEGRA TRAVA TUDO =====
-async function enviarWhats(payload) {
-  const tel = String(payload.to || '').replace(/\D/g, '');
-  if (banco && tel) {
-    await garantirListaNegra();
-    const neg = await banco.query('SELECT motivo FROM lista_negra WHERE telefone=$1', [tel]);
-    if (neg.rows.length) {
-      console.log('LISTA NEGRA bloqueou envio', tel, neg.rows[0].motivo);
-      throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
-    }
-  }
-  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  const dados = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const e = dados.error || {};
-    throw new Error(registrarErro(payload.to || 'conta', e.code, e.message,
-      [e.error_subcode, e.error_data && e.error_data.details, e.fbtrace_id].filter(Boolean).join(' | ')));
-  }
-  return dados;
-}
+// (enviarWhats unificada no topo: trava da lista negra + banner + traducao)
 const SCRIPT_NOME_MANUAL_MODELO = '<script>' +
 'var fetchAntesModelo=window.fetch;' +
 'window.fetch=function(url,opcoes){try{' +
@@ -1739,19 +1793,7 @@ app.use((req, res, next) => {
 });
 // ===== FIM LISTA NEGRA TRAVA TUDO =====
 // ===== LISTA NEGRA TRAVA 2 =====
-const enviarWhatsOriginal2 = enviarWhats;
-enviarWhats = async function (payload) {
-  const tel = String(payload.to || '').replace(/\D/g, '');
-  if (banco && tel) {
-    await garantirListaNegra();
-    const neg = await banco.query('SELECT motivo FROM lista_negra WHERE telefone=$1', [tel]);
-    if (neg.rows.length) {
-      console.log('LISTA NEGRA bloqueou envio', tel, neg.rows[0].motivo);
-      throw new Error('🚫 Lista negra: ' + tel + ' (' + (neg.rows[0].motivo || 'manual') + ')');
-    }
-  }
-  return enviarWhatsOriginal2(payload);
-};
+// (embrulho removido: a trava ja esta na enviarWhats unica)
 // ===== FIM LISTA NEGRA TRAVA 2 =====
 // ===== MENU 4 BOTOES =====
 const SCRIPT_MENU4 = '<script>(function(){' +
@@ -1941,10 +1983,12 @@ app.post('/webhook', (req, res, next) => {
         if (!t) continue;
         if (FRASES_LISTA_NEGRA.includes(t)) {
           await porListaNegra(tel, texto);
-        } else if (t.includes('tenho interesse') || t.includes('quero saber') || t === 'sim') {
+        } else if (t.includes('tenho interesse') || t.includes('quero saber') ||
+            t.includes('quero informac') || t.includes('pode me mandar') ||
+            t.includes('quero receber') || t.includes('voltar a receber')) {
+          // So sai da lista negra com interesse claro (ou manualmente na
+          // tela). Um "oi" qualquer NAO tira mais.
           await tirarListaNegra(tel, 'tenho interesse');
-        } else {
-          await tirarListaNegra(tel, 'respondeu: ' + texto);
         }
       }
     } catch (e) { console.log('erro lista negra webhook', e.message); }
@@ -2178,7 +2222,7 @@ const SCRIPT_SINO = `<script>
     try {
       var n = new Notification(titulo, {
         body: texto || 'Nova mensagem',
-        icon: '/icon-192.png',
+        icon: '/icon-192.png?v=todos-erros-1',
         tag: tel || 'painel-whatsapp',
         renotify: true,
         silent: !!somJaTocou
@@ -2509,9 +2553,9 @@ const SCRIPT_TIMER = `<script>
       el.style.background = '#999';
       return;
     }
-        var ancora = Number(localStorage.getItem('janela24_' + atual) || 0);
-    if (!ancora || Date.now() >= ancora + 86400000) { ancora = c.ultimaClienteTs; localStorage.setItem('janela24_' + atual, ancora); }
-    var restante = ancora + 86400000 - Date.now();
+    // Conta da ULTIMA mensagem real do cliente (servidor e a fonte):
+    // mensagem nova renova a janela na hora, sem ancora velha guardada.
+    var restante = c.ultimaClienteTs + 86400000 - Date.now();
     if (restante <= 0) {
       el.textContent = '⏰ Janela de 24h vencida';
       el.style.background = '#c62828';
@@ -3045,7 +3089,8 @@ async function carregarBanco() {
     await garantirColunasStatus();
     await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
     await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
-    const r = await banco.query('SELECT * FROM mensagens ORDER BY ts ASC');
+    await banco.query('CREATE INDEX IF NOT EXISTS mensagens_telefone_ts_idx ON mensagens (telefone, ts)');
+    const r = await banco.query('SELECT telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao, modelo_info, id_local FROM mensagens ORDER BY ts ASC');
     carregandoBanco = true;
     for (const l of r.rows) pegarConversa(l.telefone, l.nome).mensagens.push({
       de: l.de, texto: l.texto, tipo: l.tipo, midiaId: l.midia_id, ts: Number(l.ts), operador: l.operador,
@@ -3061,6 +3106,7 @@ async function carregarBanco() {
   } catch (e) { carregandoBanco = false; console.log('erro carregando banco', e.message); }
 }
 carregarBanco();
+garantirSessoesRevogadas();
 
 // ===== NOTIFICACOES PUSH (Web Push, sem dependencia nova) =====
 // Avisa no celular quando chega mensagem de cliente. Chaves VAPID: usa
@@ -5514,6 +5560,25 @@ app.post('/webhook', (req, res) => {
       }
       if (msg.type === 'button') texto = msg.button.text;
       if (msg.type === 'interactive') texto = msg.interactive.button_reply?.title || msg.interactive.list_reply?.title || texto;
+      if (msg.type === 'contacts') {
+        const nomes = (msg.contacts || []).map(c => {
+          const nomeC = (c.name && (c.name.formatted_name || c.name.first_name)) || 'Contato';
+          const fone = ((c.phones || [])[0] || {}).phone || '';
+          return nomeC + (fone ? ' (' + fone + ')' : '');
+        });
+        texto = '👤 Contato compartilhado: ' + (nomes.join(', ') || 'sem nome');
+      }
+      if (msg.type === 'order') {
+        const itens = ((msg.order && msg.order.product_items) || [])
+          .map(i => (i.quantity || 1) + 'x ' + (i.product_retailer_id || 'item')).join(', ');
+        texto = '🛒 Pedido recebido' + (itens ? ': ' + itens : '') +
+          (msg.order && msg.order.text ? ' — ' + msg.order.text : '');
+      }
+      if (msg.type === 'system') texto = 'ℹ️ Aviso do WhatsApp: ' + ((msg.system && msg.system.body) || 'mudança no número do cliente');
+      if (msg.type === 'unsupported' || msg.type === 'unknown')
+        texto = '📩 Mensagem de um tipo que o WhatsApp oficial não mostra aqui (ex.: enquete). Pede pro cliente mandar em texto.';
+      if (texto === '[' + msg.type + ']')
+        texto = '📩 Mensagem recebida (' + msg.type + ')';
       conversa.mensagens.push({ de: 'cliente', texto, tipo: msg.type, midiaId, localizacao, ts: Number(msg.timestamp) * 1000 || Date.now(), wamid: msg.id || null });
       notificarPushCliente({ id: msg.id, telefone: msg.from, nome: contato?.profile?.name || conversa.nome, texto, tipo: msg.type });
     }
@@ -5658,7 +5723,20 @@ app.get('/api/conversas/:telefone', async (req, res) => {
   await garantirVistasAguardando();
   const conversa = conversas.get(req.params.telefone) ||
     { telefone: req.params.telefone, nome: req.params.telefone, mensagens: [] };
-  res.json(Object.assign({}, conversa, { vistoAteTs: vistasAguardando.get(req.params.telefone) || 0 }));
+  // Paginacao do historico: ?limite=200 devolve so as ultimas 200;
+  // ?antes=<ts> devolve as anteriores aquele instante (rolar pra cima).
+  // Sem limite, comportamento antigo (tudo) pros outros usos (funil etc).
+  const limite = Math.min(500, Math.max(0, Number(req.query.limite) || 0));
+  if (limite) {
+    const antes = Number(req.query.antes) || 0;
+    const base = antes ? conversa.mensagens.filter(m => Number(m.ts) < antes) : conversa.mensagens;
+    const pagina = base.slice(-limite);
+    return res.json({ telefone: conversa.telefone, nome: conversa.nome, mensagens: pagina,
+      totalMensagens: conversa.mensagens.length, temMais: base.length > pagina.length,
+      vistoAteTs: vistasAguardando.get(req.params.telefone) || 0 });
+  }
+  res.json(Object.assign({}, conversa, { totalMensagens: conversa.mensagens.length,
+    vistoAteTs: vistasAguardando.get(req.params.telefone) || 0 }));
 });
 // Abriu a conversa: registra no servidor ate qual mensagem do cliente ele
 // ja viu, pra ela sair do "aguardando" no notebook e no celular igual.
@@ -5680,17 +5758,7 @@ app.post('/api/conversa-vista', async (req, res) => {
     res.json({ ok: true, vistas: vistas });
   } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-async function enviarWhats(payload) {
-  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', { method: 'POST', headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-  const dados = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const e = dados.error || {};
-    const erro = new Error(traduzirErroMeta(e.code, e.message));
-    erro.codigoMeta = e.code;
-    throw erro;
-  }
-  return dados;
-}
+// (enviarWhats unica definida no topo do arquivo)
 async function subirMidia(buffer, tipoMime, nomeArquivo) {
   const form = new FormData();
   form.append('messaging_product', 'whatsapp'); form.append('type', tipoMime);
@@ -5939,6 +6007,43 @@ async function restaurarBackup(backup) {
     await cliente.query('BEGIN');
     const existentes = await cliente.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'backups'");
     const permitidas = new Set(existentes.rows.map(l => l.table_name).filter(nomeSeguroBackup));
+    // Banco novo (cenario de desastre): cria as tabelas que faltam a partir
+    // das colunas do arquivo, em vez de pular em silencio. Tipo inferido
+    // dos valores; o painel recria indices/colunas proprias na subida.
+    const criadas = [], ignoradas = [];
+    const tipoInferido = (coluna, linhas) => {
+      if (coluna === 'id') return 'BIGINT';
+      for (const l of linhas) {
+        const v = l && l[coluna];
+        if (v == null || v === MARCA_SEGREDO_BACKUP) continue;
+        if (typeof v === 'boolean') return 'BOOLEAN';
+        if (typeof v === 'number') return Number.isInteger(v) ? 'BIGINT' : 'DOUBLE PRECISION';
+        return 'TEXT';
+      }
+      return 'TEXT';
+    };
+    for (const nome of Object.keys(backup.tabelas)) {
+      if (!nomeSeguroBackup(nome) || nome === 'backups') { ignoradas.push(nome); continue; }
+      const info = backup.tabelas[nome] || {};
+      const linhas = Array.isArray(info.linhas) ? info.linhas : [];
+      let colunasArquivo = (Array.isArray(info.colunas) ? info.colunas : []).filter(nomeSeguroBackup);
+      if (!colunasArquivo.length && linhas.length)
+        colunasArquivo = Object.keys(linhas[0] || {}).filter(nomeSeguroBackup);
+      if (!colunasArquivo.length) { ignoradas.push(nome); continue; }
+      if (!permitidas.has(nome)) {
+        await cliente.query('CREATE TABLE IF NOT EXISTS "' + nome + '" (' +
+          colunasArquivo.map(c => '"' + c + '" ' + tipoInferido(c, linhas)).join(', ') + ')');
+        permitidas.add(nome);
+        criadas.push(nome);
+      } else {
+        // Tabela existe mas falta coluna que o arquivo tem: cria a coluna.
+        const cols = await cliente.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1", [nome]);
+        const existentesCols = new Set(cols.rows.map(c => c.column_name));
+        for (const c of colunasArquivo)
+          if (!existentesCols.has(c))
+            await cliente.query('ALTER TABLE "' + nome + '" ADD COLUMN IF NOT EXISTS "' + c + '" ' + tipoInferido(c, linhas));
+      }
+    }
     const segredosPreservados = {};
     for (const nome of ['config', 'push_config', 'robo_config']) {
       if (!permitidas.has(nome)) continue;
@@ -5975,7 +6080,12 @@ async function restaurarBackup(backup) {
       restauradas[nome] = inseridas;
     }
     await cliente.query('COMMIT');
-    return restauradas;
+    // Avisa o que veio, o que foi criado e o que ficou de fora. Tabelas
+    // que existem no banco mas nao no arquivo NAO sao apagadas (seguranca):
+    // voltam na lista pra ele saber.
+    const noArquivo = new Set(Object.keys(backup.tabelas));
+    return { tabelas: restauradas, criadas: criadas, ignoradas: ignoradas,
+      noBancoSemBackup: [...permitidas].filter(n => !noArquivo.has(n)) };
   } catch (e) {
     try { await cliente.query('ROLLBACK'); } catch (e2) {}
     throw e;
@@ -5992,7 +6102,8 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
   try {
     const antes = await gerarBackup('antes-de-restaurar');
     await guardarBackup('pre-restauracao', antes);
-    const restauradas = await restaurarBackup(backup);
+    const resultadoRestauracao = await restaurarBackup(backup);
+    const restauradas = resultadoRestauracao.tabelas;
     // Recarrega a memoria do painel a partir do banco restaurado.
     conversas.clear(); mensagensPorWamid.clear(); cacheConversas = { ts: 0, json: '', gz: null };
     vistasAguardando.clear(); promessaVistas = null;
@@ -6002,6 +6113,13 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     promessaCacheQualidade = null;
     pausaMidiaMetaAte = 0; promessaPausaMidia = null;
     fichasContatos.clear(); promessaFichas = null;
+    // Limpa TODOS os caches em memoria pra nada velho sobreviver.
+    cacheNomesSalvos.clear();
+    for (const t of Object.keys(errosMeta)) delete errosMeta[t];
+    historicoErros.length = 0;
+    cacheUrlMidia.clear(); erroMidiaCache.clear(); buscaMidiaEmAndamento.clear();
+    pushSubsMemoria.clear(); pushDedup.clear(); pushVapid = null; pushProntoPromise = null;
+    sessoesRevogadas.clear(); promessaSessoesRevogadas = null;
     roboEstados.clear(); promessaRobo = null;
     campanhasMem.clear(); campanhaPorWamid.clear(); optoutMem.clear(); promessaCampanhas = null;
     promessaAssinatura = null;
@@ -6009,7 +6127,9 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     await garantirVistasAguardando();
     await garantirCacheModelosPersistente();
     await garantirCacheQualidadePersistente();
-    res.json({ ok: true, restauradas: restauradas, backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
+    res.json({ ok: true, restauradas: restauradas, criadas: resultadoRestauracao.criadas,
+      ignoradas: resultadoRestauracao.ignoradas, noBancoSemBackup: resultadoRestauracao.noBancoSemBackup,
+      backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
   } catch (e) {
     res.status(400).json({ erro: 'Não restaurei nada (o banco ficou como estava): ' + e.message });
   }
@@ -6200,6 +6320,29 @@ app.post('/api/encaminhar', async (req, res) => {
   }
   res.json({ ok: resultados.some(r => r.ok), resultados });
 });
+// Arquivadas moram no banco (igual fechadas): arquivou no notebook,
+// some no celular tambem. O navegador migra as locais antigas uma vez.
+app.get('/api/arquivadas', async (req, res) => {
+  if (!banco) return res.json({ semBanco: true, mapa: {} });
+  try {
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    const r = await banco.query("SELECT valor FROM config WHERE chave = 'arquivadasConversas'");
+    let mapa = {};
+    try { mapa = r.rows.length ? JSON.parse(r.rows[0].valor) : {}; } catch (e) {}
+    res.json({ mapa });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
+app.post('/api/arquivadas', async (req, res) => {
+  if (!banco) return res.json({ ok: true, semBanco: true });
+  try {
+    const mapa = {};
+    for (const [tel, v] of Object.entries(req.body.mapa || {}))
+      if (v && /^\d{10,15}$/.test(tel)) mapa[tel] = true;
+    await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('arquivadasConversas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1", [JSON.stringify(mapa)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: e.message }); }
+});
 app.get('/api/fechadas', async (req, res) => {
   if (!banco) return res.json({ semBanco: true, mapa: {} });
   try {
@@ -6266,21 +6409,43 @@ app.post('/api/audio', express.raw({ type: 'audio/ogg', limit: '16mb' }), async 
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto: '🎤 Áudio enviado', tipo: 'audio', midiaId, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
     res.json({ ok: true, status: 'sent', wamid: wamid }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
+// Tipos que a Meta aceita, com o limite de cada um. Validado AQUI, antes
+// de subir: arquivo grande/tipo errado falha na hora, em portugues, sem
+// gastar upload. Foto webp (comum no Android) a Meta nao aceita como
+// imagem: vai como documento (o cliente abre a foto igual), com legenda.
+const TIPOS_ARQUIVO_META = {
+  'image/jpeg': ['image', 5], 'image/png': ['image', 5],
+  'image/webp': ['document', 100],
+  'video/mp4': ['video', 16], 'video/3gpp': ['video', 16],
+  'audio/aac': ['audio', 16], 'audio/mp4': ['audio', 16], 'audio/mpeg': ['audio', 16],
+  'audio/amr': ['audio', 16], 'audio/ogg': ['audio', 16],
+  'application/pdf': ['document', 100], 'text/plain': ['document', 100],
+  'application/msword': ['document', 100],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['document', 100],
+  'application/vnd.ms-excel': ['document', 100],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['document', 100],
+  'application/vnd.ms-powerpoint': ['document', 100],
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['document', 100]
+};
 app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (req, res) => {
   try {
-    const telefone = req.query.telefone, nome = req.query.nome || 'arquivo';
+    const telefone = String(req.query.telefone || '').replace(/\D/g, ''), nome = req.query.nome || 'arquivo';
     await garantirAssinatura();
     const legenda = req.query.legenda ? aplicarAssinatura(req.query.legenda) : '';
-    const tipoMime = req.headers['content-type'] || 'application/octet-stream';
-    if (!telefone) throw new Error('sem telefone');
-    if (!req.body || !req.body.length) throw new Error('arquivo vazio');
-    const tipo = (tipoMime === 'image/jpeg' || tipoMime === 'image/png') ? 'image' : (tipoMime === 'video/mp4' || tipoMime === 'video/3gpp') ? 'video' : 'document';
+    const tipoMime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (telefone.length < 10) throw new Error('Abre uma conversa primeiro (telefone inválido).');
+    if (!req.body || !req.body.length) throw new Error('Arquivo vazio, escolhe outro.');
+    const regra = TIPOS_ARQUIVO_META[tipoMime];
+    if (!regra) throw new Error('Esse tipo de arquivo (' + (tipoMime || 'desconhecido') + ') o WhatsApp não aceita. Manda foto (jpg/png), vídeo mp4, áudio, PDF ou documento do Office.');
+    const [tipo, limiteMb] = regra;
+    if (req.body.length > limiteMb * 1024 * 1024)
+      throw new Error('Arquivo grande demais: ' + (req.body.length / 1048576).toFixed(1) + ' MB. O limite do WhatsApp pra esse tipo é ' + limiteMb + ' MB.');
     const midiaId = await subirMidia(req.body, tipoMime, nome);
     const payload = { messaging_product: 'whatsapp', to: telefone, type: tipo };
     payload[tipo] = { id: midiaId };
-    if (legenda && tipo !== 'document') payload[tipo].caption = legenda;
+    if (legenda) payload[tipo].caption = legenda; // documento tambem leva legenda
     if (tipo === 'document') payload[tipo].filename = nome;
-    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : '📄 ' + nome;
+    const texto = tipo === 'image' ? (legenda || '📷 Foto enviada') : tipo === 'video' ? (legenda || '🎥 Vídeo enviado') : tipo === 'audio' ? '🎤 Áudio enviado' : '📄 ' + nome + (legenda ? '\n' + legenda : '');
     let resultado;
     try {
       resultado = await enviarWhats(payload);
@@ -6292,8 +6457,26 @@ app.post('/api/arquivo', express.raw({ type: '*/*', limit: '100mb' }), async (re
     pegarConversa(telefone).mensagens.push({ de: 'eu', texto, tipo, midiaId, ts: Date.now(), operador: req.operador, wamid: wamid, status: 'sent', statusTs: Date.now() });
     res.json({ ok: true, status: 'sent', wamid: wamid }); } catch (e) { res.status(400).json({ erro: e.message }); }
 });
-app.get('/encoderWorker.js', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/encoderWorker.umd.js'); res.type('application/javascript').send(await r.text()); });
-app.get('/OggOpusEncoder.wasm', async (req, res) => { const r = await fetch('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OggOpusEncoder.wasm'); res.type('application/wasm').send(Buffer.from(await r.arrayBuffer())); });
+// Biblioteca de gravacao de audio servida pelo PROPRIO painel (proxy com
+// cache em memoria): o navegador nao depende da CDN na hora de gravar.
+// Se a CDN cair na primeira busca, erro claro em portugues.
+const cacheBibliotecaAudio = new Map();
+async function servirBibliotecaAudio(res, arquivo, tipo) {
+  try {
+    if (!cacheBibliotecaAudio.has(arquivo)) {
+      const r = await fetchMeta('https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/' + arquivo, {}, 20000);
+      if (!r.ok) throw new Error('CDN respondeu ' + r.status);
+      cacheBibliotecaAudio.set(arquivo, Buffer.from(await r.arrayBuffer()));
+    }
+    res.set('Cache-Control', 'public, max-age=604800');
+    res.type(tipo).send(cacheBibliotecaAudio.get(arquivo));
+  } catch (e) {
+    res.status(502).type('text/plain').send('A biblioteca de gravação de áudio não carregou agora. Tenta de novo em alguns minutos ou anexa o áudio pelo botão +.');
+  }
+}
+app.get('/OpusMediaRecorder.js', (req, res) => servirBibliotecaAudio(res, 'OpusMediaRecorder.umd.js', 'application/javascript'));
+app.get('/encoderWorker.js', (req, res) => servirBibliotecaAudio(res, 'encoderWorker.umd.js', 'application/javascript'));
+app.get('/OggOpusEncoder.wasm', (req, res) => servirBibliotecaAudio(res, 'OggOpusEncoder.wasm', 'application/wasm'));
 const CSS_BALAO = `.balao{max-width:min(65%,560px);width:fit-content;padding:7px 10px 8px;border-radius:8px;margin:3px 0;box-shadow:0 1px 1px rgba(11,20,26,.13);flex-shrink:0;overflow-wrap:anywhere;word-break:break-word;font-size:14.5px;line-height:1.42;color:#111b21;position:relative}.cliente{background:#fff;align-self:flex-start;border-top-left-radius:0}.eu{background:#ffe4e6;align-self:flex-end;border-top-right-radius:0}.balao audio{width:240px;max-width:100%}.balao img,.balao video{max-width:280px;height:auto;border-radius:6px;display:block}#msgs,#msgsFunil{overflow-anchor:none}.balao a{color:#027eb5}.metaBalao{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:11.5px;color:#5b6b73;margin-top:4px;line-height:1.15;min-height:14px}.metaBalao .hora{white-space:nowrap}.ticks{font-size:12.5px;font-weight:700;color:#8696a0;letter-spacing:-2.5px;padding-right:2.5px;white-space:nowrap}.ticksLido{color:#53bdeb}.ticksFalha{color:#c62828;letter-spacing:0;padding-right:0}.erroEnvio{color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px;line-height:1.35}
 .balao.enviando{opacity:.82}
 .ticksEnviando{font-size:11px;color:#8696a0;letter-spacing:0;padding-right:0}
@@ -6401,6 +6584,15 @@ function textoBalao(m){
   else if(nome.slice(-1)===':')nome=nome.slice(0,-1);
   return '<div class="assinaturaBalao">'+esc(nome)+':</div>'+esc(linhas.slice(1).join(String.fromCharCode(10)));
 }
+function avisoExpiracaoMidia(m){
+  // A Meta apaga a midia em ~30 dias. Avisa antes pra ele baixar a tempo
+  // (guardar copia de tudo no Neon estouraria o banco/backup).
+  if(!m.midiaId||!m.ts)return '';
+  var dias=Math.floor((Date.now()-m.ts)/86400000);
+  if(dias>=30)return '<div style="color:#c62828;font-size:11.5px;font-weight:600;margin-top:4px">⚠️ Essa mídia já passou de 30 dias e a Meta pode ter apagado. Se não baixar, pede pro cliente mandar de novo.</div>';
+  if(dias>=23)return '<div style="color:#b45309;font-size:11.5px;font-weight:600;margin-top:4px">⏳ Baixa logo: a Meta apaga essa mídia em uns '+(30-dias)+' dias.</div>';
+  return '';
+}
 function linkBaixarMidia(m){
   var d=new Date(m.ts||Date.now());
   var data=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -6436,12 +6628,13 @@ function conteudoModeloBalao(m){
 }
 function conteudoBalao(m){
   const cab=(m.operador?'<div style="font-size:11px;font-weight:bold;color:#c81e1e;margin-bottom:3px">👤 '+esc(m.operador)+'</div>':'');
-  if(m.tipo==='location'&&m.localizacao)return cab+'<a href="https://www.google.com/maps?q='+Number(m.localizacao.latitude)+','+Number(m.localizacao.longitude)+'" target="_blank" rel="noopener">'+esc(m.texto||'📍 Localização')+'</a>'+rodapeBalao(m)+seloReacaoBalao(m);
+  if(m.tipo==='location'&&m.localizacao&&isFinite(Number(m.localizacao.latitude))&&isFinite(Number(m.localizacao.longitude)))return cab+'<a href="https://www.google.com/maps?q='+Number(m.localizacao.latitude)+','+Number(m.localizacao.longitude)+'" target="_blank" rel="noopener">'+esc(m.texto||'📍 Localização')+'<br><small>Abrir no mapa</small></a>'+rodapeBalao(m)+seloReacaoBalao(m);
+  if(m.tipo==='location')return cab+'<a href="https://www.google.com/maps/search/'+encodeURIComponent(String(m.texto||'').replace(/^📍\s*/,''))+'" target="_blank" rel="noopener">'+esc(m.texto||'📍 Localização')+'<br><small>Abrir no mapa</small></a>'+rodapeBalao(m)+seloReacaoBalao(m);
   const rodape=rodapeBalao(m)+seloReacaoBalao(m);
-  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+linkBaixarMidia(m)+rodape;
-  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+linkBaixarMidia(m)+rodape;
-  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+linkBaixarMidia(m)+rodape;
-  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+linkBaixarMidia(m)+rodape;
+  if(m.midiaId && m.tipo==='audio') return cab+'<audio controls src="/api/midia/'+m.midiaId+'"></audio>'+linkBaixarMidia(m)+avisoExpiracaoMidia(m)+rodape;
+  if(m.midiaId && (m.tipo==='image'||m.tipo==='sticker')) return cab+'<img src="/api/midia/'+m.midiaId+'">'+textoBalao(m)+linkBaixarMidia(m)+avisoExpiracaoMidia(m)+rodape;
+  if(m.midiaId && m.tipo==='video') return cab+'<video controls src="/api/midia/'+m.midiaId+'"></video>'+textoBalao(m)+linkBaixarMidia(m)+avisoExpiracaoMidia(m)+rodape;
+  if(m.midiaId && m.tipo==='document') return cab+'<a href="/api/midia/'+m.midiaId+'" target="_blank">'+esc(m.texto)+'</a>'+linkBaixarMidia(m)+avisoExpiracaoMidia(m)+rodape;
   var modeloHtml=conteudoModeloBalao(m);
   if(modeloHtml!==null)return cab+modeloHtml+rodape;
   return cab+textoBalao(m)+rodape;
@@ -6814,7 +7007,10 @@ function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
 let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}');
 function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
-function arquivadasConversas(){return lerLocal('arquivadasConversas','{}')}
+let cacheArquivadasFunil=lerLocal('arquivadasConversas','{}');
+function arquivadasConversas(){return cacheArquivadasFunil}
+fetch('/api/arquivadas').then(function(r){return r.json()}).then(function(d){
+if(d&&d.mapa&&Object.keys(d.mapa).length){cacheArquivadasFunil=d.mapa;localStorage.setItem('arquivadasConversas',JSON.stringify(cacheArquivadasFunil));carregarFunil()}}).catch(function(){});
 async function carregarEtiquetasBancoFunil(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
@@ -6895,7 +7091,7 @@ if(d.erro){alert(d.erro);if(!campo.value)campo.value=texto;return}carregarChatFu
 catch(e){alert(e.message);if(!campo.value)campo.value=texto}}
 carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();carregarChatFunil()},5000);
 </script></body></html>`));
-app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png"><style>
+app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}"><style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;display:flex;height:100vh;background:#eae6df;color:#111b21;-webkit-font-smoothing:antialiased}
 button{font-family:inherit;transition:background .15s,box-shadow .15s,transform .05s}
@@ -7698,7 +7894,7 @@ Oi, tudo bem?</div>
 <label>Modelo aprovado</label><span id="caixaModeloDisparo"><button id="modeloDisparoBtn" onclick="alternarListaModelosDisparo()">Carregando modelos... ▾</button><span id="listaModelosDisparo" class="listaEtiquetas"></span><div id="previaModeloDisparo"></div></span><div id="variaveisModeloDisparo"></div>
 <div id="barraFundo"><div id="barra"></div></div><div id="progresso"></div>
 <div class="botoes"><button class="btnFechar" onclick="fecharDisparo()">Fechar</button><button id="btnDisparar" onclick="disparar()">Disparar</button></div></div></div>
-<script src="https://cdn.jsdelivr.net/npm/opus-media-recorder@0.8.0/OpusMediaRecorder.umd.js"></script>
+<script src="/OpusMediaRecorder.js" onerror="window.__opusFalhou=true"></script>
 <script>
 const OPERADOR='${req.operador}';
 let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValor='todas',audioCtx=null,ultimaSirene=0;
@@ -7847,7 +8043,14 @@ let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub1
 function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomes[i]||('Etiqueta '+(i+1))})}
 function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
 function lidasConversas(){return lerLocal('lidasConversas','{}')}
-function arquivadasConversas(){return lerLocal('arquivadasConversas','{}')}
+let cacheArquivadas=lerLocal('arquivadasConversas','{}');
+function arquivadasConversas(){return cacheArquivadas}
+function salvarArquivadas(){localStorage.setItem('arquivadasConversas',JSON.stringify(cacheArquivadas));
+fetch('/api/arquivadas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheArquivadas})}).catch(function(){})}
+async function carregarArquivadasBanco(){try{const d=await(await fetch('/api/arquivadas')).json();if(d.semBanco||d.erro)return;
+if(Object.keys(d.mapa||{}).length){cacheArquivadas=d.mapa;localStorage.setItem('arquivadasConversas',JSON.stringify(cacheArquivadas))}
+else if(Object.keys(cacheArquivadas).length)salvarArquivadas(); // migra as locais antigas pro servidor
+carregarLista();atualizarBtnArquivar()}catch(e){}}
 let verFechadas=false,cacheFechadas=lerLocal('fechadasConversas','{}');
 async function carregarFechadasBanco(){try{const d=await(await fetch('/api/fechadas')).json();if(d.semBanco||d.erro)return;
 if(Object.keys(d.mapa||{}).length){cacheFechadas=d.mapa;localStorage.setItem('fechadasConversas',JSON.stringify(cacheFechadas))}
@@ -8118,7 +8321,7 @@ if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:
 else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}
-function alternarArquivar(){if(!atual)return;const a=arquivadasConversas();if(a[atual])delete a[atual];else a[atual]=true;localStorage.setItem('arquivadasConversas',JSON.stringify(a));atualizarBtnArquivar();carregarLista()}
+function alternarArquivar(){if(!atual)return;if(cacheArquivadas[atual])delete cacheArquivadas[atual];else cacheArquivadas[atual]=true;salvarArquivadas();atualizarBtnArquivar();carregarLista()}
 function alternarVerArquivadas(){verArquivadas=!verArquivadas;carregarLista()}
 function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
 function atualizarPrazos(){
@@ -8236,8 +8439,25 @@ else elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
+let historicoCarregado={tel:'',mensagens:[],temMais:false,total:0};
+async function carregarAnterioresConversa(){
+  if(!atual||!historicoCarregado.mensagens.length)return;
+  const antes=historicoCarregado.mensagens[0].ts;
+  try{const d=await(await fetch('/api/conversas/'+atual+'?limite=200&antes='+antes,{cache:'no-store'})).json();
+  historicoCarregado.mensagens=(d.mensagens||[]).concat(historicoCarregado.mensagens);
+  historicoCarregado.temMais=!!d.temMais;historicoCarregado.total=d.totalMensagens||historicoCarregado.total;
+  assinaturaAtual='';abrir(atual,false)}catch(e){avisoEmbaixo('Não consegui carregar as mensagens anteriores. Tenta de novo.')}}
 async function abrir(tel,marcar){atual=tel;document.body.classList.remove('sem-conversa');if(marcar!==false)document.body.classList.add('chat-aberto');document.getElementById('telefone').value=tel;try{atualizarAbinhas()}catch(e){}
-const c=await(await fetch('/api/conversas/'+tel,{cache:'no-store'})).json();
+const c=await(await fetch('/api/conversas/'+tel+'?limite=200',{cache:'no-store'})).json();
+// Junta a pagina recente com o historico antigo ja carregado (rolar pra
+// cima), sem duplicar: antigo e tudo com ts menor que o inicio da pagina.
+if(historicoCarregado.tel===tel&&c.mensagens.length){
+  const inicioPagina=c.mensagens[0].ts;
+  const antigas=historicoCarregado.mensagens.filter(function(m){return m.ts<inicioPagina});
+  c.mensagens=antigas.concat(c.mensagens);
+  c.temMais=historicoCarregado.temMais;
+}
+historicoCarregado={tel:tel,mensagens:c.mensagens,temMais:!!c.temMais,total:c.totalMensagens||c.mensagens.length};
 document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
 const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
@@ -8248,7 +8468,7 @@ if(ultimaClienteAberta)marcarConversaVista(tel,ultimaClienteAberta.ts);
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return (m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
 const bMsgs=document.getElementById('msgs'),trocaConversa=assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,totalAnterior=trocaConversa?0:(Number(assinaturaAtual.split(':')[1])||0),novasCliente=c.mensagens.slice(totalAnterior).filter(function(m){return m.de==='cliente'}).length,aberturaDireta=marcar!==false,foiProFim=trocaConversa||aberturaDireta||estavaNoFim;
 if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop,ancoraMsgs=foiProFim?null:capturarAncoraRolagem(bMsgs);
-assinaturaAtual=a;bMsgs.innerHTML=c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
+assinaturaAtual=a;bMsgs.innerHTML=(c.temMais?'<button type="button" class="btnTentarDeNovo" style="align-self:center;margin:8px auto" onclick="carregarAnterioresConversa()">⬆ Carregar mensagens anteriores ('+c.mensagens.length+' de '+(c.totalMensagens||c.mensagens.length)+')</button>':'')+c.mensagens.map(function(m){return '<div class="balao '+m.de+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join('');
 if(foiProFim)descerProFim(bMsgs);else restaurarAncoraRolagem(bMsgs,ancoraMsgs,rolagem)}
 else if(foiProFim)descerProFim(bMsgs);
 try{reaplicarBolhasOtistas(tel,c.mensagens);if(foiProFim)descerProFim(bMsgs)}catch(e){}
@@ -8440,7 +8660,7 @@ pedacos=[];
 try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported('audio/ogg;codecs=opus'))
 gravador=new MediaRecorder(fluxoMic,{mimeType:'audio/ogg;codecs=opus',audioBitsPerSecond:24000});
 else if(window.OpusMediaRecorder)gravador=new OpusMediaRecorder(fluxoMic,{mimeType:'audio/ogg',audioBitsPerSecond:24000},{encoderWorkerFactory:function(){return new Worker('/encoderWorker.js')},OggOpusEncoderWasmPath:'/OggOpusEncoder.wasm'});
-else{fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox.')}}
+else{fluxoMic.getTracks().forEach(function(t){t.stop()});return alert(window.__opusFalhou?'A biblioteca de gravação de áudio não carregou. Recarrega a página ou anexa o áudio pelo botão +.':'Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox, ou anexa o áudio pelo botão +.')}}
 catch(e){fluxoMic.getTracks().forEach(function(t){t.stop()});return alert('Erro ao começar a gravar: '+e.message)}
 gravador.ondataavailable=function(e){if(e.data&&e.data.size)pedacos.push(e.data)};
 gravador.onstop=async function(){clearInterval(relogio);btn.classList.remove('gravando');pintarComposer('enviandoAudio');document.getElementById('tempoGravacao').textContent='...';
@@ -8538,7 +8758,7 @@ prog.textContent='✅ Terminou: '+ok+' de '+numeros.length+' enviados.'+(falhas.
 btn.disabled=false;carregarLista();montarDestino()}
 function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador_'+OPERADOR)||(OPERADOR==='Guaraci Mariano'?localStorage.getItem('fotoOperador'):null),el=document.getElementById('fotoOperador');if(s){el.style.backgroundImage='url('+s+')';el.textContent=''}else{el.style.backgroundImage='';el.textContent=OPERADOR.charAt(0)}}
 function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador_'+OPERADOR,tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
-montarFiltro();iniciarComposer();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();
+montarFiltro();iniciarComposer();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();carregarArquivadasBanco();
 setInterval(carregarQualidade,5*60*1000);
 const telUrl=new URLSearchParams(window.location.search).get('tel');if(telUrl)abrir(telUrl);
 function atualizarRelogio(){const a=new Date();
@@ -9587,7 +9807,11 @@ async function confirmarRestaurarBackup() {
       body: arquivoBackupRestaurar.texto });
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao restaurar');
-    if (f) { f.textContent = '✅ Backup restaurado! A cópia do estado anterior ficou guardada na lista. Fecha e abre o aplicativo pra ver tudo atualizado.'; f.className = 'fichaFeedback ok'; }
+    if (f) { f.textContent = '✅ Backup restaurado! Tabelas: ' + Object.keys(d.restauradas || {}).join(', ') +
+      ((d.criadas || []).length ? '. Criadas no banco novo: ' + d.criadas.join(', ') : '') +
+      ((d.ignoradas || []).length ? '. Ignoradas: ' + d.ignoradas.join(', ') : '') +
+      ((d.noBancoSemBackup || []).length ? '. No banco sem backup (mantidas): ' + d.noBancoSemBackup.join(', ') : '') +
+      '. A cópia do estado anterior ficou guardada na lista. Fecha e abre o aplicativo pra ver tudo atualizado.'; f.className = 'fichaFeedback ok'; }
     campo.value = ''; arquivoBackupRestaurar = null;
     const info = document.getElementById('backupRestaurarInfo');
     if (info) info.textContent = '';
