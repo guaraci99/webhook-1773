@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-abinhas-1';
+const VERSAO_PAINEL = '2026-12-31-dois-toques-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1330,16 +1330,22 @@ app.post('/api/modelo', async (req, res) => {
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
 const SCRIPT_TUDO = '<script>' +
-'var somErroTocado={};' +
+'var somErroTocado={};var bannerErroAssinatura="";' +
+'function assinaturaErroMeta(d,tels){return tels.map(function(t){var e=d.atuais[t]||{};return t+"|"+(e.ts||"")+"|"+(e.codigo||"")}).sort().join(";")}' +
+'function errosDispensados(){try{return sessionStorage.getItem("bannerErroDispensado")||""}catch(e){return ""}}' +
+'window.fecharBannerErro=function(){try{if(bannerErroAssinatura)sessionStorage.setItem("bannerErroDispensado",bannerErroAssinatura)}catch(e){}' +
+'var el=document.getElementById("bannerErro");if(el)el.remove();' +
+'fetch("/api/erros-meta/limpar",{method:"POST"}).catch(function(){});};' +
 'setInterval(async function(){try{' +
 'var d=await(await fetch("/api/erros-meta")).json();' +
 'var tels=Object.keys(d.atuais||{});var el=document.getElementById("bannerErro");' +
-'if(!tels.length){if(el)el.remove();}else{' +
+'bannerErroAssinatura=assinaturaErroMeta(d,tels);' +
+'if(!tels.length||bannerErroAssinatura===errosDispensados()){if(el)el.remove();}else{' +
 'if(!el){el=document.createElement("div");el.id="bannerErro";' +
 'el.style.cssText="position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;font-weight:bold;padding:12px;z-index:99999;font-family:Arial;font-size:15px";' +
 'document.body.appendChild(el);}' +
 'el.innerHTML="❌ ERRO META<br>"+tels.map(function(t){return t+" — "+d.atuais[t].erro}).join("<br>")+' +
-'"<br><button onclick=\\"fetch(\'/api/erros-meta/limpar\',{method:\'POST\'}).then(function(){document.getElementById(\'bannerErro\').remove()})\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
+'"<br><button onclick=\\"fecharBannerErro()\\" style=\\"margin-top:8px;padding:8px 14px;font-weight:bold;cursor:pointer\\">Entendi, fechar</button>";' +
 '/* som de erro desativado a pedido do Guaraci */' +
 '}}catch(e){}},3000);' +
 'async function mostrarNomesSalvos(){try{' +
@@ -6042,6 +6048,8 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #a1Painel #btnFunil{order:4}#a1Painel #btnSirene{order:5}#a1Painel #btnEtiquetas{order:6}
 #a1Painel .listaTopo{left:0;right:auto}
 /* ===== Abinhas laterais (desktop): fechar menu+lista / ficha ===== */
+#avisoTelaRestaurada{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99998;background:#4a0d10;color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:999px;box-shadow:0 8px 28px rgba(11,20,26,.35);opacity:0;transition:opacity .25s;pointer-events:none}
+body{touch-action:manipulation}
 .abinhaLateral{display:none;position:fixed;top:50%;transform:translateY(-50%);z-index:35;width:22px;height:66px;padding:0;border:1px solid rgba(74,13,16,.28);background:linear-gradient(180deg,#ffffff,#fef2f2);color:#7f1d1d;font-size:19px;font-weight:800;line-height:1;cursor:pointer;box-shadow:0 2px 10px rgba(11,20,26,.24);align-items:center;justify-content:center;transition:left .25s ease,right .25s ease,background .15s}
 .abinhaLateral:hover{background:linear-gradient(180deg,#fef2f2,#fee2e2)}
 #abinhaEsquerda{left:566px;border-radius:0 12px 12px 0;border-left:0}
@@ -6352,6 +6360,50 @@ const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abi
 if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu e lista de conversas':'Fechar menu e lista de conversas';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
 if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}}
 function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));document.body.classList.toggle('direita-fechada',abinhaFechada('direita'));atualizarAbinhas()}
+/* ===== Dois toques/cliques em area neutra: volta ao normal sem recarregar ===== */
+let ultimaRestauracaoTela=0,ultimoToqueNeutro={t:0,x:0,y:0};
+function alvoNeutroDoisToques(alvo){
+if(!alvo||!alvo.closest)return false;
+if(alvo.closest('button,a,input,textarea,select,label,audio,video,img,[onclick],.balao,.item,#seletorReacao,#painelEmojis,.listaEtiquetas,#bannerErro,#menuTopo,.modal .caixa'))return false;
+return true}
+function avisoTelaRestaurada(){
+let el=document.getElementById('avisoTelaRestaurada');
+if(!el){el=document.createElement('div');el.id='avisoTelaRestaurada';el.textContent='✓ Tela restaurada';document.body.appendChild(el)}
+requestAnimationFrame(function(){el.style.opacity='1'});
+clearTimeout(el._timer);el._timer=setTimeout(function(){el.style.opacity='0'},1600)}
+function restaurarTela(){
+const agora=Date.now();if(agora-ultimaRestauracaoTela<700)return;ultimaRestauracaoTela=agora;
+try{definirAbinha('esquerda',false);definirAbinha('direita',false)}catch(e){}
+document.querySelectorAll('.modal').forEach(function(m){m.style.display='none'});
+const modalChat=document.getElementById('modalChat');
+if(modalChat&&modalChat.style.display&&modalChat.style.display!=='none'&&typeof fecharChatFunil==='function')fecharChatFunil();
+try{fecharMenu()}catch(e){}
+try{fecharEmojis()}catch(e){}
+try{fecharSeletorReacao()}catch(e){}
+document.querySelectorAll('.listaEtiquetas.aberta').forEach(function(l){l.classList.remove('aberta')});
+if(typeof window.fecharBannerErro==='function')window.fecharBannerErro();
+else{const b=document.getElementById('bannerErro');if(b)b.remove()}
+const meta=document.querySelector('meta[name="viewport"]');
+if(meta){const original=meta.getAttribute('content');meta.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover');
+setTimeout(function(){meta.setAttribute('content',original||'width=device-width, initial-scale=1, viewport-fit=cover')},350)}
+window.scrollTo(0,0);
+['msgs','msgsFunil'].forEach(function(id){const c=document.getElementById(id);if(c)c.scrollTop=c.scrollHeight});
+avisoTelaRestaurada()}
+function gestoDoisToques(alvo){
+if(!alvoNeutroDoisToques(alvo))return false;
+const selecao=window.getSelection?String(window.getSelection()):'';
+if(selecao&&selecao.trim())return false;
+restaurarTela();return true}
+document.addEventListener('dblclick',function(e){gestoDoisToques(e.target)});
+document.addEventListener('touchend',function(e){
+if(!e.changedTouches||e.changedTouches.length!==1)return;
+const t=e.changedTouches[0],agora=Date.now();
+const perto=Math.abs(t.clientX-ultimoToqueNeutro.x)<48&&Math.abs(t.clientY-ultimoToqueNeutro.y)<48;
+if(agora-ultimoToqueNeutro.t<380&&perto){
+ultimoToqueNeutro={t:0,x:0,y:0};
+if(gestoDoisToques(e.target)&&e.cancelable)e.preventDefault();
+}else ultimoToqueNeutro={t:agora,x:t.clientX,y:t.clientY};
+},{passive:false});
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
