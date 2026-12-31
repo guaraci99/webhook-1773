@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-naolidas-verde-1';
+const VERSAO_PAINEL = '2026-12-31-notificacao-pc-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1786,31 +1786,300 @@ app.use((req, res, next) => {
   next();
 });
 // ===== FIM LISTA NEGRA COMPLETA =====
-// ===== SINO AGUARDANDO RESPOSTA =====
+// ===== NOTIFICACAO NO COMPUTADOR (estilo WhatsApp Web) + BOTAO AGUARDANDO =====
+// Mensagem nova de cliente: sonzinho de dois toques, toast clicavel,
+// notificacao do navegador (com permissao) e contador no titulo da aba.
+// A sirene de aguardando continua DESLIGADA: isto aqui e outra coisa.
 const SCRIPT_SINO = `<script>
 (function() {
-  var vistos = {};
-  var primeiraVez = true;
+  var TITULO_ORIGINAL = document.title || 'Vivaz House — Painel WhatsApp';
+  var baselineFeita = false;
+  var contagemCliente = {};
+  var ultimoSomEm = 0;
+  var tituloPiscando = false;
+  var naoLidasTitulo = 0;
+
+  function notificacaoLigada() {
+    try { return localStorage.getItem('notificacaoPC') !== '0'; } catch (e) { return true; }
+  }
+  function conversaAberta(tel) {
+    return typeof atual !== 'undefined' && atual === tel;
+  }
+  function abaFocada() {
+    return !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+  }
   function aguardando(c) {
     if (typeof conversaAguardando === 'function') return conversaAguardando(c);
     return c.ultima && c.ultima.de === 'cliente' &&
       !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
   }
-  function tocarSino() {
+
+  /* ---------- som (WebAudio, sem arquivo externo) ---------- */
+  function contextoAudio() {
     try {
-      if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') {
-        var t = audioCtx.currentTime;
-        [988, 1318].forEach(function(freq, i) {
-          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
-          o.type = 'sine'; o.frequency.value = freq;
-          g.gain.setValueAtTime(0.25, t + i * 0.18);
-          g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.18 + 0.5);
-          o.connect(g); g.connect(audioCtx.destination);
-          o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.55);
-        });
+      var ctx = null;
+      if (typeof audioCtx !== 'undefined' && audioCtx) ctx = audioCtx;
+      if (!ctx) {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+        try { audioCtx = ctx; } catch (e) {}
+        window.__notifAudioCtx = ctx;
       }
-    } catch (e) {}
+      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+      return ctx;
+    } catch (e) { return null; }
   }
+  function destravarAudio() { contextoAudio(); }
+  document.addEventListener('pointerdown', destravarAudio, true);
+  document.addEventListener('keydown', destravarAudio, true);
+
+  function tocarSomNotificacao(volume) {
+    var agora = Date.now();
+    if (agora - ultimoSomEm < 2500) return false;
+    var ctx = contextoAudio();
+    if (!ctx || ctx.state !== 'running') return false;
+    try {
+      ultimoSomEm = agora;
+      var t = ctx.currentTime;
+      var vol = volume || 0.14;
+      [988, 1318].forEach(function(freq, i) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = freq;
+        var inicio = t + i * 0.16;
+        g.gain.setValueAtTime(0.0001, inicio);
+        g.gain.exponentialRampToValueAtTime(vol, inicio + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, inicio + 0.42);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(inicio); o.stop(inicio + 0.45);
+      });
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* ---------- toast dentro do painel ---------- */
+  function abrirConversaNotificacao(tel) {
+    try { window.focus(); } catch (e) {}
+    if (typeof mostrarTela === 'function') mostrarTela('atendimento');
+    if (tel && typeof abrir === 'function') abrir(tel);
+  }
+  function mostrarToast(titulo, texto, tel) {
+    var caixa = document.getElementById('toastsNotifPC');
+    if (!caixa) {
+      caixa = document.createElement('div');
+      caixa.id = 'toastsNotifPC';
+      document.body.appendChild(caixa);
+    }
+    while (caixa.children.length >= 3) caixa.removeChild(caixa.firstChild);
+    var toast = document.createElement('div');
+    toast.className = 'toastNotifPC';
+    toast.setAttribute('role', 'status');
+    var nome = document.createElement('b');
+    nome.textContent = titulo;
+    var previa = document.createElement('span');
+    previa.textContent = texto || 'Nova mensagem';
+    var fechar = document.createElement('button');
+    fechar.type = 'button';
+    fechar.textContent = '×';
+    fechar.title = 'Fechar aviso';
+    fechar.onclick = function(ev) {
+      ev.stopPropagation();
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
+    };
+    toast.appendChild(nome);
+    toast.appendChild(previa);
+    toast.appendChild(fechar);
+    toast.onclick = function() {
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
+      abrirConversaNotificacao(tel);
+    };
+    caixa.appendChild(toast);
+    setTimeout(function() {
+      if (toast.parentNode) toast.parentNode.removeChild(toast);
+    }, 6000);
+    return toast;
+  }
+
+  /* ---------- notificacao do navegador ---------- */
+  function mostrarNotificacaoSistema(titulo, texto, tel, somJaTocou) {
+    if (!window.Notification || Notification.permission !== 'granted') return false;
+    try {
+      var n = new Notification(titulo, {
+        body: texto || 'Nova mensagem',
+        icon: '/icon-192.png',
+        tag: tel || 'painel-whatsapp',
+        renotify: true,
+        silent: !!somJaTocou
+      });
+      n.onclick = function() {
+        abrirConversaNotificacao(tel);
+        n.close();
+      };
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /* ---------- titulo da aba: (3) Painel WhatsApp ---------- */
+  function contarNaoLidas(lista) {
+    var lidas = {};
+    try { if (typeof lidasConversas === 'function') lidas = lidasConversas() || {}; } catch (e) {}
+    var total = 0;
+    (lista || []).forEach(function(c) {
+      if (conversaAberta(c.telefone) && abaFocada()) return;
+      var ts = Array.isArray(c.clienteTs) ? c.clienteTs : [];
+      total += ts.filter(function(t) { return t > (lidas[c.telefone] || 0); }).length;
+    });
+    return total;
+  }
+  function atualizarTitulo(lista) {
+    if (Array.isArray(lista)) naoLidasTitulo = contarNaoLidas(lista);
+    if (!naoLidasTitulo) {
+      document.title = TITULO_ORIGINAL;
+      tituloPiscando = false;
+      return;
+    }
+    var base = '(' + (naoLidasTitulo > 99 ? '99+' : naoLidasTitulo) + ') Painel WhatsApp';
+    if (document.hidden && notificacaoLigada() && tituloPiscando) {
+      document.title = 'Nova mensagem • Painel WhatsApp';
+    } else {
+      document.title = base;
+    }
+  }
+  setInterval(function() {
+    tituloPiscando = !tituloPiscando;
+    atualizarTitulo();
+  }, 1000);
+  document.addEventListener('visibilitychange', function() { atualizarTitulo(); });
+  window.addEventListener('focus', function() { atualizarTitulo(); });
+  window.addEventListener('blur', function() { atualizarTitulo(); });
+
+  /* ---------- deteccao de mensagem nova de cliente ---------- */
+  function previaCliente(c) {
+    var m = c.ultimaCliente || (c.ultima && c.ultima.de === 'cliente' ? c.ultima : null);
+    return m && m.texto ? String(m.texto) : 'Nova mensagem';
+  }
+  function tipoIgnorado(c) {
+    var m = c.ultimaCliente || c.ultima;
+    return !!(m && ['reaction', 'system', 'unsupported', 'order', 'request_welcome'].indexOf(m.tipo) !== -1);
+  }
+  function processarNotificacoesPC(lista) {
+    if (!Array.isArray(lista)) return;
+    atualizarTitulo(lista);
+    var novas = [];
+    lista.forEach(function(c) {
+      var qtd = Array.isArray(c.clienteTs) ? c.clienteTs.length : (c.ultimaClienteTs ? 1 : 0);
+      var antes = contagemCliente[c.telefone];
+      contagemCliente[c.telefone] = qtd;
+      if (!baselineFeita) return;
+      if (antes === undefined) {
+        if (qtd > 0 && !tipoIgnorado(c)) novas.push({ c: c, qtd: qtd });
+      } else if (qtd > antes && !tipoIgnorado(c)) {
+        novas.push({ c: c, qtd: qtd - antes });
+      }
+    });
+    if (!baselineFeita) { baselineFeita = true; return; }
+    if (!novas.length || !notificacaoLigada()) return;
+
+    var lidas = {};
+    try { if (typeof lidasConversas === 'function') lidas = lidasConversas() || {}; } catch (e) {}
+    var focada = abaFocada();
+    var visiveis = novas.filter(function(item) {
+      var c = item.c;
+      var jaLida = c.ultimaClienteTs && (lidas[c.telefone] || 0) >= c.ultimaClienteTs;
+      if (conversaAberta(c.telefone) && focada && jaLida) return false;
+      return true;
+    });
+    if (!visiveis.length) return;
+
+    var soConversaAberta = visiveis.every(function(item) { return conversaAberta(item.c.telefone); });
+    var somTocou = tocarSomNotificacao(soConversaAberta && focada ? 0.05 : 0.14);
+    if (soConversaAberta && focada) return;
+
+    var totalMsgs = visiveis.reduce(function(s, item) { return s + item.qtd; }, 0);
+    if (visiveis.length === 1) {
+      var item = visiveis[0];
+      var titulo = item.c.nome || item.c.telefone;
+      var texto = previaCliente(item.c);
+      if (item.qtd > 1) texto = item.qtd + ' mensagens novas • ' + texto;
+      mostrarToast(titulo, texto, item.c.telefone);
+      if (!focada) mostrarNotificacaoSistema(titulo, texto, item.c.telefone, somTocou);
+    } else {
+      var recente = visiveis[visiveis.length - 1].c;
+      var tituloGrupo = totalMsgs + ' mensagens novas';
+      var textoGrupo = visiveis.map(function(item) { return item.c.nome || item.c.telefone; }).slice(0, 3).join(', ');
+      mostrarToast(tituloGrupo, textoGrupo, recente.telefone);
+      if (!focada) mostrarNotificacaoSistema(tituloGrupo, textoGrupo, recente.telefone, somTocou);
+    }
+  }
+  window.processarNotificacoesPC = processarNotificacoesPC;
+
+  /* ---------- configuracao (Configuracoes) ---------- */
+  function atualizarStatusNotificacaoPC() {
+    var caixa = document.getElementById('notifPcLigada');
+    if (caixa) caixa.checked = notificacaoLigada();
+    var status = document.getElementById('notifPcStatus');
+    var botao = document.getElementById('btnPermissaoNotifPC');
+    if (!status) return;
+    if (!notificacaoLigada()) {
+      status.textContent = 'Notificação no computador desligada. O contador de não lidas continua no título da aba.';
+    } else if (!window.Notification) {
+      status.textContent = 'Ligada: sonzinho e avisinho na tela funcionam. Este navegador não mostra aviso fora da aba.';
+    } else if (Notification.permission === 'granted') {
+      status.textContent = 'Ligada e permitida no navegador: sonzinho, avisinho na tela e aviso fora da aba, igual WhatsApp Web.';
+    } else if (Notification.permission === 'denied') {
+      status.textContent = 'Ligada, mas o navegador bloqueou o aviso fora da aba. Libere as notificações deste site nas configurações do navegador. O sonzinho e o avisinho na tela continuam.';
+    } else {
+      status.textContent = 'Ligada: sonzinho e avisinho na tela já funcionam. Falta só permitir o aviso fora da aba no botão abaixo.';
+    }
+    if (botao) {
+      botao.style.display = (!window.Notification || Notification.permission === 'granted') ? 'none' : '';
+    }
+  }
+  window.atualizarStatusNotificacaoPC = atualizarStatusNotificacaoPC;
+  window.alternarNotificacaoPC = function(caixa) {
+    try { localStorage.setItem('notificacaoPC', caixa && caixa.checked ? '1' : '0'); } catch (e) {}
+    destravarAudio();
+    atualizarStatusNotificacaoPC();
+    atualizarTitulo();
+  };
+  window.pedirPermissaoNotificacaoPC = async function() {
+    destravarAudio();
+    var feedback = document.getElementById('notifPcFeedback');
+    if (!window.Notification) {
+      if (feedback) feedback.textContent = 'Este navegador não mostra aviso fora da aba, mas o sonzinho e o avisinho na tela funcionam.';
+      atualizarStatusNotificacaoPC();
+      return;
+    }
+    try {
+      var permissao = await Notification.requestPermission();
+      if (feedback) {
+        feedback.textContent = permissao === 'granted'
+          ? 'Pronto! Agora o aviso aparece fora da aba também, igual WhatsApp Web.'
+          : 'Permissão não concedida. O sonzinho e o avisinho na tela continuam funcionando.';
+      }
+    } catch (e) {
+      if (feedback) feedback.textContent = 'Não consegui pedir a permissão agora. Tente de novo pelo botão.';
+    }
+    atualizarStatusNotificacaoPC();
+  };
+  window.testarNotificacaoPC = async function() {
+    destravarAudio();
+    if (window.Notification && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch (e) {}
+    }
+    var somTocou = tocarSomNotificacao(0.14);
+    mostrarToast('Teste de notificação', 'É assim que chega quando um cliente manda mensagem.', typeof atual !== 'undefined' ? atual : '');
+    var sistema = mostrarNotificacaoSistema('Teste de notificação', 'É assim que chega quando um cliente manda mensagem.', typeof atual !== 'undefined' ? atual : '', somTocou);
+    var feedback = document.getElementById('notifPcFeedback');
+    if (feedback) {
+      feedback.textContent = sistema
+        ? 'Teste enviado: sonzinho, avisinho na tela e aviso do navegador.'
+        : 'Teste feito: sonzinho e avisinho na tela. Pra aviso fora da aba, permita no botão acima.';
+    }
+    atualizarStatusNotificacaoPC();
+  };
+
+  /* ---------- botao Aguardando resposta (sem sino, sem sirene) ---------- */
   function criarBotao() {
     if (document.getElementById('btnAguardando')) return;
     var caixa = document.getElementById('filtroEtiqueta');
@@ -1820,7 +2089,7 @@ const SCRIPT_SINO = `<script>
     b.textContent = 'Aguardando resposta (0)';
     b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#dcf8c6;color:#14532d;border:1px solid #25d366;font-weight:bold;text-align:left';
     b.onclick = function() {
-      if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+      destravarAudio();
       if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
       atualizarSino();
     };
@@ -1828,35 +2097,18 @@ const SCRIPT_SINO = `<script>
   }
   function atualizarSino() {
     criarBotao();
+    atualizarStatusNotificacaoPC();
     var b = document.getElementById('btnAguardando');
     if (!b || typeof listaAtual === 'undefined') return;
+    if (window.__listaConversasCarregada) processarNotificacoesPC(listaAtual);
     var lista = listaAtual.filter(aguardando);
     var filtrando = typeof filtroAguardando !== 'undefined' && filtroAguardando;
     b.innerHTML = 'Aguardando resposta <span class="qtdAguardando">' + lista.length + '</span>' + (filtrando ? ' ✔️ filtrando' : '');
     b.style.background = filtrando ? '#16a34a' : (lista.length ? '#dcf8c6' : '#eef7f0');
     b.style.color = filtrando ? '#fff' : '#14532d';
     b.style.borderColor = lista.length ? '#25d366' : '#a7d7b5';
-    var novos = [];
-    lista.forEach(function(c) {
-      if (!primeiraVez && vistos[c.telefone] !== c.ultima.ts &&
-          (typeof atual === 'undefined' || atual !== c.telefone)) novos.push(c);
-      vistos[c.telefone] = c.ultima.ts;
-    });
-    primeiraVez = false;
-    lista.forEach(function(c){var chave=c.telefone+c.ultima.ts;if(Date.now()-c.ultima.ts>120000&&(!vistos[chave]||Date.now()-vistos[chave]>60000)){vistos[chave]=Date.now();try{tocarSirene()}catch(e){}}});
-    if (novos.length) {
-      tocarSino();
-      b.animate([
-        { transform: 'rotate(0deg)' }, { transform: 'rotate(-3deg)' },
-        { transform: 'rotate(3deg)' }, { transform: 'rotate(0deg)' }
-      ], { duration: 500, iterations: 3 });
-      if (window.Notification && Notification.permission === 'granted') {
-        novos.slice(0, 3).forEach(function(c) {
-          var n = new Notification('🔔 ' + c.nome, { body: c.ultima.texto, requireInteraction: true, tag: c.telefone });           n.onclick = function() { window.focus(); if (typeof abrir === 'function') abrir(c.telefone); n.close(); };
-        });
-      }
-    }
   }
+  atualizarStatusNotificacaoPC();
   setInterval(atualizarSino, 2000);
 })();
 <\/script>`;
@@ -4803,7 +5055,9 @@ app.get('/api/conversas', (req, res) => {
         if (m.de === 'eu') operador = (!m.operador || m.operador === 'Enzo') ? 'Guaraci Mariano' : m.operador;
       }
       const ultimaClienteTs = clienteTs.length ? clienteTs[clienteTs.length - 1] : null;
-      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaClienteTs, clienteTs, operador };
+      const msgsCliente = c.mensagens.filter(m => m.de === 'cliente');
+      const ultimaCliente = msgsCliente.length ? msgsCliente[msgsCliente.length - 1] : null;
+      return { telefone: c.telefone, nome: c.nome, ultima: c.mensagens[c.mensagens.length - 1] || null, ultimaCliente, ultimaClienteTs, clienteTs, operador };
     });
     lista.sort((a, b) => (b.ultima?.ts || 0) - (a.ultima?.ts || 0));
     cacheConversas = { ts: agora, json: JSON.stringify(lista), gz: null };
@@ -5510,8 +5764,18 @@ body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0
 #topoFunil h1{font-size:20px;margin:0;font-weight:600}
 #topoFunil button{padding:10px 16px;border:0;border-radius:999px;background:#fff;color:#b91c1c;cursor:pointer;font-weight:700;font-family:inherit}
 #topoFunil button:hover{background:#ffe4e6}
-#quadro{display:flex;gap:14px;padding:16px;overflow-x:auto;align-items:flex-start;height:calc(100vh - 66px)}
-.coluna{background:#f0f2f5;border:1px solid #d1d7db;border-radius:12px;width:272px;flex-shrink:0;display:flex;flex-direction:column;max-height:100%;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+#funilTriangulo{max-width:780px;margin:0 auto;padding:18px 16px 6px}
+#funilTriangulo h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
+#funilTriangulo .funilTotal{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
+.faixaFunil{display:grid;grid-template-columns:1fr 96px;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:2px 0;cursor:pointer;font-family:inherit}
+.faixaFunil .faixa{margin:0 auto;height:36px;display:flex;align-items:center;justify-content:center;padding:0 26px;color:#fff;font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;clip-path:polygon(2.5% 0,97.5% 0,100% 100%,0 100%);transition:filter .15s,transform .15s}
+.faixaFunil:hover .faixa,.faixaFunil:focus-visible .faixa{filter:brightness(1.12);transform:scale(1.015)}
+.faixaFunil .qtdFaixa{text-align:left;font-weight:800;color:#4a0d10;font-size:15px;white-space:nowrap}
+.faixaFunil .qtdFaixa small{font-weight:600;color:#8696a0;font-size:12.5px}
+.coluna.destaqueColuna{outline:3px solid #b91c1c;outline-offset:2px}
+@media(max-width:640px){#funilTriangulo{padding:14px 10px 2px}.faixaFunil{grid-template-columns:1fr 76px;gap:6px}.faixaFunil .faixa{height:32px;font-size:12px;padding:0 18px}.faixaFunil .qtdFaixa{font-size:13.5px}}
+#quadro{display:flex;gap:14px;padding:16px;overflow-x:auto;align-items:flex-start;min-height:420px}
+.coluna{background:#f0f2f5;border:1px solid #d1d7db;border-radius:12px;width:272px;flex-shrink:0;display:flex;flex-direction:column;max-height:72vh;box-shadow:0 1px 3px rgba(11,20,26,.08)}
 .coluna.sobre{outline:3px dashed #dc2626;outline-offset:-3px}
 .cabecalho{padding:13px 14px;font-weight:600;display:flex;align-items:center;gap:8px;border-bottom:1px solid #e9edef}
 .bolinha{width:14px;height:14px;border-radius:50%;flex-shrink:0}
@@ -5539,6 +5803,7 @@ ${CSS_BALAO}
 #btnEnviarFunil{padding:10px 18px;border:0;border-radius:999px;background:#dc2626;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
 </style></head><body>
 <div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil()">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
+<section id="funilTriangulo" aria-label="Funil em triângulo"></section>
 <div id="quadro"></div>
 <div id="modalChat"><div id="caixaChat"><div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
 <div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
@@ -5553,6 +5818,29 @@ async function carregarEtiquetasBancoFunil(){try{const d=await(await fetch('/api
 if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='';
+/* Funil em triangulo: faixas na ordem das etapas, largura diminuindo por
+   POSICAO (100% no topo ate 45% na ultima), mesmo se uma etapa tiver mais
+   gente que a de cima. O numero ao lado mostra a quantidade real. */
+function desenharTrianguloFunil(colunas,total){
+const el=document.getElementById('funilTriangulo');if(!el)return;
+const n=colunas.length;
+el.innerHTML='<h2>Funil de vendas</h2><p class="funilTotal">'+total+(total===1?' pessoa':' pessoas')+' no funil — toca numa faixa pra abrir a etapa</p>'+
+colunas.map(function(col,i){
+const largura=n>1?Math.round(100-(55*i/(n-1))):100;
+const qtd=col.clientes?col.clientes.length:0;
+const pct=total?Math.round(qtd*100/total):0;
+const textoEscuro=(col.cor==='#fdd835'||col.cor==='#b0bec5')?'color:#3e2723;':'';
+return '<button type="button" class="faixaFunil" data-idx="'+col.idx+'" onclick="irParaColunaFunil('+col.idx+')" title="Abrir a etapa '+esc(col.nome)+'">'
++'<span class="faixa" style="width:'+largura+'%;background:'+col.cor+';'+textoEscuro+'">'+esc(col.nome)+'</span>'
++'<span class="qtdFaixa">'+qtd+' <small>• '+pct+'%</small></span></button>'}).join('')}
+function irParaColunaFunil(idx){
+const col=document.querySelector('.coluna[data-idx="'+idx+'"]');if(!col)return;
+document.querySelectorAll('.coluna.destaqueColuna').forEach(function(c){c.classList.remove('destaqueColuna')});
+col.classList.add('destaqueColuna');
+setTimeout(function(){col.classList.remove('destaqueColuna')},1800);
+if(col.scrollIntoView)col.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'});
+const quadro=document.getElementById('quadro');
+if(quadro&&quadro.scrollTo)quadro.scrollTo({left:Math.max(0,col.offsetLeft-16),behavior:'smooth'})}
 async function carregarFunil(){if(arrastandoTel)return;await carregarEtiquetasBancoFunil();
 let lista;
 try{const r=await fetch('/api/conversas',{cache:'no-store'});lista=await r.json();
@@ -5563,11 +5851,17 @@ if(q&&!q.children.length)q.innerHTML='<div style="padding:18px;color:#c62828;fon
 return}
 const nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
 const ativas=lista.filter(function(c){return !arq[c.telefone]});
-const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#ccc'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
-document.getElementById('quadro').innerHTML=colunas.map(function(col){
-const clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx});
+const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
+colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
+desenharTrianguloFunil(colunas,ativas.length);
+const quadroEl=document.getElementById('quadro'),rolagemQuadro=quadroEl.scrollLeft,rolagensCartoes={};
+quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes');if(cx)rolagensCartoes[col.dataset.idx]=cx.scrollTop});
+quadroEl.innerHTML=colunas.map(function(col){
+const clientes=col.clientes;
 const cartoes=clientes.map(function(c){return '<div class="cartao" draggable="true" data-tel="'+c.telefone+'" onclick="abrirCliente(\\''+c.telefone+'\\')"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('');
 return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
+quadroEl.scrollLeft=rolagemQuadro;
+quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes');if(cx&&rolagensCartoes[col.dataset.idx])cx.scrollTop=rolagensCartoes[col.dataset.idx]});
 document.querySelectorAll('.cartao').forEach(function(el){el.addEventListener('dragstart',function(){arrastandoTel=el.dataset.tel;el.classList.add('arrastando')});
 el.addEventListener('dragend',function(){el.classList.remove('arrastando');arrastandoTel=''})});
 document.querySelectorAll('.coluna').forEach(function(col){
@@ -6058,6 +6352,13 @@ body.sem-conversa #msgs::after{content:'Selecione uma conversa';position:absolut
 #a1Painel .listaTopo{left:0;right:auto}
 /* ===== Abinhas laterais (desktop): fechar SO o menu Vivaz House / ficha =====
    A lista de conversas (#coluna) NUNCA fecha: fica sempre visivel no desktop. */
+#toastsNotifPC{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;flex-direction:column;gap:10px;max-width:min(360px,calc(100vw - 32px))}
+.toastNotifPC{background:#fff;color:#111b21;border-left:5px solid #25d366;border-radius:12px;box-shadow:0 10px 32px rgba(11,20,26,.32);padding:12px 38px 12px 14px;cursor:pointer;position:relative;animation:toastNotifPCEntra .25s ease}
+.toastNotifPC b{display:block;font-size:14.5px;margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toastNotifPC span{display:block;font-size:13.5px;color:#3b4a54;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toastNotifPC button{position:absolute;top:4px;right:6px;border:0;background:transparent;color:#8696a0;font-size:18px;line-height:1;cursor:pointer;padding:4px}
+@keyframes toastNotifPCEntra{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+#notifPcStatus{font-weight:600}
 #avisoTelaRestaurada{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);z-index:99998;background:#4a0d10;color:#fff;font-weight:700;font-size:14px;padding:10px 18px;border-radius:999px;box-shadow:0 8px 28px rgba(11,20,26,.35);opacity:0;transition:opacity .25s;pointer-events:none}
 body{touch-action:manipulation}
 /* Visual discreto: o botao mantem area de toque generosa (36x88), mas o
@@ -6310,6 +6611,15 @@ Oi, tudo bem?</div>
 <div id="assinaturaFeedback" class="fichaFeedback"></div>
 </div>
 
+<div class="cartaoTela"><h2>🔔 Notificação no computador</h2>
+<p>Quando um cliente mandar mensagem, o painel toca um sonzinho igual ao WhatsApp Web, mostra um avisinho no canto da tela e conta as não lidas no título da aba — mesmo se você estiver em outra aba ou em outra tela do painel.</p>
+<label class="roboLiga"><input type="checkbox" id="notifPcLigada" checked onchange="alternarNotificacaoPC(this)"> <span><b>Notificação no computador</b> — sonzinho, avisinho na tela e aviso do navegador quando chegar mensagem nova de cliente. Isto é separado da sirene de aguardando, que continua desligada.</span></label>
+<p id="notifPcStatus">Carregando o estado da notificação...</p>
+<p>Pra o aviso aparecer fora da aba do painel (igual WhatsApp Web), o navegador pede sua permissão uma vez. Toque no botão abaixo e depois em <b>Permitir</b> na janelinha do navegador. Se você já bloqueou antes, libere nas configurações do site no navegador.</p>
+<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px"><button class="botaoTela" id="btnPermissaoNotifPC" onclick="pedirPermissaoNotificacaoPC()">Permitir notificações no navegador</button>
+<button class="botaoTela secundario" id="btnTestarNotifPC" onclick="testarNotificacaoPC()">Testar notificação</button></div>
+<div id="notifPcFeedback" class="fichaFeedback"></div>
+</div>
 <div class="cartaoTela"><h2>💾 Backup do banco</h2>
 <p>Cópia de segurança de tudo: conversas, fichas, etiquetas, campanhas e configurações. Senhas e tokens <b>nunca</b> vão no arquivo.</p>
 <p>O painel gera um backup automático todo dia de madrugada e guarda os últimos 7 aqui dentro. Isso protege contra erro ou apagamento acidental. Pra proteger contra uma falha do Neon (onde o banco mora), <b>baixa o arquivo de tempos em tempos</b> e guarda no teu celular ou computador.</p>
@@ -6799,7 +7109,7 @@ lista=await r.json();
 if(r.status===401){location.href='/login';return}
 if(!r.ok||!Array.isArray(lista))throw new Error('resposta invalida');
 }finally{if(timer)clearTimeout(timer)}
-listaAtual=lista;atualizarBotoesFechadas();desenharLista(lista);
+listaAtual=lista;window.__listaConversasCarregada=true;if(typeof window.processarNotificacoesPC==='function')window.processarNotificacoesPC(lista);atualizarBotoesFechadas();desenharLista(lista);
 }catch(e){
 assinaturaLista='';
 const el=document.getElementById('lista');
@@ -6818,12 +7128,12 @@ if(filtroValor!=='todas'&&filtroValor!=='sem'&&cacheMapa[c.telefone]!==Number(fi
 if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
 if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
 return true});
-if(filtroAguardando)filtrada=filtrada.slice().sort(function(a,b){return (a.ultima?a.ultima.ts:0)-(b.ultima?b.ultima.ts:0)});
+filtrada=filtrada.slice().sort(function(a,b){const d=(b.ultima?b.ultima.ts:0)-(a.ultima?a.ultima.ts:0);return d||String(a.telefone).localeCompare(String(b.telefone))});
 const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+verFechadas+'|'+(filtroAguardando?'aguardando':'');
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;
 const visiveis=filtrada.slice(0,limiteLista);
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||''):'')+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(Array.isArray(c.clienteTs)?c.clienteTs.length:0)+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -6836,12 +7146,18 @@ const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&(lidasConversas()[c.telefone]||0)<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
 let relogios='';if(c.ultimaClienteTs){if(c.ultima&&c.ultima.de==='cliente'&&naoLida)relogios+='<div class="prazo parada cronometro" data-ts="'+c.ultimaClienteTs+'"></div>';
 relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>'}
-return '<div class="item" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
+return '<div class="item" data-telefone="'+esc(c.telefone)+'" onclick="abrir(\\''+c.telefone+'\\')"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
+let ancoraTelLista='',ancoraDeltaLista=0;
+if(rolagemLista>8){const itensAntes=elLista.querySelectorAll('.item[data-telefone]');
+for(let i=0;i<itensAntes.length;i++){const it=itensAntes[i];
+if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('data-telefone')||'';ancoraDeltaLista=rolagemLista-it.offsetTop;break}}}
 elLista.innerHTML=(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtrandoEtiqueta?'':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':'');
-elLista.scrollTop=rolagemLista;
+if(ancoraTelLista){const alvoLista=elLista.querySelector('.item[data-telefone="'+ancoraTelLista+'"]');
+elLista.scrollTop=alvoLista?Math.max(0,alvoLista.offsetTop+ancoraDeltaLista):rolagemLista}
+else elLista.scrollTop=rolagemLista;
 atualizarPrazos()}
 ${JS_BALAO}
 let assinaturaAtual='';
@@ -7043,7 +7359,7 @@ function atualizarRelogio(){const a=new Date();
 document.getElementById('relogioDigital').textContent=String(a.getHours()).padStart(2,'0')+':'+String(a.getMinutes()).padStart(2,'0')+':'+String(a.getSeconds()).padStart(2,'0');
 atualizarPrazos();verificarSirene()}
 atualizarRelogio();setInterval(atualizarRelogio,1000);
-setInterval(function(){if(document.hidden)return;carregarLista();if(atual)abrir(atual,false)},3000);
+setInterval(function(){carregarLista();if(atual&&!document.hidden)abrir(atual,false)},3000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden){carregarLista();if(atual)abrir(atual,false)}});
 document.getElementById('lista').addEventListener('scroll',function(){const el=document.getElementById('lista');if(el.scrollTop+el.clientHeight>el.scrollHeight-400&&limiteLista<totalFiltrada)mostrarMaisLista()});
 /* ===== Aplicativo instalável (PWA) ===== */
