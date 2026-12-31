@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-30-reacao-cliente-1';
+const VERSAO_PAINEL = '2026-12-30-backup-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -4909,6 +4909,229 @@ app.post('/api/assinatura', async (req, res) => {
   } catch (e) { semBanco = true; console.log('erro salvando assinatura', e.message); }
   res.json({ ok: true, ligada: assinaturaConfig.ligada, nome: assinaturaConfig.nome, semBanco: semBanco });
 });
+
+// ===== BACKUP DO BANCO =====
+// Exporta todas as tabelas do painel num JSON unico (sem segredos: chave
+// privada VAPID, tokens e senhas sao mascarados e nunca vao no arquivo).
+// Backup automatico diario guardado na tabela backups (ultimos 7), mais
+// download manual pra guardar fora do Neon. Restaurar exige digitar
+// RESTAURAR, e transacional e gera backup do estado atual antes.
+// So o Guaraci (login do painel) acessa qualquer rota daqui.
+const zlibBackup = require('zlib');
+const MARCA_SEGREDO_BACKUP = '[REMOVIDO DO BACKUP - segredo]';
+const PADRAO_SEGREDO_BACKUP = /token|secret|senha|password|private|privada|api[_-]?key|auth|p256dh/i;
+let gerandoBackup = false;
+function soGuaraciBackup(req, res) {
+  if (req.operador !== 'Guaraci Mariano' && operadorDoPedido(req) !== 'Guaraci Mariano') {
+    res.status(403).json({ erro: 'Só o Guaraci pode mexer nos backups.' });
+    return false;
+  }
+  return true;
+}
+function nomeSeguroBackup(nome) { return /^[a-z_][a-z0-9_]*$/.test(String(nome || '')); }
+function partesSPBackup(ts) {
+  const p = {};
+  for (const parte of new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date(ts)))
+    p[parte.type] = parte.value;
+  return p;
+}
+function nomeArquivoBackup(ts) {
+  const p = partesSPBackup(ts);
+  return 'backup-painel-' + p.year + '-' + p.month + '-' + p.day + '-' + p.hour + p.minute + '.json';
+}
+async function garantirTabelaBackups() {
+  await banco.query('CREATE TABLE IF NOT EXISTS backups (id SERIAL PRIMARY KEY, nome TEXT, tipo TEXT, criado_em BIGINT, tamanho INT, conteudo TEXT)');
+}
+function mascararLinhaBackup(tabela, linha, avisos) {
+  const copia = Object.assign({}, linha);
+  for (const coluna of Object.keys(copia)) {
+    const chaveConfig = (tabela === 'config' || tabela === 'push_config' || tabela === 'robo_config') &&
+      coluna === 'valor' && PADRAO_SEGREDO_BACKUP.test(String(copia.chave || ''));
+    const colunaSegredo = PADRAO_SEGREDO_BACKUP.test(coluna) && coluna !== 'wamid';
+    if ((chaveConfig || colunaSegredo) && copia[coluna] != null && copia[coluna] !== '') {
+      copia[coluna] = MARCA_SEGREDO_BACKUP;
+      avisos.add(tabela + '.' + coluna + ' mascarado por seguranca (segredo nao vai no arquivo)');
+    }
+  }
+  return copia;
+}
+async function gerarBackup(origem) {
+  if (!banco) throw new Error('Sem banco de dados conectado: nao ha o que exportar.');
+  const avisos = new Set();
+  const lista = await banco.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'backups' ORDER BY table_name");
+  const tabelas = {}, contagens = {};
+  for (const item of lista.rows) {
+    const nome = item.table_name;
+    if (!nomeSeguroBackup(nome)) continue;
+    const cols = await banco.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position", [nome]);
+    const dados = await banco.query('SELECT * FROM "' + nome + '"');
+    tabelas[nome] = {
+      colunas: cols.rows.map(c => c.column_name),
+      linhas: dados.rows.map(l => mascararLinhaBackup(nome, l, avisos))
+    };
+    contagens[nome] = dados.rows.length;
+  }
+  const agora = Date.now();
+  return {
+    formato: 'backup-painel-guaraci', versaoFormato: 1,
+    geradoEm: new Date(agora).toISOString(), geradoEmTs: agora,
+    versaoPainel: VERSAO_PAINEL, origem: origem || 'manual',
+    contagens: contagens, tabelas: tabelas,
+    avisos: [...avisos, 'Segredos (tokens, senhas, chave privada) nunca vao neste arquivo. Ao restaurar, os segredos atuais do servidor sao mantidos.']
+  };
+}
+async function guardarBackup(tipo, backup) {
+  await garantirTabelaBackups();
+  const texto = JSON.stringify(backup);
+  const conteudo = zlibBackup.gzipSync(Buffer.from(texto, 'utf8')).toString('base64');
+  const nome = nomeArquivoBackup(backup.geradoEmTs);
+  const r = await banco.query('INSERT INTO backups (nome, tipo, criado_em, tamanho, conteudo) VALUES ($1,$2,$3,$4,$5) RETURNING id',
+    [nome, tipo, backup.geradoEmTs, Buffer.byteLength(texto, 'utf8'), conteudo]);
+  const manter = tipo === 'automatico' ? 7 : 3;
+  await banco.query('DELETE FROM backups WHERE tipo = $1 AND id NOT IN (SELECT id FROM backups WHERE tipo = $1 ORDER BY criado_em DESC, id DESC LIMIT $2)', [tipo, manter]);
+  return { id: r.rows[0] && r.rows[0].id, nome: nome, tipo: tipo, criadoEm: backup.geradoEmTs, tamanho: Buffer.byteLength(texto, 'utf8') };
+}
+async function verificarBackupAutomatico(agora) {
+  if (!banco || gerandoBackup) return false;
+  const ts = agora || Date.now();
+  const p = partesSPBackup(ts);
+  if (Number(p.hour) < 3) return false; // madrugada; se dormiu, gera na primeira subida depois das 3h
+  gerandoBackup = true;
+  try {
+    await garantirTabelaBackups();
+    const r = await banco.query("SELECT criado_em FROM backups WHERE tipo = 'automatico' ORDER BY criado_em DESC LIMIT 1");
+    if (r.rows.length) {
+      const ultimo = partesSPBackup(Number(r.rows[0].criado_em));
+      if (ultimo.year === p.year && ultimo.month === p.month && ultimo.day === p.day) return false;
+    }
+    const backup = await gerarBackup('automatico');
+    await guardarBackup('automatico', backup);
+    console.log('backup automatico gerado:', nomeArquivoBackup(backup.geradoEmTs));
+    return true;
+  } catch (e) {
+    console.log('erro no backup automatico', e.message);
+    return false;
+  } finally { gerandoBackup = false; }
+}
+setTimeout(() => { verificarBackupAutomatico(); }, 15000).unref?.();
+setInterval(() => { verificarBackupAutomatico(); }, 60 * 60 * 1000).unref?.();
+app.get('/api/backup', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  if (!banco) return res.json({ semBanco: true, backups: [], ultimoAutomatico: null });
+  try {
+    await garantirTabelaBackups();
+    const r = await banco.query('SELECT id, nome, tipo, criado_em, tamanho FROM backups ORDER BY criado_em DESC, id DESC LIMIT 30');
+    const backups = r.rows.map(l => ({ id: l.id, nome: l.nome, tipo: l.tipo, criadoEm: Number(l.criado_em), tamanho: Number(l.tamanho) }));
+    res.json({ semBanco: false, backups: backups, ultimoAutomatico: backups.find(b => b.tipo === 'automatico') || null });
+  } catch (e) { res.status(400).json({ erro: 'Não consegui listar os backups: ' + e.message }); }
+});
+app.get('/api/backup/baixar', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  try {
+    const backup = await gerarBackup('manual');
+    try { await guardarBackup('manual', backup); } catch (e) { console.log('erro guardando copia do backup manual', e.message); }
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="' + nomeArquivoBackup(backup.geradoEmTs) + '"');
+    res.set('Cache-Control', 'no-store');
+    res.send(JSON.stringify(backup, null, 2));
+  } catch (e) { res.status(400).json({ erro: 'Não consegui gerar o backup: ' + e.message }); }
+});
+app.get('/api/backup/:id/baixar', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  try {
+    await garantirTabelaBackups();
+    const r = await banco.query('SELECT nome, conteudo FROM backups WHERE id = $1', [Number(req.params.id)]);
+    if (!r.rows.length) return res.status(404).json({ erro: 'Backup não encontrado.' });
+    const texto = zlibBackup.gunzipSync(Buffer.from(r.rows[0].conteudo, 'base64')).toString('utf8');
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="' + String(r.rows[0].nome || 'backup-painel.json').replace(/[^a-zA-Z0-9._-]/g, '') + '"');
+    res.set('Cache-Control', 'no-store');
+    res.send(texto);
+  } catch (e) { res.status(400).json({ erro: 'Não consegui baixar esse backup: ' + e.message }); }
+});
+app.post('/api/backup/:id/excluir', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  try {
+    await garantirTabelaBackups();
+    await banco.query('DELETE FROM backups WHERE id = $1', [Number(req.params.id)]);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ erro: 'Não consegui excluir: ' + e.message }); }
+});
+async function restaurarBackup(backup) {
+  if (!backup || backup.formato !== 'backup-painel-guaraci' || !backup.tabelas || typeof backup.tabelas !== 'object')
+    throw new Error('Esse arquivo não é um backup do painel.');
+  const cliente = await banco.connect();
+  try {
+    await cliente.query('BEGIN');
+    const existentes = await cliente.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'backups'");
+    const permitidas = new Set(existentes.rows.map(l => l.table_name).filter(nomeSeguroBackup));
+    const segredosPreservados = {};
+    for (const nome of ['config', 'push_config', 'robo_config']) {
+      if (!permitidas.has(nome)) continue;
+      const r = await cliente.query('SELECT chave, valor FROM "' + nome + '"');
+      segredosPreservados[nome] = r.rows.filter(l => PADRAO_SEGREDO_BACKUP.test(String(l.chave || '')));
+    }
+    const restauradas = {};
+    for (const nome of Object.keys(backup.tabelas)) {
+      if (!nomeSeguroBackup(nome) || !permitidas.has(nome)) continue;
+      const cols = await cliente.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position", [nome]);
+      const colunasBanco = cols.rows.map(c => c.column_name).filter(nomeSeguroBackup);
+      const linhas = Array.isArray(backup.tabelas[nome].linhas) ? backup.tabelas[nome].linhas : [];
+      await cliente.query('DELETE FROM "' + nome + '"');
+      let inseridas = 0;
+      for (const linha of linhas) {
+        if (!linha || typeof linha !== 'object') continue;
+        if (Object.values(linha).includes(MARCA_SEGREDO_BACKUP) &&
+            (nome === 'push_subs' || PADRAO_SEGREDO_BACKUP.test(String(linha.chave || '')))) continue;
+        const colunas = colunasBanco.filter(c => Object.prototype.hasOwnProperty.call(linha, c));
+        if (!colunas.length) continue;
+        const valores = colunas.map(c => {
+          const v = linha[c];
+          if (v === MARCA_SEGREDO_BACKUP) return null;
+          return v != null && typeof v === 'object' ? JSON.stringify(v) : v;
+        });
+        await cliente.query('INSERT INTO "' + nome + '" (' + colunas.map(c => '"' + c + '"').join(',') + ') VALUES (' +
+          colunas.map((c, i) => '$' + (i + 1)).join(',') + ')', valores);
+        inseridas++;
+      }
+      for (const segredo of (segredosPreservados[nome] || []))
+        await cliente.query('INSERT INTO "' + nome + '" (chave, valor) VALUES ($1,$2) ON CONFLICT (chave) DO UPDATE SET valor = $2', [segredo.chave, segredo.valor]);
+      if (colunasBanco.includes('id'))
+        await cliente.query("SELECT setval(pg_get_serial_sequence($1, 'id'), COALESCE((SELECT MAX(id) FROM \"" + nome + "\"), 1))", [nome]).catch(() => {});
+      restauradas[nome] = inseridas;
+    }
+    await cliente.query('COMMIT');
+    return restauradas;
+  } catch (e) {
+    try { await cliente.query('ROLLBACK'); } catch (e2) {}
+    throw e;
+  } finally { cliente.release(); }
+}
+app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200mb' }), async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  if (String(req.headers['x-confirmacao-restaurar'] || '') !== 'RESTAURAR')
+    return res.status(400).json({ erro: 'Confirmação faltando: digita RESTAURAR pra continuar.' });
+  if (!banco) return res.status(400).json({ erro: 'Sem banco de dados conectado.' });
+  let backup;
+  try { backup = JSON.parse(String(req.body || '')); }
+  catch (e) { return res.status(400).json({ erro: 'Arquivo inválido: não consegui ler o backup.' }); }
+  try {
+    const antes = await gerarBackup('antes-de-restaurar');
+    await guardarBackup('pre-restauracao', antes);
+    const restauradas = await restaurarBackup(backup);
+    // Recarrega a memoria do painel a partir do banco restaurado.
+    conversas.clear(); mensagensPorWamid.clear(); cacheConversas = { ts: 0, json: '', gz: null };
+    fichasContatos.clear(); promessaFichas = null;
+    roboEstados.clear(); promessaRobo = null;
+    campanhasMem.clear(); campanhaPorWamid.clear(); optoutMem.clear(); promessaCampanhas = null;
+    promessaAssinatura = null;
+    await carregarBanco();
+    res.json({ ok: true, restauradas: restauradas, backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
+  } catch (e) {
+    res.status(400).json({ erro: 'Não restaurei nada (o banco ficou como estava): ' + e.message });
+  }
+});
+// ===== FIM BACKUP DO BANCO =====
 app.post('/api/enviar', async (req, res) => {
   const c = pegarConversa(req.body.telefone);
   await garantirAssinatura();
@@ -5987,6 +6210,24 @@ Oi, tudo bem?</div>
 <div style="margin-top:14px"><button class="botaoTela" id="btnSalvarAssinatura" onclick="salvarAssinatura()">Salvar assinatura</button></div>
 <div id="assinaturaFeedback" class="fichaFeedback"></div>
 </div>
+
+<div class="cartaoTela"><h2>💾 Backup do banco</h2>
+<p>Cópia de segurança de tudo: conversas, fichas, etiquetas, campanhas e configurações. Senhas e tokens <b>nunca</b> vão no arquivo.</p>
+<p>O painel gera um backup automático todo dia de madrugada e guarda os últimos 7 aqui dentro. Isso protege contra erro ou apagamento acidental. Pra proteger contra uma falha do Neon (onde o banco mora), <b>baixa o arquivo de tempos em tempos</b> e guarda no teu celular ou computador.</p>
+<div id="backupUltimo" style="margin:10px 0;color:#3b4a54">Carregando backups...</div>
+<div style="margin:12px 0"><button class="botaoTela" id="btnBaixarBackup" onclick="baixarBackupAgora()">⬇️ Baixar backup agora</button></div>
+<div id="backupLista"></div>
+<div style="border-top:1px solid #e5e7eb;margin-top:16px;padding-top:14px">
+<h3 style="margin:0 0 8px">Restaurar um backup</h3>
+<p style="color:#b3261e"><b>Cuidado:</b> restaurar troca os dados atuais pelos do arquivo. Antes de restaurar, o painel guarda sozinho uma cópia do estado atual.</p>
+<input type="file" id="arquivoRestaurar" accept=".json,application/json" onchange="selecionarArquivoRestaurar(this)">
+<div id="backupRestaurarInfo" style="margin:10px 0;color:#3b4a54"></div>
+<label class="roboRotulo" for="confirmacaoRestaurar">Pra confirmar, digita RESTAURAR</label>
+<input id="confirmacaoRestaurar" class="campoRobo" autocomplete="off" autocapitalize="characters" placeholder="RESTAURAR" oninput="atualizarBotaoRestaurar()">
+<div style="margin-top:12px"><button class="botaoTela" id="btnRestaurarBackup" onclick="confirmarRestaurarBackup()" disabled>♻️ Restaurar este backup</button></div>
+</div>
+<div id="backupFeedback" class="fichaFeedback"></div>
+</div>
 <div class="cartaoTela"><h2>Conta</h2>
 <div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#b91c1c;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#c81e1e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
 <div id="qualidadeNumero">Qualidade do número: carregando...</div>
@@ -6668,7 +6909,7 @@ function mostrarTela(nome) {
   if (nome === 'contatos') carregarContatosPlataforma();
   if (nome === 'relatorios') renderizarRelatorios();
   if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
-  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); }
+  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); carregarBackup(); }
   try {
     if (window.location.hash !== '#/' + nome)
       window.history.pushState(null, '', '#/' + nome);
@@ -7369,6 +7610,149 @@ async function salvarAssinatura() {
     if (f) { f.textContent = '⚠️ Não salvou: ' + e.message; f.className = 'fichaFeedback erro'; }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Salvar assinatura'; }
+  }
+}
+
+let arquivoBackupRestaurar = null;
+function formatarTamanhoBackup(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1).replace('.', ',') + ' KB';
+  return (n / (1024 * 1024)).toFixed(1).replace('.', ',') + ' MB';
+}
+function formatarDataBackup(ts) {
+  try { return new Date(Number(ts)).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }); }
+  catch (e) { return new Date(Number(ts)).toLocaleString('pt-BR'); }
+}
+function rotuloTipoBackup(tipo) {
+  if (tipo === 'automatico') return '🤖 Automático';
+  if (tipo === 'pre-restauracao') return '🛟 Antes de restaurar';
+  return '👆 Manual';
+}
+async function carregarBackup() {
+  const ultimo = document.getElementById('backupUltimo');
+  const lista = document.getElementById('backupLista');
+  if (!ultimo || !lista) return;
+  try {
+    const r = await fetch('/api/backup', { cache: 'no-store' });
+    const d = await r.json();
+    if (r.status === 401) { location.href = '/login'; return; }
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao carregar');
+    if (d.semBanco) { ultimo.textContent = '⚠️ Sem banco de dados conectado.'; lista.innerHTML = ''; return; }
+    ultimo.innerHTML = d.ultimoAutomatico
+      ? 'Último backup automático: <b>' + esc(formatarDataBackup(d.ultimoAutomatico.criadoEm)) + '</b> (' + esc(formatarTamanhoBackup(d.ultimoAutomatico.tamanho)) + ')'
+      : 'Ainda não há backup automático. Ele é gerado de madrugada, ou na primeira abertura do dia.';
+    if (!d.backups.length) { lista.innerHTML = '<p>Nenhum backup guardado ainda. Toca em <b>Baixar backup agora</b> pra gerar o primeiro.</p>'; return; }
+    lista.innerHTML = '<div class="roboRotulo">Backups guardados no painel</div>' + d.backups.map(function(b) {
+      return '<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;margin-bottom:8px;flex-wrap:wrap">' +
+        '<div style="min-width:0"><b>' + esc(rotuloTipoBackup(b.tipo)) + '</b><br><span style="color:#667781;font-size:13px">' + esc(formatarDataBackup(b.criadoEm)) + ' • ' + esc(formatarTamanhoBackup(b.tamanho)) + '</span></div>' +
+        '<div style="display:flex;gap:8px"><button class="botaoTela secundario" onclick="baixarBackupGuardado(' + Number(b.id) + ')">⬇️ Baixar</button>' +
+        '<button class="botaoTela secundario" onclick="excluirBackupGuardado(' + Number(b.id) + ')">Excluir</button></div></div>';
+    }).join('');
+  } catch (e) {
+    ultimo.textContent = '⚠️ Não consegui carregar os backups: ' + e.message;
+  }
+}
+async function baixarArquivoBackup(url, nomePadrao) {
+  const r = await fetch(url, { cache: 'no-store' });
+  if (r.status === 401) { location.href = '/login'; throw new Error('sem login'); }
+  if (!r.ok) { const d = await r.json().catch(function() { return {}; }); throw new Error(d.erro || 'erro ao baixar'); }
+  const cab = r.headers.get('Content-Disposition') || '';
+  const m = cab.match(/filename="([^"]+)"/);
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = m ? m[1] : nomePadrao;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 4000);
+}
+async function baixarBackupAgora() {
+  const btn = document.getElementById('btnBaixarBackup');
+  const f = document.getElementById('backupFeedback');
+  if (btn) { btn.disabled = true; btn.textContent = 'Gerando backup...'; }
+  try {
+    await baixarArquivoBackup('/api/backup/baixar', 'backup-painel.json');
+    if (f) { f.textContent = '✅ Backup baixado. Guarda esse arquivo fora do painel (celular ou computador).'; f.className = 'fichaFeedback ok'; }
+    carregarBackup();
+  } catch (e) {
+    if (f) { f.textContent = '⚠️ Não consegui baixar: ' + e.message; f.className = 'fichaFeedback erro'; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '⬇️ Baixar backup agora'; }
+  }
+}
+async function baixarBackupGuardado(id) {
+  const f = document.getElementById('backupFeedback');
+  try {
+    await baixarArquivoBackup('/api/backup/' + id + '/baixar', 'backup-painel.json');
+    if (f) { f.textContent = '✅ Backup baixado.'; f.className = 'fichaFeedback ok'; }
+  } catch (e) {
+    if (f) { f.textContent = '⚠️ Não consegui baixar: ' + e.message; f.className = 'fichaFeedback erro'; }
+  }
+}
+async function excluirBackupGuardado(id) {
+  if (!confirm('Excluir esse backup guardado? Isso não apaga conversa nenhuma, só a cópia de segurança.')) return;
+  const f = document.getElementById('backupFeedback');
+  try {
+    const r = await fetch('/api/backup/' + id + '/excluir', { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao excluir');
+    if (f) { f.textContent = '🗑️ Backup excluído.'; f.className = 'fichaFeedback ok'; }
+    carregarBackup();
+  } catch (e) {
+    if (f) { f.textContent = '⚠️ Não consegui excluir: ' + e.message; f.className = 'fichaFeedback erro'; }
+  }
+}
+function atualizarBotaoRestaurar() {
+  const btn = document.getElementById('btnRestaurarBackup');
+  const campo = document.getElementById('confirmacaoRestaurar');
+  if (btn) btn.disabled = !(arquivoBackupRestaurar && campo && campo.value.trim() === 'RESTAURAR');
+}
+async function selecionarArquivoRestaurar(input) {
+  const info = document.getElementById('backupRestaurarInfo');
+  arquivoBackupRestaurar = null;
+  atualizarBotaoRestaurar();
+  const arquivo = input && input.files && input.files[0];
+  if (!arquivo) { if (info) info.textContent = ''; return; }
+  try {
+    const texto = await arquivo.text();
+    const dados = JSON.parse(texto);
+    if (!dados || dados.formato !== 'backup-painel-guaraci' || !dados.tabelas)
+      throw new Error('esse arquivo não é um backup do painel');
+    arquivoBackupRestaurar = { texto: texto, dados: dados };
+    const contagens = dados.contagens || {};
+    const resumo = Object.keys(contagens).sort().map(function(t) { return t + ': ' + contagens[t]; }).join(' • ');
+    if (info) info.innerHTML = 'Arquivo: <b>' + esc(arquivo.name) + '</b><br>Gerado em: <b>' +
+      esc(formatarDataBackup(dados.geradoEmTs || Date.parse(dados.geradoEm))) + '</b><br>' + esc(resumo) +
+      '<br>Se estiver certo, digita <b>RESTAURAR</b> aqui embaixo e toca no botão.';
+  } catch (e) {
+    if (info) info.textContent = '⚠️ Não consegui ler esse arquivo: ' + e.message;
+  }
+  atualizarBotaoRestaurar();
+}
+async function confirmarRestaurarBackup() {
+  if (!arquivoBackupRestaurar) return;
+  const campo = document.getElementById('confirmacaoRestaurar');
+  if (!campo || campo.value.trim() !== 'RESTAURAR') return;
+  if (!confirm('Tem certeza? Os dados atuais serão trocados pelos do arquivo. Uma cópia do estado atual fica guardada antes.')) return;
+  const btn = document.getElementById('btnRestaurarBackup');
+  const f = document.getElementById('backupFeedback');
+  if (btn) { btn.disabled = true; btn.textContent = 'Restaurando...'; }
+  try {
+    const r = await fetch('/api/backup/restaurar', { method: 'POST',
+      headers: { 'Content-Type': 'text/plain', 'X-Confirmacao-Restaurar': 'RESTAURAR' },
+      body: arquivoBackupRestaurar.texto });
+    const d = await r.json();
+    if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao restaurar');
+    if (f) { f.textContent = '✅ Backup restaurado! A cópia do estado anterior ficou guardada na lista. Fecha e abre o aplicativo pra ver tudo atualizado.'; f.className = 'fichaFeedback ok'; }
+    campo.value = ''; arquivoBackupRestaurar = null;
+    const info = document.getElementById('backupRestaurarInfo');
+    if (info) info.textContent = '';
+    carregarBackup();
+  } catch (e) {
+    if (f) { f.textContent = '⚠️ ' + e.message; f.className = 'fichaFeedback erro'; }
+  } finally {
+    if (btn) btn.textContent = '♻️ Restaurar este backup';
+    atualizarBotaoRestaurar();
   }
 }
 function pintarRoboFicha() {
