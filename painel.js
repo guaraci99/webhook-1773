@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-ficha-manual-1';
+const VERSAO_PAINEL = '2026-12-31-aguardando-verde-1';
 app.disable('etag');
 // HTML do painel e dados de conversa NUNCA podem vir de cache: sem isso o
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
@@ -1818,7 +1818,7 @@ const SCRIPT_SINO = `<script>
     var b = document.createElement('button');
     b.id = 'btnAguardando';
     b.textContent = '🔔 Aguardando resposta (0)';
-    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#fff;color:#333;border:1px solid #d1d7db;font-weight:bold;text-align:left';
+    b.style.cssText = 'width:100%;box-sizing:border-box;margin-bottom:8px;background:#dcf8c6;color:#14532d;border:1px solid #25d366;font-weight:bold;text-align:left';
     b.onclick = function() {
       if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
       if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
@@ -1832,10 +1832,10 @@ const SCRIPT_SINO = `<script>
     if (!b || typeof listaAtual === 'undefined') return;
     var lista = listaAtual.filter(aguardando);
     var filtrando = typeof filtroAguardando !== 'undefined' && filtroAguardando;
-    b.textContent = '🔔 Aguardando resposta (' + lista.length + ')' + (filtrando ? ' ✔️ filtrando' : '');
-    b.style.background = filtrando ? '#e8a13a' : (lista.length ? '#fff8e6' : '#fff');
-    b.style.color = filtrando ? '#fff' : '#333';
-    b.style.borderColor = lista.length ? '#e8a13a' : '#d1d7db';
+    b.innerHTML = '🔔 Aguardando resposta <span class="qtdAguardando">' + lista.length + '</span>' + (filtrando ? ' ✔️ filtrando' : '');
+    b.style.background = filtrando ? '#16a34a' : (lista.length ? '#dcf8c6' : '#eef7f0');
+    b.style.color = filtrando ? '#fff' : '#14532d';
+    b.style.borderColor = lista.length ? '#25d366' : '#a7d7b5';
     var novos = [];
     lista.forEach(function(c) {
       if (!primeiraVez && vistos[c.telefone] !== c.ultima.ts &&
@@ -2014,7 +2014,7 @@ app.use((req, res, next) => {
 const SCRIPT_ALERTA2MIN = `<script>
 (function() {
   var estilo = document.createElement('style');
-  estilo.textContent = '.alerta2min{background:#fffaf0!important;box-shadow:inset 3px 0 0 #e8a13a}';
+  estilo.textContent = '.alerta2min{background:#f0fdf4!important;box-shadow:inset 3px 0 0 #22c55e}';
   document.head.appendChild(estilo);
   function tempoHumanoEspera(seg) {
     var min = Math.floor(seg / 60);
@@ -2050,7 +2050,7 @@ const SCRIPT_ALERTA2MIN = `<script>
       if (!cron) {
         cron = document.createElement('div');
         cron.className = 'cronometroEspera';
-        cron.style.cssText = 'font-weight:600;font-size:12.5px;margin-top:2px;color:#b26a00';
+        cron.style.cssText = 'font-weight:600;font-size:12.5px;margin-top:2px;color:#15803d';
         (el.children[1] || el).appendChild(cron);
       }
       var seg = Math.max(0, Math.floor((Date.now() - c.ultima.ts) / 1000));
@@ -5611,7 +5611,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #listaFiltro,#listaFiltroSub10{margin-top:6px}
 #busca{width:100%;box-sizing:border-box;margin-top:10px;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:11px 14px;font-size:14px}
 #busca:focus{background:#fff;border-color:#dc2626;outline:none}
-#btnAguardando{width:100%;box-sizing:border-box;border:1px solid #f3c2c2!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
+#btnAguardando{width:100%;box-sizing:border-box;background:#dcf8c6;color:#14532d;border:1px solid #25d366!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
+.qtdAguardando{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;margin-left:4px;border-radius:999px;background:#16a34a;color:#fff;font-size:13px;font-weight:800;vertical-align:middle}
 #qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
 #coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:8px 14px!important;gap:8px!important;background:#fff}
 #btnAbertas,#btnFechadas{padding:8px 6px!important;font-size:13px!important;border-radius:999px!important;letter-spacing:.2px}
@@ -5628,7 +5629,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .naoLida{min-width:21px;height:21px;padding:0 6px;border-radius:999px;background:#e53935;color:#fff;font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:5px;margin-left:6px;box-shadow:0 0 0 3px #ffe4e6}
 .sirene{font-size:22px;flex-shrink:0;animation:piscar .5s infinite alternate}
 @keyframes piscar{from{opacity:1;transform:scale(1)}to{opacity:.2;transform:scale(1.25)}}
-.prazo{font-size:12px;font-weight:600;margin-top:3px}.parada{color:#e65100}.falta{color:#b91c1c}.vencido{color:#c62828}
+.prazo{font-size:12px;font-weight:600;margin-top:3px}.parada{color:#15803d}.falta{color:#b91c1c}.vencido{color:#c62828}
 .etiqueta{display:inline-block;color:#fff;font-size:11px;font-weight:700;padding:2px 9px;border-radius:999px;margin-top:5px;letter-spacing:.2px}
 #msgs{flex:1;overflow-y:auto;overflow-x:hidden;padding:20px 7% 14px;display:flex;flex-direction:column;background-color:#efeae2;background-image:url("https://static.whatsapp.net/rsrc.php/v4/yl/r/gi_DckOUM5a.png");background-repeat:repeat;background-size:412px}
 #msgs>.balao:first-child{margin-top:auto}
@@ -5815,7 +5816,7 @@ body{height:100dvh;max-width:100vw;overflow-x:hidden}
 .itemMenu svg{width:22px;height:22px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .itemMenu:hover{background:rgba(255,255,255,.08);color:#fff}
 .itemMenu.ativo{background:rgba(255,255,255,.13);color:#fff;box-shadow:inset 3px 0 0 var(--vh-dourado)}
-.badgeMenu{display:none;margin-left:auto;background:#ef4444;color:#ffffff;border-radius:999px;min-width:22px;height:22px;padding:0 6px;font-size:12px;font-weight:800;align-items:center;justify-content:center}
+.badgeMenu{display:none;margin-left:auto;background:#16a34a;color:#ffffff;border-radius:999px;min-width:22px;height:22px;padding:0 6px;font-size:12px;font-weight:800;align-items:center;justify-content:center}
 .menuRodape{margin-top:auto;padding:12px 8px 2px;border-top:1px solid rgba(255,255,255,.14);font-size:12px;color:#e7b4b8;line-height:1.5}
 .menuRodape b{color:#fff}
 #coluna{width:350px;max-width:none}
@@ -6012,14 +6013,14 @@ textarea.campoRobo{resize:vertical;line-height:1.45}
 .modeloTotal{font-weight:800;color:var(--vh-verde);font-size:16px;min-width:34px;text-align:right}
 .linhaAguardando{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;background:#fff;color:#111b21;text-align:left;padding:11px 8px;border-bottom:1px solid #e9edef;border-radius:0;font-weight:400}
 .linhaAguardando:hover{background:#f5f6f6}
-.esperaAguardando{margin-left:auto;color:#b3261e;font-weight:700;font-size:13.5px;white-space:nowrap}
+.esperaAguardando{margin-left:auto;color:#15803d;font-weight:700;font-size:13.5px;white-space:nowrap}
 .qualidadeRelatorio{font-size:17px;font-weight:700;color:var(--vh-verde);line-height:1.5}
 .qualidadeDetalhe{color:#667781;font-size:13.5px;margin-top:3px;line-height:1.5}
 .listaDefinicoes{margin:0;padding-left:20px;color:#54656f;font-size:14px;line-height:1.65}
 /* ===== Acabamento 30/12: lista livre, espera discreta, estado vazio limpo ===== */
-.pontoEspera{width:10px;height:10px;border-radius:50%;background:#e8a13a;flex-shrink:0;margin-top:8px;margin-left:6px}
-.esperaAguardando{color:#b26a00!important;font-weight:600!important}
-#btnAguardando{border-color:#ecd9ae!important;padding:8px 12px!important;font-size:13px!important;margin-bottom:8px!important}
+.pontoEspera{width:10px;height:10px;border-radius:50%;background:#16a34a;flex-shrink:0;margin-top:8px;margin-left:6px}
+.esperaAguardando{color:#15803d!important;font-weight:600!important}
+#btnAguardando{border-color:#25d366!important;padding:8px 12px!important;font-size:13px!important;margin-bottom:8px!important}
 #filtroEtiqueta{padding:10px 12px 8px!important}
 #filtroBtn,#filtroSub10Btn{padding:8px 12px!important;font-size:13.5px!important}
 #busca{margin-top:8px!important;padding:9px 12px!important}
