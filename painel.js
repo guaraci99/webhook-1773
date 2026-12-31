@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-botoes-etiqueta-1';
+const VERSAO_PAINEL = '2026-12-31-aberta-fechada-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -9512,6 +9512,10 @@ app.post('/webhook', (req, res) => {
       if (!ehAvisoSistema && !ehOptoutCampanha(texto))
         acompanharFundo(notificarPushCliente({ id: msg.id, telefone: telCliente,
           nome: (contato && contato.profile && contato.profile.name) || conversa.nome, texto, tipo: msg.type }));
+      // Mensagem de verdade do cliente: conversa fechada reabre sozinha.
+      if (!ehAvisoSistema)
+        acompanharFundo(reabrirConversaPorMensagemCliente(telCliente, tsCliente)
+          .catch(e => console.log('erro reabrindo conversa por mensagem do cliente', e.message)));
       } catch (e) { console.log('erro no webhook (item ignorado)', e.message); }
     }
   } catch (e) { console.log('erro no webhook', e.message); }
@@ -11939,6 +11943,30 @@ async function lerItensEstadoConfig(chave, tipo) {
   }
   return itensEstadoDe(bruto, tipo);
 }
+// Mensagem nova do cliente reabre a conversa fechada sozinha (pedido
+// do Guaraci): grava lapide fechada:false com carimbo novo, mantendo
+// tarefa/quando. Mensagem velha atrasada (ts anterior ao fechamento)
+// nao reabre. Sem banco, a tela ja reabre pelo nao-lida.
+async function reabrirConversaPorMensagemCliente(tel, tsMensagem) {
+  if (!banco) return false;
+  const telefone = String(tel || '').replace(/\D/g, '');
+  if (!/^\d{10,15}$/.test(telefone)) return false;
+  return comTravaEstado('fechadasConversas', async () => {
+    const itens = await lerItensEstadoConfig('fechadasConversas', 'fechadas');
+    const item = itens[telefone];
+    if (!item || !item.fechada) return false;
+    const ts = Number(tsMensagem) || 0;
+    if (ts && item.atualizadoEm && ts < item.atualizadoEm) return false;
+    itens[telefone] = { fechada: false, tarefa: item.tarefa || '',
+      quando: item.quando || null, atualizadoEm: Date.now(),
+      origem: 'mensagem-cliente' };
+    await banco.query(
+      "INSERT INTO config (chave, valor) VALUES ('fechadasConversas',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+      [JSON.stringify({ versao: 2, itens: itens })]);
+    cacheMapaFechadas = { ts: 0, mapa: null };
+    return true;
+  });
+}
 async function rotaEstadoConversas(req, res, chave, tipo, extras) {
   if (!banco) {
     if (req.method === 'GET')
@@ -13919,8 +13947,6 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 /* ===== Etiqueta discreta ao lado do nome, no topo da conversa ===== */
 #caixaEtiquetaTopo{position:relative;order:3;flex-shrink:1;min-width:0}
 #colunaEtiquetaTopo{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
-#btnArquivarTopo{background:transparent;color:#667781;border:1px solid #d1d7db;padding:2px 9px!important;border-radius:999px;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap}
-#btnArquivarTopo:hover{background:#e9edef;color:#3b4a54}
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
@@ -14010,7 +14036,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 </div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button type="button" id="btnAbertas" onclick="alternarVerFechadas(false)" style="background:#c81e1e;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button type="button" id="btnFechadas" onclick="alternarVerFechadas(true)" style="background:#999;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button><button type="button" id="btnSemEtiqueta" onclick="escolherFiltro('sem')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Sem etiqueta</button><button type="button" id="btnComEtiqueta" onclick="escolherFiltro('com')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Com etiqueta</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><button type="button" id="btnArquivarTopo" onclick="alternarArquivar()" style="display:none">🗄️ Arquivar</button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
 </div>
 <div id="acoesConversaMobile" aria-label="Ações da conversa"><span id="timer24hMobile" title="Janela de 24h">⏳ 24h: --:--:--</span><button type="button" id="btnArquivarMobile" onclick="alternarArquivar()">🗄️ Arquivar</button><button type="button" id="btnFecharMobile" onclick="abrirFecharConversa()">🔒 Fechar conversa</button><button type="button" id="btnFichaConversaMobile" onclick="alternarFichaMobile()">👤 Ficha</button></div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
@@ -14657,10 +14683,12 @@ function atualizarBtnFechar(){const f=atual?cacheFechadas[atual]:null,b=document
 b.style.display=atual?'':'none';b.textContent=f&&f.fechada?'🔓 Reabrir conversa':'🔒 Fechar conversa';
 b.style.background=f&&f.fechada?'#c81e1e':'#e53935';
 const bt=document.getElementById('btnConcluirTarefa');bt.style.display=f&&f.tarefa?'':'none';
+const bff=document.getElementById('btnFecharFicha');if(bff){bff.textContent=f&&f.fechada?'🔓 Reabrir conversa':'🔒 Fechar conversa';bff.style.background=f&&f.fechada?'#c81e1e':'#e53935'}
+const sv=document.getElementById('fichaSituacaoValor');if(sv&&atual)sv.textContent=(f&&f.fechada?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');
 if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 var modalFecharTel='',modalFecharNome='';
 function abrirFecharConversa(){if(!atual)return;const telAlvo=atual;const f=cacheFechadas[telAlvo];
-if(f&&f.fechada){cacheFechadas[telAlvo]={fechada:false,tarefa:f.tarefa||'',quando:f.quando||null};salvarFechadas();atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();return}
+if(f&&f.fechada){cacheFechadas[telAlvo]={fechada:false,tarefa:f.tarefa||'',quando:f.quando||null};salvarFechadas();atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();try{atualizarFichaCliente(true)}catch(e){}return}
 modalFecharTel=telAlvo;
 const itemFechar=listaAtual.find(function(x){return x.telefone===telAlvo});
 modalFecharNome=(itemFechar&&itemFechar.nome)||document.getElementById('titulo').textContent||telAlvo;
@@ -14678,7 +14706,7 @@ function executarFechar(tarefa,quando){const telAlvo=modalFecharTel||atual;if(!t
 const anteriorFechar=cacheFechadas[telAlvo]||{};
 cacheFechadas[telAlvo]={fechada:true,tarefa:tarefa||anteriorFechar.tarefa||'',quando:quando||anteriorFechar.quando||null};
 modalFecharTel='';modalFecharNome='';
-salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();
+salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();try{atualizarFichaCliente(true)}catch(e){}
 if(telAlvo!==atual&&typeof avisoEmbaixo==='function')avisoEmbaixo('Conversa fechada (a que estava no modal).')}
 function concluirTarefa(){const f=cacheFechadas[atual];if(!f)return;f.tarefa='';f.quando=null;salvarFechadas();atualizarBtnFechar();carregarLista()}
 function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
@@ -15077,11 +15105,11 @@ const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cach
 if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
 else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
-function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bt=document.getElementById('btnArquivarTopo');if(bt){bt.style.display=atual?'':'none';bt.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
+function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bf=document.getElementById('btnArquivarFicha');if(bf){bf.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}const sv2=document.getElementById('fichaSituacaoValor');if(sv2&&atual)sv2.textContent=((cacheFechadas[atual]&&cacheFechadas[atual].fechada)?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 let ultimoToqueArquivar=0;
 function alternarArquivar(){if(!atual)return;const agora=Date.now();if(agora-ultimoToqueArquivar<500)return;ultimoToqueArquivar=agora;
 const telArquivar=atual;
-if(cacheArquivadas[telArquivar]){delete cacheArquivadas[telArquivar];salvarArquivadas();atualizarBtnArquivar();travarComposerCarregando(false);assinaturaLista='';desenharLista(listaAtual);carregarLista();return}
+if(cacheArquivadas[telArquivar]){delete cacheArquivadas[telArquivar];salvarArquivadas();atualizarBtnArquivar();travarComposerCarregando(false);assinaturaLista='';desenharLista(listaAtual);carregarLista();try{atualizarFichaCliente(true)}catch(e){}return}
 cacheArquivadas[telArquivar]=true;salvarArquivadas();
 /* Arquivou a conversa aberta: ela sai da tela e nao fica respondivel
    por engano. Rascunho fica guardado pra quando reabrir. */
@@ -15166,8 +15194,8 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 /* Etiqueta marcada em outro aparelho entra sem recarregar a pagina. */
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
-btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'com\\')">🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+')'+(filtroValor==='com'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+btn.innerHTML=filtroValor==='todas'?'🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'com\\')">🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+')'+(filtroValor==='com'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 /* Clicar de novo na etiqueta ja escolhida limpa o filtro. */
@@ -16688,7 +16716,7 @@ function atualizarFichaCliente(forcar) {
   const assinatura = [atual, c ? c.nome : '', dados ? dados.nome : '', dados ? dados.atualizadoEm : 'carregando',
     dados && dados.historico ? dados.historico.total : '', c && c.ultima ? c.ultima.ts : '',
     c ? c.ultimaClienteTs || '' : '', c && c.ultimaClienteTs ? Math.floor((c.ultimaClienteTs + 86400000 - Date.now()) / 60000) : '',
-    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, nomesEtiquetas().join(',')].join('|');
+    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, arquivadasConversas()[atual] ? 1 : 0, nomesEtiquetas().join(',')].join('|');
   if (!forcar && assinatura === assinaturaFicha && fichaRenderizadaTel === atual) return;
   assinaturaFicha = assinatura;
   const fichaRenderizadaTelAnterior = fichaRenderizadaTel;
@@ -16739,7 +16767,9 @@ function atualizarFichaCliente(forcar) {
         : salvandoEsta ? 'Salvando a ficha...'
         : (fichaSuja ? '✏️ Alterações não salvas — toca em Salvar ficha.' : '')) + '</div>' +
     '<div class="fichaLinha"><div class="fichaRotulo">Atendido por</div><div class="fichaValor">' + esc((c && c.operador) || (dados && dados.operador) || 'Ainda ninguém') + '</div></div>' +
-    '<div class="fichaLinha"><div class="fichaRotulo">Situação</div><div class="fichaValor">' + (fechada ? 'Conversa fechada' : 'Conversa aberta') + '</div></div>' +
+    '<div class="fichaLinha"><div class="fichaRotulo">Situação</div><div class="fichaValor" id="fichaSituacaoValor">' + (fechada ? 'Conversa fechada' : 'Conversa aberta') + (arquivadasConversas()[atual] ? ' · arquivada' : '') + '</div>' +
+    '<button type="button" id="btnFecharFicha" class="btnSalvarFicha" style="background:' + (fechada ? '#c81e1e' : '#e53935') + '" onclick="abrirFecharConversa();atualizarFichaCliente(true)">' + (fechada ? '🔓 Reabrir conversa' : '🔒 Fechar conversa') + '</button>' +
+    '<button type="button" id="btnArquivarFicha" class="btnSalvarFicha" style="background:#54656f" onclick="alternarArquivar()">' + (arquivadasConversas()[atual] ? '🗄️ Desarquivar' : '🗄️ Arquivar') + '</button></div>' +
     '<div class="fichaLinha"><div class="fichaRotulo">Janela de 24h</div><div class="fichaValor" id="fichaJanelaValor">' + janela + '</div></div>' +
     '<div class="fichaLinha"><div class="fichaRotulo">Histórico resumido</div><div id="fichaHistoricoValor">' + historicoHtml + '</div></div>';
   if (fichaCaixaExterna && rolagemFichaAntes) fichaCaixaExterna.scrollTop = rolagemFichaAntes;
