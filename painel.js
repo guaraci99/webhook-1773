@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-modelo-inline-2';
+const VERSAO_PAINEL = '2026-12-31-modelo-inline-3';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -1904,11 +1904,24 @@ function traduzirErroMeta(codigo, mensagemOriginal) {
   return 'A Meta recusou o envio' + (cod ? ' (código ' + cod + ' da Meta)' : '') +
     (original ? '. Detalhe da Meta: ' + original : '. Tenta de novo em alguns minutos.');
 }
+function normalizarTextoModelo(texto) {
+  return String(texto == null ? '' : texto)
+    .replace(/&amp;#(123|125);/gi, (m, n) => n === '123' ? '{' : '}')
+    .replace(/&#(123|125);/gi, (m, n) => n === '123' ? '{' : '}')
+    .replace(/&lbrace;/gi, '{').replace(/&rbrace;/gi, '}')
+    .replace(/[｛｝]/g, c => c === '｛' ? '{' : '}')
+    .replace(/[０-９]/g, c => String(c.charCodeAt(0) - 0xFF10))
+    .replace(/\{[\s\u200b-\u200d\ufeff]*\{[\s\u200b-\u200d\ufeff]*([^{}]*?)[\s\u200b-\u200d\ufeff]*\}[\s\u200b-\u200d\ufeff]*\}/g,
+      (inteiro, bruto) => {
+        const token = String(bruto || '').replace(/[^A-Za-z0-9_]/g, '');
+        return token ? '{{' + token + '}}' : inteiro;
+      });
+}
 function tokensVariaveis(texto) {
   const achados = [];
   const re = /\{\{[\s\u200b-\u200d\ufeff]*([A-Za-z0-9_]+)[\s\u200b-\u200d\ufeff]*\}\}/g;
   let m;
-  while ((m = re.exec(String(texto || ''))) !== null) if (!achados.includes(m[1])) achados.push(m[1]);
+  while ((m = re.exec(normalizarTextoModelo(texto))) !== null) if (!achados.includes(m[1])) achados.push(m[1]);
   if (achados.every(t => /^\d+$/.test(t))) {
     // Posicional: a Meta espera {{1}}..{{N}}; se faltar um numero no meio,
     // mesmo assim manda todos ate o maior, na ordem. Teto de sanidade:
@@ -1934,12 +1947,15 @@ function analisarModelo(m) {
     .filter(c => c && typeof c === 'object')
     .map(c => Object.assign({}, c, {
       type: String(c.type || '').toUpperCase(),
-      text: c.text != null ? c.text : (c.body != null ? c.body : (c.texto != null ? c.texto : c.text))
+      text: normalizarTextoModelo(c.text != null ? c.text : (c.body != null ? c.body : (c.texto != null ? c.texto : c.text))),
+      url: c.url != null ? normalizarTextoModelo(c.url) : c.url
     }));
   const botoesNorm = componentes.find(c => c.type === 'BUTTONS');
   if (botoesNorm) botoesNorm.buttons = (Array.isArray(botoesNorm.buttons) ? botoesNorm.buttons : [])
     .filter(b => b && typeof b === 'object')
-    .map(b => Object.assign({}, b, { type: String(b.type || '').toUpperCase() }));
+    .map(b => Object.assign({}, b, { type: String(b.type || '').toUpperCase(),
+      text: b.text != null ? normalizarTextoModelo(b.text) : b.text,
+      url: b.url != null ? normalizarTextoModelo(b.url) : b.url }));
   // Variavel posicional absurda ({{99999999}}): modelo corrompido nao
   // vira lista gigante nem envio errado; fica marcado nao suportado.
   const variavelExagerada = componentes.some(c => {
@@ -2013,7 +2029,7 @@ function analisarModelo(m) {
     // Estrutura incompleta (cache antigo ou resposta estranha da Meta):
     // se o texto guardado tem {{n}}, ele vira o corpo e as variaveis
     // aparecem pra preencher, em vez de o modelo ficar sem campo.
-    let textoSolto = String(m.texto || m.text || '')
+    let textoSolto = normalizarTextoModelo(m.texto || m.text || '')
       .replace(/\n\n(?:\[ [^\]]* \](?:  \[ [^\]]* \])*)\s*$/, '').trim();
     if (cab && cab.text && textoSolto.startsWith(String(cab.text).trim()))
       textoSolto = textoSolto.slice(String(cab.text).trim().length).replace(/^\s+/, '');
@@ -2405,7 +2421,7 @@ function parametroTextoModelo(token, valor) {
   return p;
 }
 function substituirVariaveis(texto, valores, prefixo) {
-  return String(texto || '').replace(/\{\{[\s\u200b-\u200d\ufeff]*([A-Za-z0-9_]+)[\s\u200b-\u200d\ufeff]*\}\}/g, (inteiro, token) => {
+  return normalizarTextoModelo(texto).replace(/\{\{[\s\u200b-\u200d\ufeff]*([A-Za-z0-9_]+)[\s\u200b-\u200d\ufeff]*\}\}/g, (inteiro, token) => {
     const v = valores[prefixo + ':' + token];
     return v ? v : inteiro;
   });
@@ -14525,10 +14541,10 @@ function nomeClienteAtual(){const c=listaAtual.find(function(x){return x.telefon
 const bruto=c&&c.nome&&!/^\\d+$/.test(c.nome.trim())?c.nome.trim():'';
 if(!bruto)return 'tudo bem';const primeiro=bruto.split(/\\s+/)[0].replace(/[^\\p{L}'-]/gu,'');
 return primeiro?primeiro.charAt(0).toUpperCase()+primeiro.slice(1).toLowerCase():'tudo bem'}
-function substituirTextoModelo(texto,valores,prefixo){return String(texto||'').replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
+function substituirTextoModelo(texto,valores,prefixo){return normalizarTextoModelo(texto).replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
 const v=valores[prefixo+':'+token];return v?v:inteiro})}
 function componentesModelo(m){const comps=((m&&m.componentes)||[]).map(function(c){
-return Object.assign({},c,{text:c.text!=null?c.text:(c.body!=null?c.body:(c.texto!=null?c.texto:c.text))})});
+return Object.assign({},c,{text:normalizarTextoModelo(c.text!=null?c.text:(c.body!=null?c.body:(c.texto!=null?c.texto:c.text))),url:c.url!=null?normalizarTextoModelo(c.url):c.url})});
 function acha(t){return comps.find(function(c){return String(c.type||'').toUpperCase()===t})}
 let cab=acha('HEADER'),corpo=acha('BODY'),rodape=acha('FOOTER'),botoes=acha('BUTTONS');
 if(!corpo)corpo=comps.find(function(c){const t=String(c.type||'').toUpperCase();
@@ -14544,8 +14560,17 @@ textoSolto=textoSolto.slice(0,-String(rodape.text).trim().length).replace(/\\s+$
 if(textoSolto&&tokensTextoModelo(textoSolto).length){
 if(!corpo)corpo={type:'BODY',text:textoSolto};else corpo=Object.assign({},corpo,{text:textoSolto})}}
 return{cab:cab,corpo:corpo,rodape:rodape,botoes:botoes}}
+function normalizarTextoModelo(texto){return String(texto==null?'':texto)
+.replace(/&amp;#(123|125);/gi,function(m,n){return n==='123'?'{':'}'})
+.replace(/&#(123|125);/gi,function(m,n){return n==='123'?'{':'}'})
+.replace(/&lbrace;/gi,'{').replace(/&rbrace;/gi,'}')
+.replace(/[｛｝]/g,function(c){return c==='｛'?'{':'}'})
+.replace(/[０-９]/g,function(c){return String(c.charCodeAt(0)-0xFF10)})
+.replace(/\\{[\\s\\u200b-\\u200d\\ufeff]*\\{[\\s\\u200b-\\u200d\\ufeff]*([^{}]*?)[\\s\\u200b-\\u200d\\ufeff]*\\}[\\s\\u200b-\\u200d\\ufeff]*\\}/g,function(inteiro,bruto){
+const token=String(bruto||'').replace(/[^A-Za-z0-9_]/g,'');
+return token?'{{'+token+'}}':inteiro})}
 function tokensTextoModelo(texto){const achados=[];const re=/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g;let mm;
-while((mm=re.exec(String(texto||'')))!==null)if(achados.indexOf(mm[1])<0)achados.push(mm[1]);
+while((mm=re.exec(normalizarTextoModelo(texto)))!==null)if(achados.indexOf(mm[1])<0)achados.push(mm[1]);
 if(achados.length&&achados.every(function(t){return /^\\d+$/.test(t)})){
 const maior=Math.max.apply(null,achados.map(Number));
 if(maior<=100)return Array.from({length:maior},function(_,i){return String(i+1)})}
@@ -14620,7 +14645,7 @@ return '<input class="campoInlineModelo" id="'+prefixo+i+(oc>1?'_'+oc:'')+'" dat
 (i===primeiroCorpo&&!disparo?' data-auto-nome="1"'+(nomeEditadoAntes?' data-editado="1"':''):'')+
 ' value="'+esc(valor)+'" placeholder="'+esc(dica)+'" maxlength="1000"'+
 ' oninput="if(this.dataset.autoNome)this.dataset.editado=\\'1\\';sincronizarCampoInlineModelo(this);ajustarCampoInlineModelo(this);'+aoDigitar+'">'}
-function textoComCampos(texto,chaveDe){return esc(texto).replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
+function textoComCampos(texto,chaveDe){return esc(normalizarTextoModelo(texto)).replace(/\\{\\{[\\s\\u200b-\\u200d\\ufeff]*([A-Za-z0-9_]+)[\\s\\u200b-\\u200d\\ufeff]*\\}\\}/g,function(inteiro,token){
 let v=porChave[chaveDe(token)];
 if(!v){const chave=chaveDe(token);const comp=chave.split(':')[0];
 v={chave:chave,componente:comp,token:token,tipo:'text',rotulo:'Texto {{'+token+'}}',exemplo:''};
@@ -14629,7 +14654,7 @@ vars.push(v);porChave[chave]=v}
 return campoInline(v)})}
 /* Deriva do texto que vai ser exibido ANTES de decidir a mensagem:
    se a previa mostra {{...}}, tem campinho e nunca diz sem variaveis. */
-[c.cab&&c.cab.text,c.corpo&&c.corpo.text,c.rodape&&c.rodape.text,m.texto].forEach(function(txt){
+[c.cab&&c.cab.text,c.corpo&&c.corpo.text,c.rodape&&c.rodape.text,m.texto].concat(((c.botoes&&c.botoes.buttons)||[]).reduce(function(acc,b){acc.push(b.text);acc.push(b.url);return acc},[])).forEach(function(txt){
 tokensTextoModelo(txt).forEach(function(t){
 if(!vars.some(function(v){return v.token===t&&v.tipo==='text'})){
 const v={chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''};
@@ -14667,7 +14692,7 @@ if(tb==='URL'){const url=b.url||(Array.isArray(b.example)&&/\\{\\{/.test(String(
 if(tokensTextoModelo(url).length)extra='<div class="linkBotaoModelo">'+textoComCampos(url,function(t){return 'button:'+i+':'+t})+'</div>'}
 else if(tb==='COPY_CODE'){const v=porChave['button:'+i+':codigo'];
 if(v)extra='<div class="linkBotaoModelo">'+campoInline(v)+'</div>'}
-botoesHtml+='<div class="botaoModeloPrevia">[ '+esc(b.text||'')+' ]'+extra+'</div>'});
+botoesHtml+='<div class="botaoModeloPrevia">[ '+textoComCampos(b.text||'',function(t){return 'body:'+t})+' ]'+extra+'</div>'});
 previa+='<div class="botoesModeloPrevia">'+botoesHtml+'</div>'}
 html+='<div class="previaVariaveis modeloInline" id="'+prefixo+'Previa" data-inline="1">'+previa+'</div>';
 const naoMostradas=vars.filter(function(v){return v.chave!=='header:midia'&&!ocorrencias[v.chave]});
