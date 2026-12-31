@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-contato-mascara-1';
+const VERSAO_PAINEL = '2026-12-31-funil-cores-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -13073,6 +13073,7 @@ ${CSS_BALAO}
 <div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
 <script>
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual */
 function corTextoSobreFundo(hex){
   const m=/^#([0-9a-f]{6})$/i.exec(String(hex||''));if(!m)return '#fff';
   const rgb=[0,2,4].map(function(i){const v=parseInt(m[1].slice(i,i+2),16)/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)});
@@ -13111,9 +13112,10 @@ localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localS
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
 let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={},chatEmCursoFunil='',chatErroFunil='',cacheFechadasFunil={};
 function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');const fechadaFunil=!!(chatAtual&&cacheFechadasFunil[chatAtual]&&cacheFechadasFunil[chatAtual].fechada);const travar=!!travado||fechadaFunil;if(campo){campo.disabled=travar;campo.placeholder=travado?'Carregando conversa...':fechadaFunil?'🔒 Conversa fechada. Reabre pra responder':'Digite a mensagem';campo.title=campo.placeholder}if(btn){btn.disabled=travar;btn.title=travar?campo.placeholder:''}}
-/* Funil em triangulo: faixas na ordem das etapas, largura pela
-   QUANTIDADE de gente em cada etapa (maior etapa = 100%, piso de 38%
-   pra etapa vazia continuar tocavel e legivel). */
+/* Funil em triangulo de verdade: etapas 1 a 9 (Cliente Novo ->
+   Comprou) com largura decrescente por POSICAO (100% -> 44%), cor em
+   gradiente vinho claro -> forte. Sem etiqueta e Mario Lopes (10)
+   ficam como estavam: largura pela quantidade (piso de 38%). */
 function desenharTrianguloFunil(colunas,total){
 const el=document.getElementById('funilTriangulo');if(!el)return;
 const assinaturaTri=total+'|'+colunas.map(function(col){return col.idx+':'+col.nome+':'+(col.clientes?col.clientes.length:0)}).join(';');
@@ -13121,14 +13123,16 @@ if(assinaturaTri===assinaturaTrianguloFunil&&el.children.length)return;
 assinaturaTrianguloFunil=assinaturaTri;
 const n=colunas.length;
 const maiorQtdFunil=Math.max(1,...colunas.map(function(col){return col.clientes?col.clientes.length:0}));
-el.innerHTML='<h2>Funil de vendas</h2><p class="funilTotal">'+total+(total===1?' pessoa':' pessoas')+' no funil — largura da faixa = quantidade na etapa · toca numa faixa pra abrir a etapa</p>'+
+el.innerHTML='<h2>Funil de vendas</h2><p class="funilTotal">'+total+(total===1?' pessoa':' pessoas')+' no funil — triângulo das etapas, do Cliente Novo ao Comprou · toca numa faixa pra abrir a etapa</p>'+
 colunas.map(function(col,i){
 const qtd=col.clientes?col.clientes.length:0;
-const largura=Math.max(38,Math.round(qtd*100/maiorQtdFunil));
+const noTriangulo=col.idx>=0&&col.idx<=8;
+const largura=noTriangulo?100-col.idx*7:Math.max(38,Math.round(qtd*100/maiorQtdFunil));
+const recorte=noTriangulo?'clip-path:polygon(0 0,100% 0,97.5% 100%,2.5% 100%);':'';
 const pct=total?Math.round(qtd*100/total):0;
 const textoEscuro='color:'+corTextoSobreFundo(col.cor)+';';
 return '<button type="button" class="faixaFunil" data-idx="'+col.idx+'" onclick="irParaColunaFunil('+col.idx+')" title="Abrir a etapa '+esc(col.nome)+'">'
-+'<span class="faixa" style="width:'+largura+'%;background:'+col.cor+';'+textoEscuro+'">'+esc(col.nome)+'</span>'
++'<span class="faixa" style="width:'+largura+'%;background:'+col.cor+';'+textoEscuro+recorte+'">'+esc(col.nome)+'</span>'
 +'<span class="qtdFaixa">'+qtd+' <small>• '+pct+'%</small></span></button>'}).join('')}
 function irParaColunaFunil(idx){
 const col=document.querySelector('.coluna[data-idx="'+idx+'"]');if(!col)return;
@@ -13156,7 +13160,7 @@ return}
 const nomes=nomesEtiquetas(),mapa=cacheMapaFunil,arq=arquivadasConversas();
 lista.forEach(function(c){nomesFunil[c.telefone]=c.nome});
 const ativas=lista.filter(function(c){return !arq[c.telefone]});
-const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES[i]}}));
+const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES_ETIQUETAS[i]}}));
 colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
 desenharTrianguloFunil(colunas,ativas.length);
 const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';');
@@ -14411,6 +14415,7 @@ registrarToqueNeutro(e.target,e.clientX||0,e.clientY||0);
 document.addEventListener('dblclick',function(e){gestoDoisToques(e.target)},true);
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
+const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual */
 function corTextoSobreFundo(hex){
   const m=/^#([0-9a-f]{6})$/i.exec(String(hex||''));if(!m)return '#fff';
   const rgb=[0,2,4].map(function(i){const v=parseInt(m[1].slice(i,i+2),16)/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)});
@@ -15097,7 +15102,7 @@ document.querySelectorAll('.cronometro').forEach(function(el){el.textContent='�
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
-function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join('')}
+function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+'</button>'}).join('')}
 /* Contagem do filtro de etiqueta: conta sobre TODAS as conversas
    carregadas (listaAtual inteira, nao so as 120 desenhadas), com os
    mesmos filtros combinados da lista (busca, arquivadas, fechadas e
@@ -15154,8 +15159,8 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 /* Etiqueta marcada em outro aparelho entra sem recarregar a pagina. */
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
-btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':bolinha(CORES[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+btn.innerHTML=filtroValor==='todas'?'🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),'<button class="opcaoEtiqueta" onclick="escolherFiltro(\\'todas\\')">🏷️ Todas as conversas ('+contagemFiltroEtiqueta('todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltro(\\'sem\\')">'+bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+')'+(filtroValor==='sem'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 /* Clicar de novo na etiqueta ja escolhida limpa o filtro. */
@@ -15174,10 +15179,10 @@ if(v!=='todas'&&v===filtroSubValor)v='todas';
 filtroSubValor=v;document.getElementById('listaFiltroSub10').classList.remove('aberta');
 assinaturaLista='';montarFiltro();desenharLista(listaAtual);carregarLista();atualizarEtiquetasAoFiltrar()}
 function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa'),idx=atual?cacheMapa[atual]:undefined;
-btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
+btn.innerHTML=idx!==undefined?bolinha(CORES_ETIQUETAS[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
 btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
 const chipTopo=document.getElementById('etiquetaTopo');
-if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chipTopo.style.background=CORES[idx];chipTopo.style.color=corTextoSobreFundo(CORES[idx]);chipTopo.innerHTML='<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)';chipTopo.setAttribute('aria-label',chipTopo.title)}else{chipTopo.style.display='none';document.getElementById('listaEtiquetasTopo').classList.remove('aberta')}}
+if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chipTopo.style.background=CORES_ETIQUETAS[idx];chipTopo.style.color=corTextoSobreFundo(CORES_ETIQUETAS[idx]);chipTopo.innerHTML='<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)';chipTopo.setAttribute('aria-label',chipTopo.title)}else{chipTopo.style.display='none';document.getElementById('listaEtiquetasTopo').classList.remove('aberta')}}
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasConversa'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>'));
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasTopo'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Sem etiqueta</button>'));
 montarSelectSub10()}
@@ -15197,8 +15202,8 @@ postEtiquetas('/api/etiquetas/sub10',{telefone:tel,sub10:v===''?null:Number(v)},
 if(anterior===undefined)delete cacheSub[tel];else cacheSub[tel]=anterior;
 backupEtiquetasLocal();montarSelectSub10();assinaturaLista='';desenharLista(listaAtual)});
 document.getElementById('listaSub10Conversa').classList.remove('aberta');montarSelectSub10();carregarLista()}
-function camposNomes(id,nomes){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+CORES[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
-function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas());
+function camposNomes(id,nomes,cores){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+(cores||CORES)[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
+function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas(),CORES_ETIQUETAS);
 document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9];
 camposNomes('camposSub10',nomesSub10());document.getElementById('modalEtiquetas').style.display='flex';
 if(window.innerWidth>768){const primeiroCampoEtiqueta=document.querySelector('#modalEtiquetas input');if(primeiroCampoEtiqueta)primeiroCampoEtiqueta.focus()}}
@@ -15273,7 +15278,7 @@ const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.lengt
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
-let selo=idx!==undefined?'<div style="margin-top:1px;line-height:1.1"><span class="etiqueta" style="margin-top:2px;background:'+CORES[idx]+';color:'+corTextoSobreFundo(CORES[idx])+'">'+esc(nomes[idx])+'</span>':'';
+let selo=idx!==undefined?'<div style="margin-top:1px;line-height:1.1"><span class="etiqueta" style="margin-top:2px;background:'+CORES_ETIQUETAS[idx]+';color:'+corTextoSobreFundo(CORES_ETIQUETAS[idx])+'">'+esc(nomes[idx])+'</span>':'';
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="margin-top:2px;background:'+CORES[cacheSub[c.telefone]]+';color:'+corTextoSobreFundo(CORES[cacheSub[c.telefone]])+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
 if(idx!==undefined)selo+='</div>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
@@ -16815,7 +16820,7 @@ function renderizarContatos(forcarContatos) {
   redesenharPreservandoFoco(caixa, (contatosAtualizacaoFalhou ? '<p style="color:#b3261e;font-weight:600">⚠️ Não consegui atualizar os contatos: ' + esc(contatosErroAtualizacao || 'rede lenta') + ' <button type="button" class="btnTentarDeNovo" onclick="carregarContatosPlataforma()">↻ Tentar de novo</button></p>' : '') + (visiveis.length ? visiveis.map(function(c) {
     const idx = cacheMapa[c.telefone];
     const chip = idx !== undefined
-      ? ' <span class="fichaChip" style="background:' + CORES[idx] + ';color:' + corTextoSobreFundo(CORES[idx]) + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '';
+      ? ' <span class="fichaChip" style="background:' + CORES_ETIQUETAS[idx] + ';color:' + corTextoSobreFundo(CORES_ETIQUETAS[idx]) + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '';
     const selo = c.temConversa ? '' : ' <span class="seloSemConversa">sem conversa ainda</span>';
     const extra = c.interesse ? '<div class="contatoInteresse">🎯 ' + esc(c.interesse) + '</div>' : '';
     return '<button class="linhaContato" data-telefone="' + esc(c.telefone) + '" data-nome="' + esc(c.nome || '') + '" onclick="abrirContatoPlataforma(this.dataset.telefone,this.dataset.nome)">' +
