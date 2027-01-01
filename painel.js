@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-subetiqueta-mario-1';
+const VERSAO_PAINEL = '2027-01-01-etiqueta-rua-mooca-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -5243,7 +5243,8 @@ async function carregarBancoUmaVez() {
   await banco.query('CREATE TABLE IF NOT EXISTS mensagens (id SERIAL PRIMARY KEY, telefone TEXT, nome TEXT, de TEXT, texto TEXT, tipo TEXT, midia_id TEXT, ts BIGINT)');
   await banco.query('ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS operador TEXT');
   await garantirColunasStatus();
-  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT, sub11 INT)');
+  await banco.query('ALTER TABLE etiquetas_conversas ADD COLUMN IF NOT EXISTS sub11 INT');
   await garantirTabelaConfig();
   await banco.query('CREATE INDEX IF NOT EXISTS mensagens_telefone_ts_idx ON mensagens (telefone, ts)');
   // Pagina a pagina direto pra memoria (sem juntar TODAS as linhas
@@ -5888,7 +5889,8 @@ async function gravarImportacaoContatosLote(planos, etiquetasPlanejadas) {
   await garantirFichas();
   exigirFichasLidas();
   await garantirNomesSalvos();
-  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT, sub11 INT)');
+  await banco.query('ALTER TABLE etiquetas_conversas ADD COLUMN IF NOT EXISTS sub11 INT');
   const cliente = await banco.connect();
   try {
     await cliente.query('BEGIN');
@@ -5914,10 +5916,10 @@ async function gravarImportacaoContatosLote(planos, etiquetasPlanejadas) {
       planos.filter(plano => plano.registro.nome)
         .map(plano => [plano.registro.telefone, plano.registro.nome]),
       2, ' ON CONFLICT (telefone) DO UPDATE SET nome=EXCLUDED.nome');
-    await inserirLote('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ',
-      etiquetasPlanejadas.map(e => [e.telefone, e.etiqueta, e.sub10]),
-      3,
-      ' ON CONFLICT (telefone) DO UPDATE SET etiqueta=COALESCE(etiquetas_conversas.etiqueta, EXCLUDED.etiqueta), sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10)');
+    await inserirLote('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10, sub11) VALUES ',
+      etiquetasPlanejadas.map(e => [e.telefone, e.etiqueta, e.sub10, e.sub11 == null ? null : e.sub11]),
+      4,
+      ' ON CONFLICT (telefone) DO UPDATE SET etiqueta=COALESCE(etiquetas_conversas.etiqueta, EXCLUDED.etiqueta), sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10), sub11=COALESCE(etiquetas_conversas.sub11, EXCLUDED.sub11)');
     await cliente.query('COMMIT');
   } catch (e) {
     try { await cliente.query('ROLLBACK'); } catch (e2) {}
@@ -6088,15 +6090,17 @@ app.get('/api/contatos', async (req, res) => {
 // Na importacao, campo do arquivo so PREENCHE o que esta vazio no painel;
 // o que ja existe nunca e sobrescrito nem apagado por arquivo velho.
 async function lerEtiquetasExportacao() {
-  const mapa = {}, sub = {};
+  const mapa = {}, sub = {}, sub11 = {};
   let nomes = [], nomesSub = [];
-  if (!banco) return { mapa, sub, nomes, nomesSub };
-  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+  if (!banco) return { mapa, sub, sub11, nomes, nomesSub };
+  await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT, sub11 INT)');
+  await banco.query('ALTER TABLE etiquetas_conversas ADD COLUMN IF NOT EXISTS sub11 INT');
   await banco.query('CREATE TABLE IF NOT EXISTS config (chave TEXT PRIMARY KEY, valor TEXT)');
-  const r = await banco.query('SELECT telefone, etiqueta, sub10 FROM etiquetas_conversas');
+  const r = await banco.query('SELECT telefone, etiqueta, sub10, sub11 FROM etiquetas_conversas');
   for (const l of r.rows) {
     if (l.etiqueta !== null) mapa[l.telefone] = l.etiqueta;
     if (l.sub10 !== null) sub[l.telefone] = l.sub10;
+    if (l.sub11 !== null && l.sub11 !== undefined) sub11[l.telefone] = l.sub11;
   }
   const c = await banco.query("SELECT chave, valor FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
   for (const l of c.rows) {
@@ -6105,7 +6109,7 @@ async function lerEtiquetasExportacao() {
       if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor) || [];
     } catch (e) {}
   }
-  return { mapa, sub, nomes, nomesSub };
+  return { mapa, sub, sub11, nomes, nomesSub };
 }
 async function importarContatosRota(req, res) {
   const operador = operadorDoPedido(req);
@@ -6130,6 +6134,8 @@ async function importarContatosRota(req, res) {
     const idxEtiquetaIndice = acharColuna(['etiqueta_indice']);
     const idxSub = acharColuna(['sub_etiqueta', 'subetiqueta', 'sub-etiqueta', 'marcacao', 'sub10', 'sub']);
     const idxSubIndice = acharColuna(['sub_etiqueta_indice', 'sub10_indice']);
+    const idxSub11 = acharColuna(['sub_rua_mooca', 'sub_etiqueta_rua_mooca', 'sub11']);
+    const idxSub11Indice = acharColuna(['sub_rua_mooca_indice', 'sub11_indice']);
     const idxOrigem = acharColuna(['origem']);
     if (achouNome !== -1 || achouTel !== -1) {
       primeiraDados = 1;
@@ -6140,19 +6146,23 @@ async function importarContatosRota(req, res) {
     if (dados.length > 5000)
       return res.status(400).json({ erro: 'Arquivo grande demais: ' + dados.length + ' linhas (maximo 5000 por vez)' });
     // Etiquetas atuais: importacao so preenche etiqueta vazia.
-    let etiquetasAtuais = { mapa: {}, sub: {}, nomes: [], nomesSub: [] };
-    if (banco && (idxEtiqueta !== -1 || idxEtiquetaIndice !== -1 || idxSub !== -1 || idxSubIndice !== -1))
+    let etiquetasAtuais = { mapa: {}, sub: {}, sub11: {}, nomes: [], nomesSub: [] };
+    if (banco && (idxEtiqueta !== -1 || idxEtiquetaIndice !== -1 || idxSub !== -1 || idxSubIndice !== -1 || idxSub11 !== -1 || idxSub11Indice !== -1))
       etiquetasAtuais = await lerEtiquetasExportacao();
-    const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao) => {
+    const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao, limite) => {
+      const maximo = limite === undefined ? 9 : limite;
       const n = Number(indiceBruto);
-      if (String(indiceBruto || '').trim() !== '' && Number.isInteger(n) && n >= 0 && n <= 9) return n;
+      if (String(indiceBruto || '').trim() !== '' && Number.isInteger(n) && n >= 0 && n <= maximo) return n;
       const alvo = semAcentoSrv(nomeBruto);
       if (!alvo) return null;
-      for (let i = 0; i < 10; i++)
-        if (alvo === semAcentoSrv((nomes && nomes[i]) || ((padrao || 'Etiqueta') + ' ' + (i + 1)))) return i;
-      const achado = alvo.match(/^(?:etiqueta|mario lopes)\s*(\d{1,2})$/);
-      if (achado && Number(achado[1]) >= 1 && Number(achado[1]) <= 10) return Number(achado[1]) - 1;
-      if (/^[0-9]$/.test(alvo)) return Number(alvo);
+      for (let i = 0; i <= maximo; i++) {
+        const nomePadrao = (i === 10 && padrao === 'Etiqueta') ? 'Rua da Mooca'
+          : ((padrao || 'Etiqueta') + ' ' + (i + 1));
+        if (alvo === semAcentoSrv((nomes && nomes[i]) || nomePadrao)) return i;
+      }
+      const achado = alvo.match(/^(?:etiqueta|mario lopes|rua da mooca)\s*(\d{1,2})$/);
+      if (achado && Number(achado[1]) >= 1 && Number(achado[1]) <= maximo + 1) return Number(achado[1]) - 1;
+      if (/^[0-9]$/.test(alvo) && Number(alvo) <= maximo) return Number(alvo);
       return null;
     };
     const limparCelula = v => {
@@ -6216,9 +6226,10 @@ async function importarContatosRota(req, res) {
       }
       let etiquetaPreenchida = false;
       if (banco) {
-        const idxEt = indiceEtiquetaDe(campo(idxEtiquetaIndice), campo(idxEtiqueta), etiquetasAtuais.nomes, 'Etiqueta');
+        const idxEt = indiceEtiquetaDe(campo(idxEtiquetaIndice), campo(idxEtiqueta), etiquetasAtuais.nomes, 'Etiqueta', 10);
         const idxSb = indiceEtiquetaDe(campo(idxSubIndice), campo(idxSub), etiquetasAtuais.nomesSub, 'Mario Lopes');
-        const planejada = etiquetasPlanejadas.get(tel) || { telefone: tel, etiqueta: null, sub10: null };
+        const idxSb11 = indiceEtiquetaDe(campo(idxSub11Indice), campo(idxSub11), etiquetasAtuais.nomesSub, 'Mario Lopes');
+        const planejada = etiquetasPlanejadas.get(tel) || { telefone: tel, etiqueta: null, sub10: null, sub11: null };
         if (idxEt !== null && etiquetasAtuais.mapa[tel] === undefined) {
           etiquetasAtuais.mapa[tel] = idxEt; planejada.etiqueta = idxEt;
           etiquetaPreenchida = true; preenchidos.push('etiqueta');
@@ -6227,6 +6238,10 @@ async function importarContatosRota(req, res) {
           etiquetasAtuais.sub[tel] = idxSb; planejada.sub10 = idxSb;
           etiquetaPreenchida = true; preenchidos.push('sub-etiqueta');
         } else if (idxSb !== null && etiquetasAtuais.sub[tel] !== idxSb) mantidos.push('sub-etiqueta');
+        if (idxSb11 !== null && etiquetasAtuais.sub11[tel] === undefined) {
+          etiquetasAtuais.sub11[tel] = idxSb11; planejada.sub11 = idxSb11;
+          etiquetaPreenchida = true; preenchidos.push('sub-etiqueta Rua da Mooca');
+        } else if (idxSb11 !== null && etiquetasAtuais.sub11[tel] !== idxSb11) mantidos.push('sub-etiqueta Rua da Mooca');
         if (etiquetaPreenchida) etiquetasPlanejadas.set(tel, planejada);
       }
       const notaMantidos = mantidos.length
@@ -6279,18 +6294,22 @@ app.get('/api/contatos/exportar.csv', async (req, res) => {
     // CSV voltar inteiro na importacao (sub-etiqueta incluida).
     const etiquetas = await lerEtiquetasExportacao();
     const linhasCsv = [['nome', 'telefone', 'etiqueta', 'etiqueta_indice',
-      'sub_etiqueta', 'sub_etiqueta_indice', 'interesse', 'anotacoes',
+      'sub_etiqueta', 'sub_etiqueta_indice', 'sub_rua_mooca', 'sub_rua_mooca_indice',
+      'interesse', 'anotacoes',
       'origem', 'tem_conversa', 'ultima_mensagem'].join(';')];
     for (const contato of listaContatosMesclada()) {
       const idx = etiquetas.mapa[contato.telefone];
       const idxSub = etiquetas.sub[contato.telefone];
+      const idxSub11 = etiquetas.sub11 ? etiquetas.sub11[contato.telefone] : undefined;
       linhasCsv.push([
         celulaCsvExportar(nomeUtilContato(contato.nome, contato.telefone)),
         celulaCsvExportar(contato.telefone),
-        celulaCsvExportar(idx !== undefined ? (etiquetas.nomes[idx] || ('Etiqueta ' + (idx + 1))) : ''),
+        celulaCsvExportar(idx !== undefined ? (etiquetas.nomes[idx] || (idx === 10 ? 'Rua da Mooca' : ('Etiqueta ' + (idx + 1)))) : ''),
         idx !== undefined ? idx : '',
         celulaCsvExportar(idxSub !== undefined ? (etiquetas.nomesSub[idxSub] || ('Mario Lopes ' + (idxSub + 1))) : ''),
         idxSub !== undefined ? idxSub : '',
+        celulaCsvExportar(idxSub11 !== undefined ? (etiquetas.nomesSub[idxSub11] || ('Mario Lopes ' + (idxSub11 + 1))) : ''),
+        idxSub11 !== undefined ? idxSub11 : '',
         celulaCsvExportar(contato.interesse),
         celulaCsvExportar(contato.anotacoes),
         celulaCsvExportar(contato.origem),
@@ -6309,7 +6328,8 @@ function garantirEtiquetasBanco() {
   if (!banco) return Promise.resolve(false);
   if (!promessaEtiquetasBanco) {
     promessaEtiquetasBanco = (async () => {
-      await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_conversas (telefone TEXT PRIMARY KEY, etiqueta INT, sub10 INT, sub11 INT)');
+  await banco.query('ALTER TABLE etiquetas_conversas ADD COLUMN IF NOT EXISTS sub11 INT');
       await garantirTabelaConfig();
       return true;
     })().catch(e => { promessaEtiquetasBanco = null; throw e; });
@@ -6317,25 +6337,27 @@ function garantirEtiquetasBanco() {
   return promessaEtiquetasBanco;
 }
 app.get('/api/etiquetas', async (req, res) => {
-  if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [],
+  if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, sub11: {}, nomes: [], nomesSub: [],
     aviso: 'Sem banco de dados agora: não consegui ler as etiquetas salvas; esta lista pode estar vazia por falha, não porque ninguém tem etiqueta.' });
   try {
     await garantirEtiquetasBanco();
     const r = await banco.query('SELECT * FROM etiquetas_conversas');
-    const mapa = {}, sub = {};
+    const mapa = {}, sub = {}, sub11 = {};
     for (const l of r.rows) {
       const telEtiq = String(l.telefone || '').replace(/\D/g, '');
       if (!/^\d{10,15}$/.test(telEtiq)) continue;
       if (l.etiqueta !== null) mapa[telEtiq] = l.etiqueta;
       if (l.sub10 !== null) sub[telEtiq] = l.sub10;
+      if (l.sub11 !== null && l.sub11 !== undefined) sub11[telEtiq] = l.sub11;
     }
     const c = await banco.query("SELECT * FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
     let nomes = [], nomesSub = [];
     for (const l of c.rows) { try { if (l.chave === 'nomesEtiquetas') nomes = JSON.parse(l.valor); if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor); } catch (e) {} }
-    res.json({ mapa, sub, nomes, nomesSub });
+    res.json({ mapa, sub, sub11, nomes, nomesSub });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
-function indiceValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null; }
+function indiceValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 10 ? n : null; }
+function indiceSubValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null; }
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
@@ -6356,10 +6378,21 @@ app.post('/api/etiquetas/sub10', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a sub-etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
     const bruto = req.body.sub10;
-    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
+    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceSubValido(bruto) === null)
       return res.status(400).json({ erro: 'Sub-etiqueta inválida. Escolhe uma da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(bruto)]);
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceSubValido(bruto)]);
+    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
+});
+
+app.post('/api/etiquetas/sub11', async (req, res) => {
+  if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a sub-etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
+  try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
+    const bruto = req.body.sub11;
+    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceSubValido(bruto) === null)
+      return res.status(400).json({ erro: 'Sub-etiqueta inválida. Escolhe uma da lista; nada foi apagado.' });
+    await garantirEtiquetasBanco();
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub11) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub11 = $2', [t, indiceSubValido(bruto)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
 
@@ -6458,7 +6491,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       if (dia >= inicio && dia <= fim) entradasPorDia[dia] = (entradasPorDia[dia] || 0) + 1;
       if (primeira >= inicioAnteriorTs && primeira < inicioTs) entradasAnterior++;
     }
-    const evolucoesAnterior = new Array(10).fill(0);
+    const evolucoesAnterior = new Array(11).fill(0);
     const rHistAnterior = await banco.query(
       'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
       [inicioAnteriorTs, inicioTs]);
@@ -6466,7 +6499,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       const para = indiceValido(m.para);
       if (para !== null) evolucoesAnterior[para]++;
     }
-    const evolucoes = new Array(10).fill(0);
+    const evolucoes = new Array(11).fill(0);
     const dias = new Array(totalDias);
     let ptr = 0;
     const mudancas = rHist.rows;
@@ -6479,7 +6512,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     }
     for (let d = totalDias - 1; d >= 0; d--) {
       const dia = somarDiasGrafico(inicio, d);
-      const contagens = new Array(10).fill(0);
+      const contagens = new Array(11).fill(0);
       for (const idx of estado.values()) contagens[idx]++;
       dias[d] = { data: dia,
         contagens: dia < primeiroDiaHistorico ? null : contagens,
@@ -6510,7 +6543,7 @@ app.post('/api/etiquetas/nomes', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: os nomes das etiquetas NÃO foram salvos. Tenta de novo daqui a pouco.', semBanco: true });
   try {
     await garantirEtiquetasBanco();
-    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 11).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
     await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1),('nomesSub10',$2) ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor", [JSON.stringify(nomes), JSON.stringify(nomesSub)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os nomes das etiquetas.') }); }
@@ -6521,20 +6554,22 @@ app.post('/api/etiquetas/importar', async (req, res) => {
     await garantirEtiquetasBanco();
     const mapa = (req.body.mapa && typeof req.body.mapa === 'object') ? req.body.mapa : {};
     const sub = (req.body.sub && typeof req.body.sub === 'object') ? req.body.sub : {};
+    const sub11 = (req.body.sub11 && typeof req.body.sub11 === 'object') ? req.body.sub11 : {};
     // Telefone validado/normalizado igual ao resto do painel: chave
     // invalida (lixo, DDD que nao existe) nao entra no banco.
     const validos = new Map();
     let ignorados = 0;
-    for (const t of [...new Set([...Object.keys(mapa), ...Object.keys(sub)])]) {
+    for (const t of [...new Set([...Object.keys(mapa), ...Object.keys(sub), ...Object.keys(sub11)])]) {
       const norm = normalizarTelefoneBR(t);
       if (norm.erro) { ignorados++; continue; }
-      const atual = validos.get(norm.telefone) || { etiqueta: null, sub10: null };
+      const atual = validos.get(norm.telefone) || { etiqueta: null, sub10: null, sub11: null };
       if (mapa[t] !== undefined) atual.etiqueta = indiceValido(mapa[t]);
-      if (sub[t] !== undefined) atual.sub10 = indiceValido(sub[t]);
+      if (sub[t] !== undefined) atual.sub10 = indiceSubValido(sub[t]);
+      if (sub11[t] !== undefined) atual.sub11 = indiceSubValido(sub11[t]);
       validos.set(norm.telefone, atual);
     }
     const linhasEtiquetas = [...validos.entries()];
-    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 11).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
     // Transacional: ou importa tudo (etiquetas + nomes) ou nada.
     const clienteEtiquetas = await banco.connect();
@@ -6552,15 +6587,16 @@ app.post('/api/etiquetas/importar', async (req, res) => {
       const lote = linhasEtiquetas.slice(i, i + 500);
       const valores = [], lugares = [];
       lote.forEach(([tel, v], j) => {
-        lugares.push('($' + (j * 3 + 1) + ',$' + (j * 3 + 2) + ',$' + (j * 3 + 3) + ')');
-        valores.push(tel, v.etiqueta, v.sub10);
+        lugares.push('($' + (j * 4 + 1) + ',$' + (j * 4 + 2) + ',$' + (j * 4 + 3) + ',$' + (j * 4 + 4) + ')');
+        valores.push(tel, v.etiqueta, v.sub10, v.sub11);
       });
       // Linha que ja existe com um campo vazio (ex.: so sub10) recebe o
       // outro da importacao; campo ja preenchido nunca e sobrescrito.
-        await clienteEtiquetas.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10) VALUES ' +
+        await clienteEtiquetas.query('INSERT INTO etiquetas_conversas (telefone, etiqueta, sub10, sub11) VALUES ' +
           lugares.join(',') + ' ON CONFLICT (telefone) DO UPDATE SET ' +
           'etiqueta=COALESCE(etiquetas_conversas.etiqueta, EXCLUDED.etiqueta), ' +
-          'sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10)', valores);
+          'sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10), ' +
+          'sub11=COALESCE(etiquetas_conversas.sub11, EXCLUDED.sub11)', valores);
       }
       const histImportar = linhasEtiquetas
         .filter(([tel, v]) => v.etiqueta !== null && (!existentesHist.has(tel) || existentesHist.get(tel) === null))
@@ -7778,7 +7814,7 @@ async function resolverPublicoCampanha(tipo, valor) {
     const idx = Number(valor);
     const { mapa, nomes, aviso } = await mapaEtiquetasCampanha();
     avisoEtiquetas = aviso || '';
-    descricao = 'Etiqueta "' + (nomes[idx] || ('Etiqueta ' + (idx + 1))) + '"';
+    descricao = 'Etiqueta "' + (nomes[idx] || (idx === 10 ? 'Rua da Mooca' : ('Etiqueta ' + (idx + 1)))) + '"';
     filtrados = contatos.filter(c => mapa[c.telefone] === idx);
   } else if (tipo === 'interesse') {
     const busca = semAcentoMinusculo(valor);
@@ -8376,8 +8412,8 @@ app.get('/api/campanhas/opcoes', async (req, res) => {
     await garantirCampanhas();
     const contatos = listaContatosMesclada();
     const { mapa, nomes, aviso: avisoEtiquetasOpcoes } = await mapaEtiquetasCampanha();
-    const etiquetas = Array.from({ length: 10 }, (_, i) => ({
-      indice: i, nome: nomes[i] || ('Etiqueta ' + (i + 1)),
+    const etiquetas = Array.from({ length: 11 }, (_, i) => ({
+      indice: i, nome: nomes[i] || (i === 10 ? 'Rua da Mooca' : ('Etiqueta ' + (i + 1))),
       total: contatos.filter(c => mapa[c.telefone] === i).length
     }));
     const porInteresse = new Map();
@@ -13314,7 +13350,7 @@ ${CSS_BALAO}
 <div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
 <script>
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
-const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual */
+const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a','#0f766e'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual; Rua da Mooca (11) verde-azulado */
 function corTextoSobreFundo(hex){
   const m=/^#([0-9a-f]{6})$/i.exec(String(hex||''));if(!m)return '#fff';
   const rgb=[0,2,4].map(function(i){const v=parseInt(m[1].slice(i,i+2),16)/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)});
@@ -13324,8 +13360,8 @@ function corTextoSobreFundo(hex){
 }
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
-let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}'),cacheNomesSubFunil=lerLocal('nomesSub10','[]'),cacheSubFunil=lerLocal('sub10Conversas','{}');
-function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
+let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}'),cacheNomesSubFunil=lerLocal('nomesSub10','[]'),cacheSubFunil=lerLocal('sub10Conversas','{}'),cacheSub11Funil=lerLocal('sub11Conversas','{}');
+function nomesEtiquetas(){return CORES_ETIQUETAS.map(function(_,i){return cacheNomesFunil[i]||(i===10?'Rua da Mooca':('Etiqueta '+(i+1)))})}
 function nomesSub10Funil(){return CORES.map(function(_,i){return cacheNomesSubFunil[i]||('Mario Lopes '+(i+1))})}
 let cacheArquivadasFunil=lerLocal('arquivadasConversas','{}');
 function arquivadasConversas(){return cacheArquivadasFunil}
@@ -13346,12 +13382,12 @@ const agora=Date.now();
 if(!forcar&&agora-ultimaSyncEtiquetasFunil<30000)return;
 ultimaSyncEtiquetasFunil=agora;
 try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length||Object.keys(d.sub||{}).length||(d.nomesSub||[]).length){
-const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheNomesSubFunil);
+if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length||Object.keys(d.sub||{}).length||Object.keys(d.sub11||{}).length||(d.nomesSub||[]).length){
+const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheSub11Funil)+'|'+JSON.stringify(cacheNomesSubFunil);
 cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
-cacheSubFunil=d.sub||{};if((d.nomesSub||[]).length)cacheNomesSubFunil=d.nomesSub;
-if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheNomesSubFunil))assinaturaFunil='';
-localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSubFunil));}}catch(e){}}
+cacheSubFunil=d.sub||{};cacheSub11Funil=d.sub11||{};if((d.nomesSub||[]).length)cacheNomesSubFunil=d.nomesSub;
+if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheSub11Funil)+'|'+JSON.stringify(cacheNomesSubFunil))assinaturaFunil='';
+localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil));localStorage.setItem('sub11Conversas',JSON.stringify(cacheSub11Funil));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSubFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
 let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={},chatEmCursoFunil='',chatErroFunil='',cacheFechadasFunil={};
 function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');const fechadaFunil=!!(chatAtual&&cacheFechadasFunil[chatAtual]&&cacheFechadasFunil[chatAtual].fechada);const travar=!!travado||fechadaFunil;if(campo){campo.disabled=travar;campo.placeholder=travado?'Carregando conversa...':fechadaFunil?'🔒 Conversa fechada. Reabre pra responder':'Digite a mensagem';campo.title=campo.placeholder}if(btn){btn.disabled=travar;btn.title=travar?campo.placeholder:''}}
@@ -13407,7 +13443,7 @@ const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES_ETIQUETAS[i]}}));
 colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
 desenharTrianguloFunil(colunas,ativas.length);
-const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(col.idx===9?cacheSubFunil[c.telefone]:'')+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';')+'|'+nomesSub10Funil().join(',');
+const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(col.idx===9?cacheSubFunil[c.telefone]:col.idx===10?cacheSub11Funil[c.telefone]:'')+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';')+'|'+nomesSub10Funil().join(',');
 const quadroEl=document.getElementById('quadro');
 if(!forcar&&assinatura===assinaturaFunil&&quadroEl.children.length)return;
 assinaturaFunil=assinatura;
@@ -13421,7 +13457,7 @@ ancorasCartoes[col.dataset.idx]=ancora});
 quadroEl.innerHTML=colunas.map(function(col){
 const clientes=col.clientes;
 const limiteColuna=limitesCartoesFunil[col.idx]||60;
-const cartoes=clientes.slice(0,limiteColuna).map(function(c){const subCartao=col.idx===9?cacheSubFunil[c.telefone]:undefined;return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div>'+(subCartao!==undefined?'<div><span class="etiqueta" style="background:'+CORES[subCartao]+';color:'+corTextoSobreFundo(CORES[subCartao])+'">↳ '+esc(nomesSub10Funil()[subCartao])+'</span></div>':'')+'<div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
+const cartoes=clientes.slice(0,limiteColuna).map(function(c){const subCartao=col.idx===9?cacheSubFunil[c.telefone]:col.idx===10?cacheSub11Funil[c.telefone]:undefined;return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div>'+(subCartao!==undefined?'<div><span class="etiqueta" style="background:'+CORES[subCartao]+';color:'+corTextoSobreFundo(CORES[subCartao])+'">↳ '+esc(nomesSub10Funil()[subCartao])+'</span></div>':'')+'<div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
 return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
 quadroEl.scrollLeft=rolagemQuadro;
 quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes'),ancora=ancorasCartoes[col.dataset.idx];
@@ -13641,7 +13677,7 @@ async function carregarFechadasFunil(){try{const d=await(await fetch('/api/fecha
 /* Grafico de linhas da evolucao das etiquetas (SVG proprio, sem
    biblioteca). Linhas nas cores do gradiente vinho, escurecidas onde
    a cor da etiqueta e clarinha demais pra linha aparecer. */
-const CORES_LINHAS_GRAFICO=['#e08a96','#dd7f8c','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#57101f','#4a0d10','#546e7a'];
+const CORES_LINHAS_GRAFICO=['#e08a96','#dd7f8c','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#57101f','#4a0d10','#546e7a','#0f766e'];
 let periodoGraficoEtiquetas={dias:30},dadosGraficoEtiquetas=null,linhasOcultasGrafico={};
 function fmtDiaGrafico(dia){const p=String(dia||'').split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:String(dia||'')}
 async function carregarGraficoEtiquetas(){
@@ -14035,22 +14071,29 @@ function atualizarBarraKanbanIdeias(){
   sel.innerHTML=html;
   var selSub=document.getElementById('sub10KanbanIdeias');
   if(selSub){
-    var subAtual=cacheSubFunil[chatAtual];
+    var subAtual=atualIdx===10?cacheSub11Funil[chatAtual]:cacheSubFunil[chatAtual];
     var htmlSub='<option value=""'+(subAtual===undefined?' selected':'')+'>Sem marcação</option>';
     nomesSub10Funil().forEach(function(n,i){
       htmlSub+='<option value="'+i+'"'+(subAtual===i?' selected':'')+'>↳ '+esc(n)+'</option>';
     });
     selSub.innerHTML=htmlSub;
-    selSub.style.display=atualIdx===9?'':'none';
+    selSub.style.display=(atualIdx===9||atualIdx===10)?'':'none';
   }
 }
 window.trocarSub10KanbanIdeias=async function(valor){
   if(!chatAtual)return;
   var idx=valor===''?null:Number(valor);
+  var eh11=cacheMapaFunil[chatAtual]===10;
   try{
-    await postIdeias('/api/etiquetas/sub10',{telefone:chatAtual,sub10:idx});
-    if(idx===null)delete cacheSubFunil[chatAtual];else cacheSubFunil[chatAtual]=idx;
-    try{localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil))}catch(e){}
+    if(eh11){
+      await postIdeias('/api/etiquetas/sub11',{telefone:chatAtual,sub11:idx});
+      if(idx===null)delete cacheSub11Funil[chatAtual];else cacheSub11Funil[chatAtual]=idx;
+      try{localStorage.setItem('sub11Conversas',JSON.stringify(cacheSub11Funil))}catch(e){}
+    }else{
+      await postIdeias('/api/etiquetas/sub10',{telefone:chatAtual,sub10:idx});
+      if(idx===null)delete cacheSubFunil[chatAtual];else cacheSubFunil[chatAtual]=idx;
+      try{localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil))}catch(e){}
+    }
     assinaturaFunil='';carregarFunil(true);atualizarBarraKanbanIdeias();
   }catch(e){alert('Não consegui trocar a sub-etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
 };
@@ -15184,7 +15227,7 @@ registrarToqueNeutro(e.target,e.clientX||0,e.clientY||0);
 document.addEventListener('dblclick',function(e){gestoDoisToques(e.target)},true);
 let modelosLista=[],modeloEscolhido='',modeloDisparoEscolhido='',modeloCampanhaEscolhido='',modeloObj=null,modeloDisparoObj=null,modeloCampanhaObj=null;
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
-const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual */
+const CORES_ETIQUETAS=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a','#0f766e'];/* gradiente vinho: Cliente Novo clarinho -> Comprou vinho fechado; Mario Lopes (10) igual; Rua da Mooca (11) verde-azulado */
 function corTextoSobreFundo(hex){
   const m=/^#([0-9a-f]{6})$/i.exec(String(hex||''));if(!m)return '#fff';
   const rgb=[0,2,4].map(function(i){const v=parseInt(m[1].slice(i,i+2),16)/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4)});
@@ -15270,8 +15313,8 @@ function redesenharPreservandoFoco(container, html) {
   container.innerHTML = html;
   restaurarFocoRedesenho(container, foco);
 }
-let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}');
-function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomes[i]||('Etiqueta '+(i+1))})}
+let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}'),cacheSub11=lerLocal('sub11Conversas','{}');
+function nomesEtiquetas(){return CORES_ETIQUETAS.map(function(_,i){return cacheNomes[i]||(i===10?'Rua da Mooca':('Etiqueta '+(i+1)))})}
 function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
 function lidasConversas(){return lerLocal('lidasConversas','{}')}
 let cacheArquivadas=lerLocal('arquivadasConversas','{}');
@@ -15451,7 +15494,7 @@ modalFecharTel='';modalFecharNome='';
 salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();try{atualizarFichaCliente(true)}catch(e){}
 if(telAlvo!==atual&&typeof avisoEmbaixo==='function')avisoEmbaixo('Conversa fechada (a que estava no modal).')}
 function concluirTarefa(){const f=cacheFechadas[atual];if(!f)return;f.tarefa='';f.quando=null;salvarFechadas();atualizarBtnFechar();carregarLista()}
-function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
+function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub));localStorage.setItem('sub11Conversas',JSON.stringify(cacheSub11))}
 async function postEtiquetas(rota,corpo,desfazer){
 try{
 const r=await fetchComTimeoutPainel(rota,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)},15000,'salvar a etiqueta');
@@ -15926,10 +15969,10 @@ if(alarmes4h[chave]&&agora-alarmes4h[chave]<60*60*1000)continue;
 if(tocarSirene()){alarmes4h[chave]=agora;break}
 }}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
-const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length;
-if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
-else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
+const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!Object.keys(d.sub11||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
+const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||Object.keys(cacheSub11).length||cacheNomes.length||cacheNomesSub.length;
+if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,sub11:cacheSub11,nomes:cacheNomes,nomesSub:cacheNomesSub})});
+else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};cacheSub11=d.sub11||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bf=document.getElementById('btnArquivarFicha');if(bf){bf.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}const sv2=document.getElementById('fichaSituacaoValor');if(sv2&&atual)sv2.textContent=((cacheFechadas[atual]&&cacheFechadas[atual].fechada)?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 let ultimoToqueArquivar=0;
@@ -15981,14 +16024,15 @@ const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.repl
 const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,filtroBotaoLista,filtroAguardando,filtroValor,filtroSubValor].join('|');
 if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
 const arq=arquivadasConversas();
-const cont={todas:0,sem:0,com:0,etiquetas:[0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0,botaoAbertas:0,botaoFechadas:0,botaoSem:0,botaoCom:0};
+const cont={todas:0,sem:0,com:0,etiquetas:[0,0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],sub11Todas:0,sub11Sem:0,sub11:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0,botaoAbertas:0,botaoFechadas:0,botaoSem:0,botaoCom:0};
 for(const c of listaAtual){
 const buscaOk=!busca||semAcento(c.nome).indexOf(busca)!==-1||(buscaNum&&c.telefone.indexOf(buscaNum)!==-1);
 if(!buscaOk)continue;
-const idx=cacheMapa[c.telefone],sub=cacheSub[c.telefone];
+const idx=cacheMapa[c.telefone],sub=cacheSub[c.telefone],sub11=cacheSub11[c.telefone];
 const fechada=!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada);
 const etiquetaOk=filtroValor==='sem'?idx===undefined:filtroValor==='com'?idx!==undefined:filtroValor!=='todas'?idx===Number(filtroValor):true;
-const subOk=filtroValor!=='9'||filtroSubValor==='todas'||(filtroSubValor==='sem'?sub===undefined:sub===Number(filtroSubValor));
+const subAtualFiltro=filtroValor==='10'?sub11:sub;
+const subOk=(filtroValor!=='9'&&filtroValor!=='10')||filtroSubValor==='todas'||(filtroSubValor==='sem'?subAtualFiltro===undefined:subAtualFiltro===Number(filtroSubValor));
 // Cada um dos 4 botoes sozinho: previsao do clique, so com busca+aguardando por cima
 if(!arq[c.telefone]&&(!filtroAguardando||conversaAguardando(c))){
 if(fechada){cont.fechadas++;cont.botaoFechadas++}else{cont.abertas++;cont.botaoAbertas++}
@@ -16000,8 +16044,9 @@ if(etiquetaOk&&subOk&&botaoOk&&conversaAguardando(c))cont.aguardando++;
 if(filtroAguardando){if(arq[c.telefone]||!conversaAguardando(c))continue}
 else if(!!arq[c.telefone]!==verArquivadas)continue;
 cont.todas++;
-if(idx===undefined)cont.sem++;else{cont.com++;if(idx>=0&&idx<10)cont.etiquetas[idx]++}
+if(idx===undefined)cont.sem++;else{cont.com++;if(idx>=0&&idx<11)cont.etiquetas[idx]++}
 if(idx===9){cont.subTodas++;if(sub===undefined)cont.subSem++;else if(sub>=0&&sub<10)cont.sub[sub]++}
+if(idx===10){cont.sub11Todas++;if(sub11===undefined)cont.sub11Sem++;else if(sub11>=0&&sub11<10)cont.sub11[sub11]++}
 }
 cacheContagensFiltro=cont;chaveContagensFiltro=chave;return cont}
 function contagemFiltroEtiqueta(v,subV){
@@ -16009,10 +16054,10 @@ const cont=contagensFiltro();
 if(v==='todas')return cont.todas;
 if(v==='sem')return cont.sem;
 if(v==='com')return cont.com;
-if(v==='9'&&subV!==undefined){
-if(subV==='todas')return cont.subTodas;
-if(subV==='sem')return cont.subSem;
-return cont.sub[Number(subV)]||0}
+if((v==='9'||v==='10')&&subV!==undefined){
+if(subV==='todas')return v==='10'?cont.sub11Todas:cont.subTodas;
+if(subV==='sem')return v==='10'?cont.sub11Sem:cont.subSem;
+return (v==='10'?cont.sub11:cont.sub)[Number(subV)]||0}
 return cont.etiquetas[Number(v)]||0}
 let ultimaAtualizacaoEtiquetasFiltro=0;
 function atualizarEtiquetasAoFiltrar(){
@@ -16023,7 +16068,7 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
 btn.innerHTML=filtroValor==='todas'?'🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),(i===9||i===10)?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 if(v==='sem'||v==='com'){
@@ -16040,9 +16085,10 @@ filtroValor=v;filtroSubValor='todas';filtroBotaoLista='';verFechadas=false;
 document.getElementById('listaFiltro').classList.remove('aberta');
 assinaturaLista='';montarFiltro();desenharLista(listaAtual);atualizarBotoesFechadas();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();carregarLista();atualizarEtiquetasAoFiltrar()}
 function montarFiltroSub10(){const nomes=nomesSub10(),btn=document.getElementById('filtroSub10Btn');
-btn.innerHTML=filtroSubValor==='todas'?'↳ Todas de dentro da 10 ('+contagemFiltroEtiqueta('9','todas')+') ▾':filtroSubValor==='sem'?bolinha('#ccc')+'Sem marcação dentro da 10 ('+contagemFiltroEtiqueta('9','sem')+') ▾':bolinha(CORES[Number(filtroSubValor)])+esc(nomes[Number(filtroSubValor)])+' ('+contagemFiltroEtiqueta('9',filtroSubValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltroSub10'),'<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da 10 ('+contagemFiltroEtiqueta('9','todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">'+bolinha('#ccc')+'Sem marcação dentro da 10 ('+contagemFiltroEtiqueta('9','sem')+')'+(filtroSubValor==='sem'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10('+i+')">'+bolinha(CORES[i])+esc(n)+' ('+contagemFiltroEtiqueta('9',String(i))+')'+(filtroSubValor===String(i)?' ✔️':'')+'</button>'}).join(''));
-btn.style.display=filtroValor==='9'?'':'none';if(filtroValor!=='9')document.getElementById('listaFiltroSub10').classList.remove('aberta')}
+const pai=filtroValor==='10'?'10':'9',rotuloPai=filtroValor==='10'?'11':'10';
+btn.innerHTML=filtroSubValor==='todas'?'↳ Todas de dentro da '+rotuloPai+' ('+contagemFiltroEtiqueta(pai,'todas')+') ▾':filtroSubValor==='sem'?bolinha('#ccc')+'Sem marcação dentro da '+rotuloPai+' ('+contagemFiltroEtiqueta(pai,'sem')+') ▾':bolinha(CORES[Number(filtroSubValor)])+esc(nomes[Number(filtroSubValor)])+' ('+contagemFiltroEtiqueta(pai,filtroSubValor)+') ▾';
+redesenharPreservandoFoco(document.getElementById('listaFiltroSub10'),'<button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'todas\\')">↳ Todas de dentro da '+rotuloPai+' ('+contagemFiltroEtiqueta(pai,'todas')+')</button><button class="opcaoEtiqueta" onclick="escolherFiltroSub10(\\'sem\\')">'+bolinha('#ccc')+'Sem marcação dentro da '+rotuloPai+' ('+contagemFiltroEtiqueta(pai,'sem')+')'+(filtroSubValor==='sem'?' ✔️':'')+'</button>'+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltroSub10('+i+')">'+bolinha(CORES[i])+esc(n)+' ('+contagemFiltroEtiqueta(pai,String(i))+')'+(filtroSubValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+btn.style.display=(filtroValor==='9'||filtroValor==='10')?'':'none';if(filtroValor!=='9'&&filtroValor!=='10')document.getElementById('listaFiltroSub10').classList.remove('aberta')}
 function escolherFiltroSub10(v){v=String(v);
 if(v!=='todas'&&v===filtroSubValor)v='todas';
 filtroSubValor=v;document.getElementById('listaFiltroSub10').classList.remove('aberta');
@@ -16055,16 +16101,16 @@ if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chi
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasConversa'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>'));
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasTopo'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Sem etiqueta</button>'));
 montarSelectSub10()}
-function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?cacheSub[atual]:undefined;
+function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?(cacheMapa[atual]===10?cacheSub11[atual]:cacheSub[atual]):undefined;
 btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesSub10()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Marcação</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Marcação: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher marcação';btn.setAttribute('aria-label',btn.title);
-const eh10=atual&&cacheMapa[atual]===9;btn.style.display=eh10?'':'none';if(!eh10)document.getElementById('listaSub10Conversa').classList.remove('aberta');
+const eh10=atual&&(cacheMapa[atual]===9||cacheMapa[atual]===10);btn.style.display=eh10?'':'none';if(!eh10)document.getElementById('listaSub10Conversa').classList.remove('aberta');
 const opcoesSub10='<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação'+(idx===undefined?' ✔️':'')+'</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+(idx===i?' ✔️':'')+'</button>'}).join('');
 redesenharPreservandoFoco(document.getElementById('listaSub10Conversa'),opcoesSub10);
 /* Chip da sub-etiqueta no topo da conversa (embaixo da etiqueta 10):
    era o que faltava — o seletor so existia escondido no A1 das
    Configuracoes, que some no celular. */
 const chipSubTopo=document.getElementById('sub10Topo');
-if(chipSubTopo){if(eh10){chipSubTopo.style.display='inline-flex';chipSubTopo.style.background=idx!==undefined?CORES[idx]:'#e9edef';chipSubTopo.style.color=idx!==undefined?corTextoSobreFundo(CORES[idx]):'#54656f';chipSubTopo.innerHTML='<span class="nomeEtiquetaChip">↳ '+esc(idx!==undefined?nomesSub10()[idx]:'Marcação')+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipSubTopo.title=idx!==undefined?'Sub-etiqueta: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher sub-etiqueta do '+nomesEtiquetas()[9];chipSubTopo.setAttribute('aria-label',chipSubTopo.title)}else{chipSubTopo.style.display='none';document.getElementById('listaSub10Topo').classList.remove('aberta')}}
+if(chipSubTopo){if(eh10){chipSubTopo.style.display='inline-flex';chipSubTopo.style.background=idx!==undefined?CORES[idx]:'#e9edef';chipSubTopo.style.color=idx!==undefined?corTextoSobreFundo(CORES[idx]):'#54656f';chipSubTopo.innerHTML='<span class="nomeEtiquetaChip">↳ '+esc(idx!==undefined?nomesSub10()[idx]:'Marcação')+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipSubTopo.title=idx!==undefined?'Sub-etiqueta: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher sub-etiqueta do '+nomesEtiquetas()[cacheMapa[atual]];chipSubTopo.setAttribute('aria-label',chipSubTopo.title)}else{chipSubTopo.style.display='none';document.getElementById('listaSub10Topo').classList.remove('aberta')}}
 redesenharPreservandoFoco(document.getElementById('listaSub10Topo'),opcoesSub10)}
 function escolherEtiqueta(v){if(!atual)return;const tel=atual,anterior=cacheMapa[tel];
 if(v==='')delete cacheMapa[tel];else cacheMapa[tel]=Number(v);backupEtiquetasLocal();
@@ -16072,21 +16118,21 @@ postEtiquetas('/api/etiquetas/conversa',{telefone:tel,etiqueta:v===''?null:Numbe
 if(anterior===undefined)delete cacheMapa[tel];else cacheMapa[tel]=anterior;
 backupEtiquetasLocal();montarSelectConversa();assinaturaLista='';desenharLista(listaAtual);atualizarFichaCliente(true)});
 document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.remove('aberta');montarSelectConversa();carregarLista()}
-function escolherSub10(v){if(!atual)return;const tel=atual,anterior=cacheSub[tel];
-if(v==='')delete cacheSub[tel];else cacheSub[tel]=Number(v);backupEtiquetasLocal();
-postEtiquetas('/api/etiquetas/sub10',{telefone:tel,sub10:v===''?null:Number(v)},function(){
-if(anterior===undefined)delete cacheSub[tel];else cacheSub[tel]=anterior;
+function escolherSub10(v){if(!atual)return;const tel=atual,eh11=cacheMapa[tel]===10,cacheSubAtual=eh11?cacheSub11:cacheSub,anterior=cacheSubAtual[tel];
+if(v==='')delete cacheSubAtual[tel];else cacheSubAtual[tel]=Number(v);backupEtiquetasLocal();
+postEtiquetas(eh11?'/api/etiquetas/sub11':'/api/etiquetas/sub10',eh11?{telefone:tel,sub11:v===''?null:Number(v)}:{telefone:tel,sub10:v===''?null:Number(v)},function(){
+if(anterior===undefined)delete cacheSubAtual[tel];else cacheSubAtual[tel]=anterior;
 backupEtiquetasLocal();montarSelectSub10();assinaturaLista='';desenharLista(listaAtual);atualizarFichaCliente(true)});
 document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaSub10Topo').classList.remove('aberta');montarSelectSub10();carregarLista();if(typeof atualizarFichaCliente==='function')atualizarFichaCliente(true)}
 function camposNomes(id,nomes,cores){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+(cores||CORES)[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
 function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas(),CORES_ETIQUETAS);
-document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9];
+document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9]+' e da '+nomesEtiquetas()[10];
 camposNomes('camposSub10',nomesSub10());document.getElementById('modalEtiquetas').style.display='flex';
 if(window.innerWidth>768){const primeiroCampoEtiqueta=document.querySelector('#modalEtiquetas input');if(primeiroCampoEtiqueta)primeiroCampoEtiqueta.focus()}}
 function fecharEtiquetas(){document.getElementById('modalEtiquetas').style.display='none'}
 async function salvarEtiquetas(){
 const nomesAntes=cacheNomes,nomesSubAntes=cacheNomesSub;
-cacheNomes=CORES.map(function(_,i){return document.getElementById('camposEtiquetas'+i).value.trim()||('Etiqueta '+(i+1))});
+cacheNomes=CORES_ETIQUETAS.map(function(_,i){return document.getElementById('camposEtiquetas'+i).value.trim()||(i===10?'Rua da Mooca':('Etiqueta '+(i+1)))});
 cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Mario Lopes '+(i+1))});
 backupEtiquetasLocal();
 const ok=await postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub},function(){
@@ -16141,8 +16187,9 @@ if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroValor==='com'&&cacheMapa[c.telefone]===undefined)return false;
 if(filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
-if(filtroValor==='9'){if(filtroSubValor==='sem'&&cacheSub[c.telefone]!==undefined)return false;
-if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&cacheSub[c.telefone]!==Number(filtroSubValor))return false}
+if(filtroValor==='9'||filtroValor==='10'){const subFiltro=filtroValor==='10'?cacheSub11[c.telefone]:cacheSub[c.telefone];
+if(filtroSubValor==='sem'&&subFiltro!==undefined)return false;
+if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&subFiltro!==Number(filtroSubValor))return false}
 return true});
 window.__aguardandoFiltradas=contagensFiltro().aguardando;
 if(filtroAguardando)filtrada=filtrada.filter(conversaAguardando);
@@ -16154,12 +16201,13 @@ totalFiltrada=filtrada.length;
 try{montarFiltro();atualizarBotoesFechadas()}catch(e){}
 const visiveis=filtrada.slice(0,limiteLista);
 const caixaMsgsAssinatura=document.getElementById('msgs');const abertaNoFimAssinatura=atual&&caixaMsgsAssinatura&&(caixaMsgsAssinatura.scrollHeight-caixaMsgsAssinatura.scrollTop-caixaMsgsAssinatura.clientHeight<120)?1:0;
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+abertaNoFimAssinatura+'|'+(document.hidden?1:0)+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+abertaNoFimAssinatura+'|'+(document.hidden?1:0)+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+cacheSub11[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
 let selo=idx!==undefined?'<div style="margin-top:1px;line-height:1.1"><span class="etiqueta" style="margin-top:2px;background:'+CORES_ETIQUETAS[idx]+';color:'+corTextoSobreFundo(CORES_ETIQUETAS[idx])+'">'+esc(nomes[idx])+'</span>':'';
-if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="margin-top:2px;background:'+CORES[cacheSub[c.telefone]]+';color:'+corTextoSobreFundo(CORES[cacheSub[c.telefone]])+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
+const subItem=idx===9?cacheSub[c.telefone]:idx===10?cacheSub11[c.telefone]:undefined;
+if(subItem!==undefined)selo+=' <span class="etiqueta" style="margin-top:2px;background:'+CORES[subItem]+';color:'+corTextoSobreFundo(CORES[subItem])+'">↳ '+esc(nomesSub10()[subItem])+'</span>';
 if(idx!==undefined)selo+='</div>';
 if(c.operador)selo+='<div class="prazo" style="color:#6a1b9a">👤 Atendido por '+esc(c.operador)+'</div>';
 const fc=cacheFechadas[c.telefone];if(fc&&fc.tarefa)selo+='<div class="prazo tarefaAgendada" data-quando="'+(fc.quando||'')+'">📌 '+(fc.quando?new Date(fc.quando).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+' - ':'')+esc(fc.tarefa)+'</div>';
@@ -16182,7 +16230,7 @@ if(rolagemLista>8){const itensAntes=elLista.querySelectorAll('.item[data-telefon
 for(let i=0;i<itensAntes.length;i++){const it=itensAntes[i];
 if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('data-telefone')||'';ancoraDeltaLista=rolagemLista-it.offsetTop;break}}}
 const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor==='com'?'Com etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
-const nomeFiltroSub=filtroValor==='9'&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da 10':'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
+const nomeFiltroSub=(filtroValor==='9'||filtroValor==='10')&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da '+(filtroValor==='10'?'11':'10'):'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
 const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(filtroValor==='sem'?' sem etiqueta':filtroValor==='com'?' com etiqueta':nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'');
 const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
 redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">'+(filtroValor==='sem'?'Nenhum cliente sem etiqueta aqui':filtroValor==='com'?'Nenhum cliente com etiqueta aqui':'Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui')+'</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
@@ -16366,7 +16414,7 @@ if(foiProFim)descerProFim(bMsgs);else restaurarAncoraRolagem(bMsgs,ancoraMsgs,ro
 else if(foiProFim)descerProFim(bMsgs);
 try{reaplicarBolhasOtistas(tel,c.mensagens);if(foiProFim)descerProFim(bMsgs)}catch(e){}
 sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:trocaConversa,foiProFim:foiProFim,novas:novasCliente});
-const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
+const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+cacheSub[tel]+'|'+cacheSub11[tel]+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
 if(assinaturaSelect!==window.__assinaturaSelect){window.__assinaturaSelect=assinaturaSelect;montarSelectConversa()}
 const campoNomeModelo=document.querySelector('input[data-auto-nome="1"]');
 if(campoNomeModelo&&modeloConversaTel===tel&&campoNomeModelo.dataset.editado!=='1'){const nomeAutoNovo=nomeClienteAtual();if(campoNomeModelo.value!==nomeAutoNovo){campoNomeModelo.value=nomeAutoNovo;atualizarPreviaModelo()}}
@@ -17491,11 +17539,14 @@ function escolherEtiquetaFicha(v) {
 }
 function escolherSub10Ficha(v) {
   if (!atual) return;
-  const tel = atual, anterior = cacheSub[tel];
-  if (v === '') delete cacheSub[tel]; else cacheSub[tel] = Number(v);
+  const tel = atual, eh11 = cacheMapa[tel] === 10;
+  const cacheSubAtual = eh11 ? cacheSub11 : cacheSub, anterior = cacheSubAtual[tel];
+  if (v === '') delete cacheSubAtual[tel]; else cacheSubAtual[tel] = Number(v);
   backupEtiquetasLocal();
-  postEtiquetas('/api/etiquetas/sub10', { telefone: tel, sub10: v === '' ? null : Number(v) }, function() {
-    if (anterior === undefined) delete cacheSub[tel]; else cacheSub[tel] = anterior;
+  postEtiquetas(eh11 ? '/api/etiquetas/sub11' : '/api/etiquetas/sub10',
+    eh11 ? { telefone: tel, sub11: v === '' ? null : Number(v) }
+         : { telefone: tel, sub10: v === '' ? null : Number(v) }, function() {
+    if (anterior === undefined) delete cacheSubAtual[tel]; else cacheSubAtual[tel] = anterior;
     backupEtiquetasLocal(); montarSelectSub10(); assinaturaLista = ''; desenharLista(listaAtual);
     if (atual === tel) {
       const selSub = document.getElementById('fichaSub10Campo');
@@ -17573,12 +17624,12 @@ function atualizarFichaCliente(forcar) {
     return;
   }
   const idx = cacheMapa[atual];
-  const sub = cacheSub[atual];
+  const sub = idx === 10 ? cacheSub11[atual] : cacheSub[atual];
   const fechada = !!(cacheFechadas[atual] && cacheFechadas[atual].fechada);
   const assinatura = [atual, c ? c.nome : '', dados ? dados.nome : '', dados ? dados.atualizadoEm : 'carregando',
     dados && dados.historico ? dados.historico.total : '', c && c.ultima ? c.ultima.ts : '',
     c ? c.ultimaClienteTs || '' : '', c && c.ultimaClienteTs ? Math.floor((c.ultimaClienteTs + 86400000 - Date.now()) / 60000) : '',
-    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, arquivadasConversas()[atual] ? 1 : 0, nomesEtiquetas().join(','), nomesSub10().join(',')].join('|');
+    c ? (c.operador || '') : '', idx, sub, cacheSub[atual], cacheSub11[atual], fechada ? 1 : 0, arquivadasConversas()[atual] ? 1 : 0, nomesEtiquetas().join(','), nomesSub10().join(',')].join('|');
   if (!forcar && assinatura === assinaturaFicha && fichaRenderizadaTel === atual) return;
   assinaturaFicha = assinatura;
   const fichaRenderizadaTelAnterior = fichaRenderizadaTel;
@@ -17600,12 +17651,12 @@ function atualizarFichaCliente(forcar) {
     etiquetaOpcoes += '<option value="' + i + '"' + (idx === i ? ' selected' : '') + '>' + esc(n) + '</option>';
   });
   let subHtml = '';
-  if (idx === 9) {
+  if (idx === 9 || idx === 10) {
     let subOpcoes = '<option value=""' + (sub === undefined ? ' selected' : '') + '>Sem marcação</option>';
     nomesSub10().forEach(function(n, i) {
       subOpcoes += '<option value="' + i + '"' + (sub === i ? ' selected' : '') + '>' + esc(n) + '</option>';
     });
-    subHtml = '<label class="fichaRotulo" for="fichaSub10Campo" style="margin-top:12px">Sub-etiqueta do ' + esc(nomesEtiquetas()[9]) + '</label>' +
+    subHtml = '<label class="fichaRotulo" for="fichaSub10Campo" style="margin-top:12px">Sub-etiqueta do ' + esc(nomesEtiquetas()[idx]) + '</label>' +
       '<select id="fichaSub10Campo" class="fichaCampo" onchange="escolherSub10Ficha(this.value)" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' + subOpcoes + '</select>';
   }
   const janela = textoJanelaFicha(c);
@@ -17725,8 +17776,11 @@ function renderizarContatos(forcarContatos) {
       : (contatosPlataforma ? '' : ' (carregando a lista completa...)'));
   redesenharPreservandoFoco(caixa, (contatosAtualizacaoFalhou ? '<p style="color:#b3261e;font-weight:600">⚠️ Não consegui atualizar os contatos: ' + esc(contatosErroAtualizacao || 'rede lenta') + ' <button type="button" class="btnTentarDeNovo" onclick="carregarContatosPlataforma()">↻ Tentar de novo</button></p>' : '') + (visiveis.length ? visiveis.map(function(c) {
     const idx = cacheMapa[c.telefone];
-    const chip = idx !== undefined
-      ? ' <span class="fichaChip" style="background:' + CORES_ETIQUETAS[idx] + ';color:' + corTextoSobreFundo(CORES_ETIQUETAS[idx]) + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '';
+    const subContato = idx === 9 ? cacheSub[c.telefone] : idx === 10 ? cacheSub11[c.telefone] : undefined;
+    const chip = (idx !== undefined
+      ? ' <span class="fichaChip" style="background:' + CORES_ETIQUETAS[idx] + ';color:' + corTextoSobreFundo(CORES_ETIQUETAS[idx]) + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '')
+      + (subContato !== undefined
+        ? ' <span class="fichaChip" style="background:' + CORES[subContato] + ';color:' + corTextoSobreFundo(CORES[subContato]) + '">↳ ' + esc(nomesSub10()[subContato]) + '</span>' : '');
     const selo = c.temConversa ? '' : ' <span class="seloSemConversa">sem conversa ainda</span>';
     const extra = c.interesse ? '<div class="contatoInteresse">🎯 ' + esc(c.interesse) + '</div>' : '';
     return '<button class="linhaContato" data-telefone="' + esc(c.telefone) + '" data-nome="' + esc(c.nome || '') + '" onclick="abrirContatoPlataforma(this.dataset.telefone,this.dataset.nome)">' +
@@ -19704,14 +19758,14 @@ app.get('/api/ideias/resumo', async (req, res) => {
     const fimAnterior = somarDiasGrafico(inicio, -1);
     const inicioAnterior = somarDiasGrafico(fimAnterior, -(totalDiasResumo - 1));
     const inicioAnteriorTs = inicioDiaSaoPauloGrafico(inicioAnterior);
-    const anterior = { captados: 0, evolucoes: new Array(10).fill(0),
+    const anterior = { captados: 0, evolucoes: new Array(11).fill(0),
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     const primeirasTs = [];
     const baldes = new Map();
     const balde = dia => {
       const chave = chaveBaldeIdeias(dia, granularidade);
       if (!baldes.has(chave)) baldes.set(chave, { periodo: chave, captados: 0,
-        evolucoes: new Array(10).fill(0), pastasIniciadas: 0,
+        evolucoes: new Array(11).fill(0), pastasIniciadas: 0,
         pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 });
       return baldes.get(chave);
     };
@@ -19756,13 +19810,13 @@ app.get('/api/ideias/resumo', async (req, res) => {
     // Tempo medio em cada etiqueta: so intervalos FECHADOS (entrou numa
     // etiqueta e depois trocou), encerrados dentro do periodo. Quem
     // ainda esta na etiqueta nao entra, pra nao inventar tempo.
-    const tempoMedioEtiquetas = Array.from({ length: 10 },
+    const tempoMedioEtiquetas = Array.from({ length: 11 },
       () => ({ amostras: 0, mediaMs: null }));
     if (banco) {
       const rTudo = await banco.query(
         'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts < $1 ORDER BY telefone, ts, id',
         [fimTs]);
-      const somasTempo = new Array(10).fill(0);
+      const somasTempo = new Array(11).fill(0);
       let telAtual = null, idxAtual = null, desdeAtual = null;
       for (const m of rTudo.rows) {
         const tel = String(m.telefone), ts = Number(m.ts);
@@ -19830,7 +19884,7 @@ app.get('/api/ideias/resumo', async (req, res) => {
     }
     const serie = [...baldes.values()].sort((a, b) =>
       a.periodo < b.periodo ? -1 : a.periodo > b.periodo ? 1 : 0);
-    const totais = { captados: 0, evolucoes: new Array(10).fill(0),
+    const totais = { captados: 0, evolucoes: new Array(11).fill(0),
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     for (const b of serie) {
       totais.captados += b.captados;
