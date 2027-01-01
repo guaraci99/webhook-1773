@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-topo-menor-1';
+const VERSAO_PAINEL = '2027-01-01-botoes-modelo-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -16603,7 +16603,7 @@ input.campoInlineModelo::placeholder{color:#b91c1c;opacity:.65}
 .modeloNovoAviso{font-size:13px;color:#667781;margin-top:10px;line-height:1.45}
 #btnAprovarModeloNovo{width:100%;margin-top:12px;background:#128c4b;color:#fff;border:none;border-radius:999px;padding:13px 18px;font-size:16px;font-weight:800;cursor:pointer}
 #btnAprovarModeloNovo:disabled{opacity:.6;cursor:wait}
-#btnModeloNovo{flex:0 0 auto;background:#fff;color:#b91c1c;border:1.5px solid #e5b4b4}
+#btnModeloNovo{flex:0 0 auto;padding:3.5px 13px!important;font-size:12px!important;background:#fff;color:#b91c1c;border:1.5px solid #e5b4b4}
 #statusModeloNovo{display:none;flex:0 0 auto;align-items:center;gap:10px;background:#fff8e1;color:#5d4037;border-top:1px solid #ffe082;padding:9px 14px;font-size:13.5px;line-height:1.4}
 #statusModeloNovo span{flex:1;min-width:0;overflow-wrap:anywhere}
 #statusModeloNovo button{flex:0 0 auto;background:#fff;color:#b91c1c;border:1px solid #e5b4b4;border-radius:999px;padding:6px 12px;font-weight:700}
@@ -16700,7 +16700,7 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 #gradeEmojis button{background:transparent;padding:7px 0!important;font-size:24px;line-height:1.25;border-radius:10px}
 #gradeEmojis button:hover{background:#f0f2f5}
 .emojisVazio{grid-column:1/-1;text-align:center;color:#8696a0;font-size:13px;padding:16px 8px}
-@media(max-width:768px){#rodape{gap:5px;padding:5px calc(6px + env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left))}#texto{flex:1;min-width:0;padding:9px 4px!important}#rodape button{padding:10px 12px;font-size:13px}#btnAnexar{padding:0!important}#btnEmoji{padding:0!important}#btnGravar{padding:0 10px!important}#modeloBtn{padding:5px 11px!important;font-size:12px!important}#btnEnviarModelo{padding:5px 13px!important;font-size:12px!important}#gradeEmojis{max-height:200px}}
+@media(max-width:768px){#rodape{gap:5px;padding:5px calc(6px + env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) calc(6px + env(safe-area-inset-left))}#texto{flex:1;min-width:0;padding:9px 4px!important}#rodape button{padding:10px 12px;font-size:13px}#btnAnexar{padding:0!important}#btnEmoji{padding:0!important}#btnGravar{padding:0 10px!important}#modeloBtn{padding:5px 11px!important;font-size:12px!important}#btnEnviarModelo{padding:5px 13px!important;font-size:12px!important}#btnModeloNovo{padding:3.5px 13px!important;font-size:12px!important}#gradeEmojis{max-height:200px}}
 /* ===== Cabecalho da conversa estilo WhatsApp: foto + etiqueta de lado ===== */
 #topo{flex-wrap:nowrap;padding:8px 12px;min-height:58px}
 #topoIdentidade{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
@@ -17088,7 +17088,7 @@ body.celular-paisagem.ficha-aberta #fichaCliente{display:block}
 input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.campoRobo,.campoCampanha,.caixaVariaveisModelo input,#variaveisModeloCampanha input,#variaveisModeloDisparo input,#buscaContatos,#filtroEtiquetaContatos,.linhaEtiqueta input,.modal input,.modal textarea,.modal select{font-size:16px!important}
 #btnVoltarMobile{width:44px!important;height:44px!important;flex-basis:44px!important}
 #btnEmoji,#btnAnexar{width:44px!important;height:44px!important;flex-basis:44px!important}
-#modeloBtn,#btnEnviarModelo,#btnAtualizarModelos{min-height:40px}
+#modeloBtn,#btnEnviarModelo,#btnModeloNovo,#btnAtualizarModelos{min-height:40px}
 #btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:24px}
 #acoesConversaMobile button{min-height:40px}
 #btnSinoCelular{min-height:40px}
