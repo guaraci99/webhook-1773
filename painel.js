@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-credito-facil-link-1';
+const VERSAO_PAINEL = '2027-01-01-subetiqueta-mario-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -13324,8 +13324,9 @@ function corTextoSobreFundo(hex){
 }
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
-let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}');
+let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}'),cacheNomesSubFunil=lerLocal('nomesSub10','[]'),cacheSubFunil=lerLocal('sub10Conversas','{}');
 function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
+function nomesSub10Funil(){return CORES.map(function(_,i){return cacheNomesSubFunil[i]||('Mario Lopes '+(i+1))})}
 let cacheArquivadasFunil=lerLocal('arquivadasConversas','{}');
 function arquivadasConversas(){return cacheArquivadasFunil}
 let ultimaSyncArquivadasFunil=0,ultimaSyncEtiquetasFunil=0;
@@ -13345,11 +13346,12 @@ const agora=Date.now();
 if(!forcar&&agora-ultimaSyncEtiquetasFunil<30000)return;
 ultimaSyncEtiquetasFunil=agora;
 try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){
-const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil);
+if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length||Object.keys(d.sub||{}).length||(d.nomesSub||[]).length){
+const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheNomesSubFunil);
 cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
-if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil))assinaturaFunil='';
-localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
+cacheSubFunil=d.sub||{};if((d.nomesSub||[]).length)cacheNomesSubFunil=d.nomesSub;
+if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheSubFunil)+'|'+JSON.stringify(cacheNomesSubFunil))assinaturaFunil='';
+localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSubFunil));}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
 let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={},chatEmCursoFunil='',chatErroFunil='',cacheFechadasFunil={};
 function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');const fechadaFunil=!!(chatAtual&&cacheFechadasFunil[chatAtual]&&cacheFechadasFunil[chatAtual].fechada);const travar=!!travado||fechadaFunil;if(campo){campo.disabled=travar;campo.placeholder=travado?'Carregando conversa...':fechadaFunil?'🔒 Conversa fechada. Reabre pra responder':'Digite a mensagem';campo.title=campo.placeholder}if(btn){btn.disabled=travar;btn.title=travar?campo.placeholder:''}}
@@ -13405,7 +13407,7 @@ const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES_ETIQUETAS[i]}}));
 colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
 desenharTrianguloFunil(colunas,ativas.length);
-const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';');
+const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(col.idx===9?cacheSubFunil[c.telefone]:'')+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';')+'|'+nomesSub10Funil().join(',');
 const quadroEl=document.getElementById('quadro');
 if(!forcar&&assinatura===assinaturaFunil&&quadroEl.children.length)return;
 assinaturaFunil=assinatura;
@@ -13419,7 +13421,7 @@ ancorasCartoes[col.dataset.idx]=ancora});
 quadroEl.innerHTML=colunas.map(function(col){
 const clientes=col.clientes;
 const limiteColuna=limitesCartoesFunil[col.idx]||60;
-const cartoes=clientes.slice(0,limiteColuna).map(function(c){return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
+const cartoes=clientes.slice(0,limiteColuna).map(function(c){const subCartao=col.idx===9?cacheSubFunil[c.telefone]:undefined;return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div>'+(subCartao!==undefined?'<div><span class="etiqueta" style="background:'+CORES[subCartao]+';color:'+corTextoSobreFundo(CORES[subCartao])+'">↳ '+esc(nomesSub10Funil()[subCartao])+'</span></div>':'')+'<div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
 return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
 quadroEl.scrollLeft=rolagemQuadro;
 quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes'),ancora=ancorasCartoes[col.dataset.idx];
@@ -14013,6 +14015,7 @@ var caixaChat=document.getElementById('caixaChat');
 var barra=document.createElement('div');
 barra.id='barraKanbanIdeias';
 barra.innerHTML='<select id="etiquetaKanbanIdeias" aria-label="Etiqueta do cliente" onchange="trocarEtiquetaKanbanIdeias(this.value)"></select>'
++'<select id="sub10KanbanIdeias" aria-label="Sub-etiqueta do cliente" onchange="trocarSub10KanbanIdeias(this.value)" style="display:none"></select>'
 +'<button type="button" onclick="alternarPainelKanbanIdeias(\\'ficha\\')">👤 Ficha</button>'
 +'<button type="button" onclick="alternarPainelKanbanIdeias(\\'pasta\\')">📁 Pasta</button>';
 var painel=document.createElement('div');
@@ -14030,7 +14033,27 @@ function atualizarBarraKanbanIdeias(){
     html+='<option value="'+i+'"'+(atualIdx===i?' selected':'')+'>'+esc(n)+'</option>';
   });
   sel.innerHTML=html;
+  var selSub=document.getElementById('sub10KanbanIdeias');
+  if(selSub){
+    var subAtual=cacheSubFunil[chatAtual];
+    var htmlSub='<option value=""'+(subAtual===undefined?' selected':'')+'>Sem marcação</option>';
+    nomesSub10Funil().forEach(function(n,i){
+      htmlSub+='<option value="'+i+'"'+(subAtual===i?' selected':'')+'>↳ '+esc(n)+'</option>';
+    });
+    selSub.innerHTML=htmlSub;
+    selSub.style.display=atualIdx===9?'':'none';
+  }
 }
+window.trocarSub10KanbanIdeias=async function(valor){
+  if(!chatAtual)return;
+  var idx=valor===''?null:Number(valor);
+  try{
+    await postIdeias('/api/etiquetas/sub10',{telefone:chatAtual,sub10:idx});
+    if(idx===null)delete cacheSubFunil[chatAtual];else cacheSubFunil[chatAtual]=idx;
+    try{localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil))}catch(e){}
+    assinaturaFunil='';carregarFunil(true);atualizarBarraKanbanIdeias();
+  }catch(e){alert('Não consegui trocar a sub-etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
+};
 window.trocarEtiquetaKanbanIdeias=async function(valor){
   if(!chatAtual)return;
   var idx=valor===''?null:Number(valor);
@@ -14038,7 +14061,7 @@ window.trocarEtiquetaKanbanIdeias=async function(valor){
     await postIdeias('/api/etiquetas/conversa',{telefone:chatAtual,etiqueta:idx});
     if(idx===null)delete cacheMapaFunil[chatAtual];else cacheMapaFunil[chatAtual]=idx;
     try{localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil))}catch(e){}
-    assinaturaFunil='';carregarFunil(true);
+    assinaturaFunil='';carregarFunil(true);atualizarBarraKanbanIdeias();
   }catch(e){alert('Não consegui trocar a etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
 };
 window.alternarPainelKanbanIdeias=async function(tipo){
@@ -14647,6 +14670,9 @@ body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!importa
 #colunaEtiquetaTopo{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
+#sub10Topo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:3px 10px!important;border-radius:999px;font-size:11px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
+#listaSub10Topo{left:0;right:auto}
+@media(max-width:768px){#sub10Topo{max-width:118px;font-size:10.5px;padding:3px 8px!important}}
 @media(max-width:768px){#etiquetaTopo{max-width:118px;font-size:11px;padding:3px 9px!important}}
 /* ===== Celular so Atendimento (pedido do Guaraci): menu inferior e
    outras telas somem no mobile; notebook continua completo. ===== */
@@ -14746,7 +14772,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 </div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button type="button" id="btnAbertas" onclick="alternarVerFechadas(false)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button type="button" id="btnFechadas" onclick="alternarVerFechadas(true)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button><button type="button" id="btnSemEtiqueta" onclick="escolherFiltro('sem')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Sem etiqueta</button><button type="button" id="btnComEtiqueta" onclick="escolherFiltro('com')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Com etiqueta</button></div><div id="lista"></div></div>
 <div id="chat">
-<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span></span></span>
+<div id="topo"><span id="topoIdentidade"><button id="btnVoltarMobile" onclick="voltarParaLista()" aria-label="Voltar para a lista de conversas">←</button><span id="fotoTopo" class="avatar" style="display:none" aria-hidden="true"></span><span id="tituloCaixa"><span id="titulo">Selecione uma conversa</span><span id="subtituloTopo"></span></span><span id="caixaEtiquetaTopo"><span id="colunaEtiquetaTopo"><button type="button" id="etiquetaTopo" onclick="alternarListaEtiquetasTopo(event)" style="display:none"></button><button type="button" id="sub10Topo" onclick="alternarListaSub10Topo(event)" style="display:none"></button></span><span id="listaEtiquetasTopo" class="listaEtiquetas listaTopo"></span><span id="listaSub10Topo" class="listaEtiquetas listaTopo"></span></span></span>
 </div>
 <div id="acoesConversaMobile" aria-label="Ações da conversa"><span id="timer24hMobile" title="Janela de 24h">⏳ 24h: --:--:--</span><button type="button" id="btnArquivarMobile" onclick="alternarArquivar()">🗄️ Arquivar</button><button type="button" id="btnFecharMobile" onclick="abrirFecharConversa()">🔒 Fechar conversa</button><button type="button" id="btnFichaConversaMobile" onclick="alternarFichaMobile()">👤 Ficha</button></div>
 <div class="areaMsgs"><div id="msgs"></div><button type="button" id="btnDescerFim" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div>
@@ -15447,7 +15473,7 @@ const menu=document.getElementById('menuTopo');
 if(menu.classList.contains('aberto')&&!e.target.closest('#menuTopo')&&!e.target.closest('#btnMenu'))menu.classList.remove('aberto');
 if(!e.target.closest('#filtroEtiqueta')){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.remove('aberta')}
 if(!e.target.closest('#caixaEtiqueta'))document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
-if(!e.target.closest('#caixaEtiquetaTopo'))document.getElementById('listaEtiquetasTopo').classList.remove('aberta');
+if(!e.target.closest('#caixaEtiquetaTopo')){document.getElementById('listaEtiquetasTopo').classList.remove('aberta');document.getElementById('listaSub10Topo').classList.remove('aberta')}
 if(!e.target.closest('#caixaSub10'))document.getElementById('listaSub10Conversa').classList.remove('aberta');
 if(!e.target.closest('#caixaModelo')){document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia()}
 const listaDispFora=document.getElementById('listaModelosDisparo');if(listaDispFora&&!e.target.closest('#caixaModeloDisparo'))listaDispFora.classList.remove('aberta');
@@ -15455,7 +15481,8 @@ if(!e.target.closest('#caixaModeloCampanha'))document.getElementById('listaModel
 function alternarMenu(e){e.stopPropagation();document.getElementById('menuTopo').classList.toggle('aberto')}
 function fecharMenu(){document.getElementById('menuTopo').classList.remove('aberto');document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta')}
 function alternarListaEtiquetas(){document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasConversa').classList.toggle('aberta')}
-function alternarListaEtiquetasTopo(e){if(e)e.stopPropagation();document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.toggle('aberta')}
+function alternarListaEtiquetasTopo(e){if(e)e.stopPropagation();document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaSub10Topo').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.toggle('aberta')}
+function alternarListaSub10Topo(e){if(e)e.stopPropagation();document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaEtiquetasTopo').classList.remove('aberta');document.getElementById('listaSub10Topo').classList.toggle('aberta')}
 function alternarListaSub10(){document.getElementById('listaEtiquetasConversa').classList.remove('aberta');document.getElementById('listaSub10Conversa').classList.toggle('aberta')}
 function alternarListaFiltro(){document.getElementById('listaFiltroSub10').classList.remove('aberta');document.getElementById('listaFiltro').classList.toggle('aberta')}
 function alternarListaFiltroSub10(){document.getElementById('listaFiltro').classList.remove('aberta');document.getElementById('listaFiltroSub10').classList.toggle('aberta')}
@@ -16031,7 +16058,14 @@ montarSelectSub10()}
 function montarSelectSub10(){const btn=document.getElementById('sub10Conversa'),idx=atual?cacheSub[atual]:undefined;
 btn.innerHTML=idx!==undefined?bolinha(CORES[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesSub10()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Marcação</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Marcação: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher marcação';btn.setAttribute('aria-label',btn.title);
 const eh10=atual&&cacheMapa[atual]===9;btn.style.display=eh10?'':'none';if(!eh10)document.getElementById('listaSub10Conversa').classList.remove('aberta');
-redesenharPreservandoFoco(document.getElementById('listaSub10Conversa'),'<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+'</button>'}).join(''))}
+const opcoesSub10='<button class="opcaoEtiqueta" onclick="escolherSub10(\\'\\')">'+bolinha('#ccc')+'Sem marcação'+(idx===undefined?' ✔️':'')+'</button>'+nomesSub10().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherSub10('+i+')">'+bolinha(CORES[i])+esc(n)+(idx===i?' ✔️':'')+'</button>'}).join('');
+redesenharPreservandoFoco(document.getElementById('listaSub10Conversa'),opcoesSub10);
+/* Chip da sub-etiqueta no topo da conversa (embaixo da etiqueta 10):
+   era o que faltava — o seletor so existia escondido no A1 das
+   Configuracoes, que some no celular. */
+const chipSubTopo=document.getElementById('sub10Topo');
+if(chipSubTopo){if(eh10){chipSubTopo.style.display='inline-flex';chipSubTopo.style.background=idx!==undefined?CORES[idx]:'#e9edef';chipSubTopo.style.color=idx!==undefined?corTextoSobreFundo(CORES[idx]):'#54656f';chipSubTopo.innerHTML='<span class="nomeEtiquetaChip">↳ '+esc(idx!==undefined?nomesSub10()[idx]:'Marcação')+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipSubTopo.title=idx!==undefined?'Sub-etiqueta: '+nomesSub10()[idx]+' (toca pra trocar)':'Escolher sub-etiqueta do '+nomesEtiquetas()[9];chipSubTopo.setAttribute('aria-label',chipSubTopo.title)}else{chipSubTopo.style.display='none';document.getElementById('listaSub10Topo').classList.remove('aberta')}}
+redesenharPreservandoFoco(document.getElementById('listaSub10Topo'),opcoesSub10)}
 function escolherEtiqueta(v){if(!atual)return;const tel=atual,anterior=cacheMapa[tel];
 if(v==='')delete cacheMapa[tel];else cacheMapa[tel]=Number(v);backupEtiquetasLocal();
 postEtiquetas('/api/etiquetas/conversa',{telefone:tel,etiqueta:v===''?null:Number(v)},function(){
@@ -16042,8 +16076,8 @@ function escolherSub10(v){if(!atual)return;const tel=atual,anterior=cacheSub[tel
 if(v==='')delete cacheSub[tel];else cacheSub[tel]=Number(v);backupEtiquetasLocal();
 postEtiquetas('/api/etiquetas/sub10',{telefone:tel,sub10:v===''?null:Number(v)},function(){
 if(anterior===undefined)delete cacheSub[tel];else cacheSub[tel]=anterior;
-backupEtiquetasLocal();montarSelectSub10();assinaturaLista='';desenharLista(listaAtual)});
-document.getElementById('listaSub10Conversa').classList.remove('aberta');montarSelectSub10();carregarLista()}
+backupEtiquetasLocal();montarSelectSub10();assinaturaLista='';desenharLista(listaAtual);atualizarFichaCliente(true)});
+document.getElementById('listaSub10Conversa').classList.remove('aberta');document.getElementById('listaSub10Topo').classList.remove('aberta');montarSelectSub10();carregarLista();if(typeof atualizarFichaCliente==='function')atualizarFichaCliente(true)}
 function camposNomes(id,nomes,cores){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+(cores||CORES)[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
 function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas(),CORES_ETIQUETAS);
 document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9];
@@ -16407,7 +16441,7 @@ if(modalAbertoEsc){modalAbertoEsc.style.display='none';return}
 const modalChatEsc=document.getElementById('modalChat');
 if(modalChatEsc&&modalChatEsc.style.display&&modalChatEsc.style.display!=='none'&&typeof fecharChatFunil==='function'){fecharChatFunil();return}
 const painelEmojisEsc=document.getElementById('painelEmojis');
-const listasAbertasEsc=['listaModelos','listaModelosDisparo','listaModelosCampanha','listaEtiquetasConversa','listaEtiquetasTopo','listaSub10Conversa','listaFiltro','listaFiltroSub10']
+const listasAbertasEsc=['listaModelos','listaModelosDisparo','listaModelosCampanha','listaEtiquetasConversa','listaEtiquetasTopo','listaSub10Conversa','listaSub10Topo','listaFiltro','listaFiltroSub10']
   .map(function(id){return document.getElementById(id)}).filter(function(el){return el&&el.classList.contains('aberta')});
 if((painelEmojisEsc&&painelEmojisEsc.classList.contains('aberto'))||listasAbertasEsc.length){
   fecharEmojis();
@@ -17455,6 +17489,23 @@ function escolherEtiquetaFicha(v) {
   montarSelectConversa();
   desenharLista(listaAtual);
 }
+function escolherSub10Ficha(v) {
+  if (!atual) return;
+  const tel = atual, anterior = cacheSub[tel];
+  if (v === '') delete cacheSub[tel]; else cacheSub[tel] = Number(v);
+  backupEtiquetasLocal();
+  postEtiquetas('/api/etiquetas/sub10', { telefone: tel, sub10: v === '' ? null : Number(v) }, function() {
+    if (anterior === undefined) delete cacheSub[tel]; else cacheSub[tel] = anterior;
+    backupEtiquetasLocal(); montarSelectSub10(); assinaturaLista = ''; desenharLista(listaAtual);
+    if (atual === tel) {
+      const selSub = document.getElementById('fichaSub10Campo');
+      if (selSub) selSub.value = anterior === undefined ? '' : String(anterior);
+    }
+    atualizarFichaCliente(true);
+  });
+  montarSelectSub10();
+  assinaturaLista = ''; desenharLista(listaAtual);
+}
 let assinaturaFicha = '';
 function fichaEstaAberta() {
   return !document.body.classList.contains('direita-fechada') ||
@@ -17527,7 +17578,7 @@ function atualizarFichaCliente(forcar) {
   const assinatura = [atual, c ? c.nome : '', dados ? dados.nome : '', dados ? dados.atualizadoEm : 'carregando',
     dados && dados.historico ? dados.historico.total : '', c && c.ultima ? c.ultima.ts : '',
     c ? c.ultimaClienteTs || '' : '', c && c.ultimaClienteTs ? Math.floor((c.ultimaClienteTs + 86400000 - Date.now()) / 60000) : '',
-    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, arquivadasConversas()[atual] ? 1 : 0, nomesEtiquetas().join(',')].join('|');
+    c ? (c.operador || '') : '', idx, sub, fechada ? 1 : 0, arquivadasConversas()[atual] ? 1 : 0, nomesEtiquetas().join(','), nomesSub10().join(',')].join('|');
   if (!forcar && assinatura === assinaturaFicha && fichaRenderizadaTel === atual) return;
   assinaturaFicha = assinatura;
   const fichaRenderizadaTelAnterior = fichaRenderizadaTel;
@@ -17549,8 +17600,14 @@ function atualizarFichaCliente(forcar) {
     etiquetaOpcoes += '<option value="' + i + '"' + (idx === i ? ' selected' : '') + '>' + esc(n) + '</option>';
   });
   let subHtml = '';
-  if (idx === 9 && sub !== undefined)
-    subHtml = ' <span class="fichaChip" style="background:' + CORES[sub] + ';color:' + corTextoSobreFundo(CORES[sub]) + '">' + esc(nomesSub10()[sub]) + '</span>';
+  if (idx === 9) {
+    let subOpcoes = '<option value=""' + (sub === undefined ? ' selected' : '') + '>Sem marcação</option>';
+    nomesSub10().forEach(function(n, i) {
+      subOpcoes += '<option value="' + i + '"' + (sub === i ? ' selected' : '') + '>' + esc(n) + '</option>';
+    });
+    subHtml = '<label class="fichaRotulo" for="fichaSub10Campo" style="margin-top:12px">Sub-etiqueta do ' + esc(nomesEtiquetas()[9]) + '</label>' +
+      '<select id="fichaSub10Campo" class="fichaCampo" onchange="escolherSub10Ficha(this.value)" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' + subOpcoes + '</select>';
+  }
   const janela = textoJanelaFicha(c);
   const historicoHtml = htmlHistoricoFicha(dados);
   const desabilitado = (carregando || leituraFalhou) ? ' disabled' : '';
