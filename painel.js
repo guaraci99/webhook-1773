@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-etiqueta-rua-mooca-1';
+const VERSAO_PAINEL = '2027-01-01-lapis-rua-mooca-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -6547,6 +6547,25 @@ app.post('/api/etiquetas/nomes', async (req, res) => {
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
     await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1),('nomesSub10',$2) ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor", [JSON.stringify(nomes), JSON.stringify(nomesSub)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os nomes das etiquetas.') }); }
+});
+app.post('/api/etiquetas/renomear-rua-mooca', async (req, res) => {
+  if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: o nome da etiqueta NÃO foi salvo. Tenta de novo daqui a pouco.', semBanco: true });
+  try {
+    const nome = String((req.body && req.body.nome) || '').trim().slice(0, 30);
+    if (!nome) return res.status(400).json({ erro: 'Nome vazio: escreve um nome pra etiqueta.' });
+    await garantirEtiquetasBanco();
+    const c = await banco.query("SELECT valor FROM config WHERE chave = 'nomesEtiquetas'");
+    let nomes = [];
+    if (c.rows.length) { try { nomes = JSON.parse(c.rows[0].valor) || []; } catch (e) { nomes = []; } }
+    if (!Array.isArray(nomes)) nomes = [];
+    nomes = nomes.slice(0, 11).map(n => String(n || '').slice(0, 30));
+    while (nomes.length < 11) nomes.push('');
+    const normNome = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+    const duplicado = nomes.some((n, i) => i !== 10 && normNome(n || ('Etiqueta ' + (i + 1))) === normNome(nome));
+    if (duplicado) return res.status(400).json({ erro: 'Já tem uma etiqueta com esse nome. Escolhe outro.' });
+    nomes[10] = nome;
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor", [JSON.stringify(nomes)]);
+    res.json({ ok: true, nomes }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui renomear a etiqueta.') }); }
 });
 app.post('/api/etiquetas/importar', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: as etiquetas NÃO foram importadas. Tenta de novo daqui a pouco.', semBanco: true });
@@ -16005,7 +16024,17 @@ document.querySelectorAll('.cronometro,.cronometroEspera').forEach(function(el){
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
-function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+'</button>'}).join('')}
+function lapisRenomearRuaMooca(){return '<span role="button" title="Renomear esta etiqueta" aria-label="Renomear esta etiqueta" style="margin-left:auto;padding:2px 6px;cursor:pointer" onclick="event.stopPropagation();renomearRuaMooca()">✏️</span>'}
+async function renomearRuaMooca(){const atualNome=nomesEtiquetas()[10];const digitado=prompt('Renomear a etiqueta 11:',atualNome);if(digitado===null)return;const novo=digitado.trim().slice(0,30);
+if(!novo){if(typeof avisoEmbaixo==='function')avisoEmbaixo('Nome vazio: a etiqueta continua "'+atualNome+'".');else alert('Nome vazio.');return}
+if(novo===atualNome)return;
+const duplicado=nomesEtiquetas().some(function(n,i){return i!==10&&semAcento(n.trim())===semAcento(novo)});
+if(duplicado){if(typeof avisoEmbaixo==='function')avisoEmbaixo('Já tem uma etiqueta com esse nome. Escolhe outro.');else alert('Já tem uma etiqueta com esse nome.');return}
+const nomesAntes=cacheNomes.slice();while(cacheNomes.length<11)cacheNomes.push('');cacheNomes[10]=novo;backupEtiquetasLocal();montarFiltro();montarSelectConversa();
+const ok=await postEtiquetas('/api/etiquetas/renomear-rua-mooca',{nome:novo},function(){cacheNomes=nomesAntes;backupEtiquetasLocal();montarFiltro();montarSelectConversa()});
+if(!ok)return;assinaturaLista='';montarFiltro();montarSelectConversa();desenharLista(listaAtual);if(typeof atualizarFichaCliente==='function')atualizarFichaCliente(true);
+if(typeof avisoEmbaixo==='function')avisoEmbaixo('Etiqueta renomeada pra "'+novo+'"!')}
+function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+(i===10?lapisRenomearRuaMooca():'')+'</button>'}).join('')}
 /* Contagem do filtro de etiqueta: conta sobre TODAS as conversas
    carregadas (listaAtual inteira, nao so as 120 desenhadas), com os
    mesmos filtros combinados da lista (busca, arquivadas, fechadas e
@@ -16068,7 +16097,7 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
 btn.innerHTML=filtroValor==='todas'?'🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),(i===9||i===10)?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),(i===9||i===10)?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+(i===10?lapisRenomearRuaMooca():'')+'</button>'}).join(''));
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 if(v==='sem'||v==='com'){
