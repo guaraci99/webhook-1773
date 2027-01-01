@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-limpeza-corrigida-1';
+const VERSAO_PAINEL = '2027-01-01-limpeza-final-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -12263,7 +12263,7 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
 // ===== LIMPEZA DE CONVERSAS SEM RESPOSTA (autorizada pelo Guaraci) =====
 // FICA: apertou "Tenho interesse", apertou bloquear/opt-out, respondeu
 // qualquer coisa, tem etiqueta/sub, pasta, ficha com interesse/anotacao,
-// nome salvo, arquivada/fechada na mao, ou foi atendido manualmente:
+// arquivada/fechada na mao, ou foi atendido manualmente:
 // texto/midia manual do operador, ou qualquer envio do operador depois
 // de uma mensagem do cliente. Modelo/template sozinho (individual ou
 // campanha/disparo) NAO conta como atendimento: quem so recebeu modelo
@@ -12282,6 +12282,29 @@ async function conjuntoTelefonesLimpeza(sql, params) {
     if (e && e.code === '42P01') return new Set(); // tabela ainda nao existe
     throw e;
   }
+}
+// Disparo antigo pode estar gravado como texto comum (sem tipo/modeloInfo).
+// Sinal forte e seguro: mesmo texto de saida repetido pra muitos telefones
+// diferentes e disparo, nao atendimento. O esqueleto ignora nome do cliente,
+// numeros, assinatura e prefixos, porque a variavel do modelo muda por pessoa.
+function esqueletoTextoDisparoLimpeza(texto, nomeConversa) {
+  let t = semAcentoMinusculo(String(texto || ''));
+  t = t.replace(/^\s*(\[campanha:[^\]]*\]\s*)?(\[modelo:[^\]]*\]\s*)?/, '');
+  t = t.replace(/guaraci\s*\|\s*vivaz\s*:?/g, ' ');
+  const nome = semAcentoMinusculo(String(nomeConversa || '')).trim();
+  if (nome.length >= 3) t = t.split(nome).join(' ');
+  const primeiro = nome.split(/\s+/)[0];
+  if (primeiro && primeiro.length >= 2)
+    t = t.replace(new RegExp('\\b' + primeiro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'g'), ' ');
+  t = t.replace(/https?:\/\/\S+/g, ' ');
+  t = t.replace(/[0-9]+([.,][0-9]+)?/g, '#');
+  t = t.replace(/[^a-z#]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t;
+}
+function ehModeloLimpeza(m) {
+  const texto = String(m.texto || '').trimStart();
+  return m.tipo === 'template' || !!m.modeloInfo ||
+    texto.startsWith('[modelo:') || texto.startsWith('[campanha:');
 }
 async function analisarLimpezaConversas() {
   if (!banco) throw new Error('Sem banco de dados conectado: nao da pra limpar com seguranca.');
@@ -12334,13 +12357,37 @@ async function analisarLimpezaConversas() {
   try { arquivadas = await lerItensEstadoConfig('arquivadasConversas', 'arquivadas'); } catch (e) {}
   try { fechadas = await lerItensEstadoConfig('fechadasConversas', 'fechadas'); } catch (e) {}
   const criterios = { interesse: 0, bloquear: 0, respondeu: 0, etiqueta: 0,
-    pasta: 0, ficha: 0, atendido: 0, duvida: 0 };
+    pasta: 0, ficha: 0, atendido: 0, duvida: 0,
+    detalhe: { manual: 0, arquivadaFechada: 0, campanhaPendente: 0,
+      disparoRepetido: 0, nomeSalvoIgnorado: 0 } };
+  // Conta pra quantos telefones diferentes cada texto de saida foi.
+  const telefonesPorEsqueleto = new Map();
+  const telefonesPorMidia = new Map();
+  for (const conversa of conversas.values()) {
+    const tel0 = String(conversa.telefone || '');
+    if (!tel0) continue;
+    for (const m of conversa.mensagens || []) {
+      if (m.de !== 'eu' || TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
+      const esq = esqueletoTextoDisparoLimpeza(m.texto, conversa.nome);
+      if (esq.length >= 25) {
+        if (!telefonesPorEsqueleto.has(esq)) telefonesPorEsqueleto.set(esq, new Set());
+        telefonesPorEsqueleto.get(esq).add(tel0);
+      }
+      if (m.midiaId) {
+        const chaveMidia = String(m.midiaId);
+        if (!telefonesPorMidia.has(chaveMidia)) telefonesPorMidia.set(chaveMidia, new Set());
+        telefonesPorMidia.get(chaveMidia).add(tel0);
+      }
+    }
+  }
+  const LIMITE_DISPARO_REPETIDO = 20;
   const ficam = [], saem = [];
   for (const conversa of conversas.values()) {
     const tel = String(conversa.telefone || '');
     if (!tel) continue;
     let interesse = false, bloquear = listaNegra.has(tel) || optouts.has(tel);
     let respondeu = responderamCampanha.has(tel) || roboSinais.has(tel), atendido = false;
+    let atendidoManual = false, disparoRepetido = false;
     let provaDisparo = disparoCampanha.has(tel);
     let clienteJaFalou = false;
     for (const m of conversa.mensagens || []) {
@@ -12355,26 +12402,42 @@ async function analisarLimpezaConversas() {
       }
       if (m.reacaoCliente) { respondeu = true; clienteJaFalou = true; }
       if (m.de === 'eu') {
-        const operador = String(m.operador || '').trim();
-        if (m.tipo === 'template') provaDisparo = true;
-        if (operador === 'Campanha' || operador === 'Robô' || operador === 'Robo') continue;
+        const operador = semAcentoMinusculo(String(m.operador || '').trim());
+        const modelo = ehModeloLimpeza(m);
+        if (modelo) provaDisparo = true;
+        if (operador === 'campanha' || operador === 'robo') { provaDisparo = true; continue; }
         if (TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
-        // Atendimento de verdade: texto/midia manual do operador, ou
-        // qualquer envio dele (modelo inclusive) depois que o cliente
-        // falou. Modelo sozinho, sem resposta do cliente, e disparo.
-        if (m.tipo !== 'template' || clienteJaFalou) atendido = true;
+        // Mesmo texto (ou mesma midia) pra 20+ telefones = disparo em
+        // massa gravado como texto comum. Nao e atendimento manual.
+        const esq = esqueletoTextoDisparoLimpeza(m.texto, conversa.nome);
+        const repetido = (esq.length >= 25 &&
+            (telefonesPorEsqueleto.get(esq) || new Set()).size >= LIMITE_DISPARO_REPETIDO) ||
+          (m.midiaId &&
+            (telefonesPorMidia.get(String(m.midiaId)) || new Set()).size >= LIMITE_DISPARO_REPETIDO);
+        if (repetido && !clienteJaFalou) {
+          provaDisparo = true; disparoRepetido = true; continue;
+        }
+        // Atendimento de verdade: texto/midia manual unico do operador,
+        // ou qualquer envio dele depois que o cliente falou. Modelo
+        // sozinho, sem resposta do cliente, e disparo.
+        if (!modelo || clienteJaFalou) { atendido = true; atendidoManual = true; }
       }
     }
     const ficha = fichasContatos.get(tel);
     const fichaUtil = !!(ficha && (String(ficha.interesse || '').trim() ||
       String(ficha.anotacoes || '').trim()));
-    // Robo pausado e envio idempotente NAO seguram sozinhos: o envio de
-    // modelo gera os dois (pausa o robo e grava a chave anti-duplicacao),
-    // entao contar isso manteria todo mundo que so recebeu disparo.
-    // Texto/midia manual ja conta como atendido pela mensagem em si.
-    if (nomesSalvos.has(tel) || vistas.has(tel) ||
-        campanhaPendente.has(tel) ||
-        arquivadas[tel] || (fechadas[tel] && fechadas[tel].fechada)) atendido = true;
+    // Nome salvo e vista NAO seguram: a importacao de contatos grava nome
+    // salvo pra lista inteira do disparo (era isso que mantinha 2317 como
+    // "ja atendidos"), e vista so existe depois que o cliente falou, caso
+    // ja coberto por "respondeu". Robo pausado e envio idempotente idem.
+    const arquivadaFechada = !!(arquivadas[tel] ||
+      (fechadas[tel] && fechadas[tel].fechada));
+    if (campanhaPendente.has(tel) || arquivadaFechada) atendido = true;
+    if (atendidoManual) criterios.detalhe.manual++;
+    if (arquivadaFechada) criterios.detalhe.arquivadaFechada++;
+    if (campanhaPendente.has(tel)) criterios.detalhe.campanhaPendente++;
+    if (disparoRepetido) criterios.detalhe.disparoRepetido++;
+    if (nomesSalvos.has(tel)) criterios.detalhe.nomeSalvoIgnorado++;
     let criterio = null;
     if (interesse) criterio = 'interesse';
     else if (bloquear) criterio = 'bloquear';
@@ -19684,7 +19747,7 @@ async function baixarArquivoBackup(url, nomePadrao) {
 }
 let previaLimpezaAtual=null;
 function atualizarBotaoLimpeza(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');if(btn)btn.disabled=!(previaLimpezaAtual&&previaLimpezaAtual.saem>0&&campo&&campo.value.trim()==='EXCLUIR')}
-async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
+async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};const dt=c.detalhe||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.<br>Detalhe: '+(dt.manual||0)+' com texto manual seu, '+(dt.disparoRepetido||0)+' só com disparo repetido, '+(dt.nomeSalvoIgnorado||0)+' com nome salvo (não segura mais).';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function executarLimpezaConversas(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');const f=document.getElementById('limpezaFeedback');if(!campo||campo.value.trim()!=='EXCLUIR')return;if(btn)btn.disabled=true;if(f){f.textContent='Fazendo backup completo e limpando... não fecha a tela.';f.className='fichaFeedback'}try{const r=await fetch('/api/limpeza-conversas/executar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmacao:'EXCLUIR'})});const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui limpar');campo.value='';previaLimpezaAtual=null;if(f){f.textContent='✅ '+(d.backup?'Backup feito e conferido. ':'')+d.apagadas+' conversas apagadas, '+d.mantidas+' mantidas.'+(d.aviso?' '+d.aviso:'');f.className='fichaFeedback ok'}if(typeof carregarLista==='function')carregarLista();if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco();if(typeof carregarBackups==='function')carregarBackups()}catch(e){if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function baixarBackupAgora() {
   const btn = document.getElementById('btnBaixarBackup');
