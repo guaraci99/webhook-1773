@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-botoes-pequenos-1';
+const VERSAO_PAINEL = '2027-01-01-botoes-menores-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -14875,7 +14875,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .qtdAguardando{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;margin-left:4px;border-radius:999px;background:#e5e7eb;color:#4b5563;font-size:13px;font-weight:800;vertical-align:middle}
 #qualidadeNumero{padding:8px 14px!important;background:#f7f8fa;color:#3b4a54}
 #coluna>div:has(>#btnOpTodos),#coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important;background:#fff}
-#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{padding:6px 4px!important;font-size:12px!important;border-radius:999px!important;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{padding:2px 4px!important;font-size:11px!important;border-radius:999px!important;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #lista{flex:1;overflow-y:auto;overflow-x:hidden;background:#fff}
 #chat{flex:1;min-width:0;display:flex;flex-direction:column;background:#efeae2}
 .item{padding:10px 14px 0 14px;cursor:pointer;display:flex;align-items:flex-start;gap:13px}
@@ -15437,7 +15437,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #btnVoltarMobile{width:44px!important;height:44px!important;flex-basis:44px!important}
 #btnEmoji,#btnAnexar{width:44px!important;height:44px!important;flex-basis:44px!important}
 #modeloBtn,#btnEnviarModelo,#btnAtualizarModelos{min-height:40px}
-#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:29px}
+#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:24px}
 #acoesConversaMobile button{min-height:40px}
 #btnSinoCelular{min-height:40px}
 .opcaoEtiqueta{min-height:44px}
@@ -15456,7 +15456,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 }
 /* ===== Ordem do topo da lista (31/12): busca, etiquetas, aguardando,
    Abertas|Fechadas, Sem|Com etiqueta. Busca/etiquetas/aguardando com
-   38px e fonte 13px; os 4 botoes pretos menores (29px, fonte 12px,
+   38px e fonte 13px; os 4 botoes pretos bem pequenos (24px, fonte 11px,
    pedido 01/01), grade 2x2 igual. Busca com fonte 16px pra nao dar
    zoom no iPhone. Seletores com 2 ids pra vencer estilos injetados. ===== */
 #filtroEtiqueta{padding:8px 10px 0!important}
@@ -15466,7 +15466,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #filtroEtiqueta #filtroSub10Btn{margin:6px 0 0!important;padding:0 12px!important}
 #filtroEtiqueta #btnAguardando{margin:6px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
-#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:29px!important;min-height:29px!important;box-sizing:border-box!important;font-size:12px!important;line-height:1.2!important;padding:0 6px!important}
+#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:24px!important;min-height:24px!important;box-sizing:border-box!important;font-size:11px!important;line-height:1.2!important;padding:0 6px!important}
 /* ===== Atendimento no celular igual ao computador (01/01) =====
    Celular continua SO Atendimento (sem Campanhas/Contatos/Funil/
    Relatorios/Anuncios/Configuracoes). O que muda: a tela de
