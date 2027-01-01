@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-ideias-completo-1';
+const VERSAO_PAINEL = '2027-01-01-graficos-bonitos-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -6440,8 +6440,13 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     const historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
       ? Number(rDesde.rows[0].desde) : null;
     const primeiroDiaHistorico = historicoDesde ? diaSaoPauloGrafico(historicoDesde) : hoje;
+    // Periodo anterior de mesmo tamanho, pra comparacao na tela.
+    const fimAnterior = somarDiasGrafico(inicio, -1);
+    const inicioAnterior = somarDiasGrafico(fimAnterior, -(totalDias - 1));
+    const inicioAnteriorTs = inicioDiaSaoPauloGrafico(inicioAnterior);
     // Leads novos por dia: primeira mensagem registrada da conversa.
     const entradasPorDia = {};
+    let entradasAnterior = 0;
     for (const c of conversas.values()) {
       let primeira = null;
       for (const m of c.mensagens) {
@@ -6451,6 +6456,15 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       if (primeira === null) continue;
       const dia = diaSaoPauloGrafico(primeira);
       if (dia >= inicio && dia <= fim) entradasPorDia[dia] = (entradasPorDia[dia] || 0) + 1;
+      if (primeira >= inicioAnteriorTs && primeira < inicioTs) entradasAnterior++;
+    }
+    const evolucoesAnterior = new Array(10).fill(0);
+    const rHistAnterior = await banco.query(
+      'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
+      [inicioAnteriorTs, inicioTs]);
+    for (const m of rHistAnterior.rows) {
+      const para = indiceValido(m.para);
+      if (para !== null) evolucoesAnterior[para]++;
     }
     const evolucoes = new Array(10).fill(0);
     const dias = new Array(totalDias);
@@ -6485,6 +6499,10 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     res.json({ ok: true, inicio: inicio, fim: fim, dias: dias,
       evolucoes: evolucoes,
       entradasTotal: dias.reduce((soma, d) => soma + d.entradas, 0),
+      comparacao: { inicioAnterior: inicioAnterior, fimAnterior: fimAnterior,
+        entradasAnterior: entradasAnterior,
+        evolucoesAnterior: evolucoesAnterior,
+        evolucoesAnteriorTotal: evolucoesAnterior.reduce((s, v) => s + v, 0) },
       historicoDesde: historicoDesde });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o gráfico de etiquetas.') }); }
 });
@@ -13248,7 +13266,7 @@ ${CSS_BALAO}
 #textoFunil:focus{outline:none;box-shadow:0 0 0 2px #dc2626}
 #btnEnviarFunil{padding:10px 18px;border:0;border-radius:999px;background:#dc2626;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
 
-#graficoEtiquetas{max-width:880px;margin:14px auto 4px;padding:16px;background:#fff;border:1px solid #d1d7db;border-radius:12px;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+#graficoEtiquetas{max-width:880px;margin:14px auto 4px;padding:18px;background:linear-gradient(180deg,#fff,#fff7f7);border:1px solid #f0d7da;border-radius:18px;box-shadow:0 10px 28px rgba(74,13,16,.10)}
 #graficoEtiquetas h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
 #graficoEtiquetas .graficoSub{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
 .graficoControles{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin-bottom:10px}
@@ -13260,9 +13278,17 @@ ${CSS_BALAO}
 #svgGraficoEtiquetas{width:100%;height:auto;display:block}
 #tooltipGrafico{display:none;position:absolute;background:rgba(17,27,33,.94);color:#fff;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.55;pointer-events:none;z-index:5;min-width:170px;box-shadow:0 6px 18px rgba(11,20,26,.3)}
 .legendaGrafico{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}
-.chipLegendaGrafico{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid #e9edef;border-radius:999px;background:#f8f9fa;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:600;color:#111b21}
+.chipLegendaGrafico{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border:1px solid #f0d7da;border-radius:999px;background:#fff;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:700;color:#4a0d10;box-shadow:0 2px 8px rgba(74,13,16,.08);transition:transform .15s,opacity .15s,box-shadow .15s}
+.chipLegendaGrafico:hover{transform:translateY(-1px);box-shadow:0 5px 14px rgba(74,13,16,.14)}
 .chipLegendaGrafico.oculta{opacity:.35}
-.chipLegendaGrafico .bolinha{width:10px;height:10px}
+.chipLegendaGrafico .bolinha{width:11px;height:11px;box-shadow:0 0 0 2px #fff,0 0 0 3px rgba(74,13,16,.18)}
+.comparacoesGrafico{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:12px 0 2px}
+.chipComparacao{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;font-size:13px;font-weight:700;border:1px solid #e9edef;background:#fff;color:#4a0d10;box-shadow:0 2px 8px rgba(74,13,16,.07)}
+.chipComparacao .seta{font-size:12px}
+.chipComparacao.bom{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.chipComparacao.ruim{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+.chipComparacao.neutro{background:#f8f9fa;color:#54656f}
+.chipComparacao small{font-weight:600;opacity:.75}
 .graficoResumo{margin:12px 0 0;text-align:center;color:#4a0d10;font-size:13.5px;line-height:1.6}
 .graficoAviso{margin:8px 0;text-align:center;color:#667781;font-size:13.5px}
 @media(max-width:640px){#graficoEtiquetas{margin:10px;padding:12px 8px}}
@@ -13633,6 +13659,27 @@ periodoGraficoEtiquetas={inicio:i,fim:f};
 document.querySelectorAll('.btnPeriodoGrafico').forEach(function(b){b.classList.remove('ativo')});
 carregarGraficoEtiquetas()}
 function alternarLinhaGrafico(idx){linhasOcultasGrafico[idx]=!linhasOcultasGrafico[idx];desenharGraficoEtiquetas()}
+/* Linha suave (Catmull-Rom -> Bezier) pros pontos [x,y] do grafico. */
+function caminhoSuaveGrafico(pontos){
+if(!pontos.length)return'';
+if(pontos.length===1)return'M'+pontos[0][0].toFixed(1)+' '+pontos[0][1].toFixed(1);
+let d='M'+pontos[0][0].toFixed(1)+' '+pontos[0][1].toFixed(1);
+for(let i=0;i<pontos.length-1;i++){
+const p0=pontos[Math.max(0,i-1)],p1=pontos[i],p2=pontos[i+1],p3=pontos[Math.min(pontos.length-1,i+2)];
+const c1x=p1[0]+(p2[0]-p0[0])/6,c1y=p1[1]+(p2[1]-p0[1])/6;
+const c2x=p2[0]-(p3[0]-p1[0])/6,c2y=p2[1]-(p3[1]-p1[1])/6;
+d+=' C'+c1x.toFixed(1)+' '+c1y.toFixed(1)+', '+c2x.toFixed(1)+' '+c2y.toFixed(1)+', '+p2[0].toFixed(1)+' '+p2[1].toFixed(1)}
+return d}
+/* Chip de comparacao com o periodo anterior: setinha + percentual.
+   modo: 'maior' (subir e bom), 'menor' (descer e bom) ou 'neutro'. */
+function chipComparacaoGrafico(rotulo,atual,anterior,modo,fmt){
+const f=fmt||function(v){return v};
+if(atual==null||anterior==null)return'<span class="chipComparacao neutro">'+esc(rotulo)+': '+esc(f(atual))+' <small>sem base anterior</small></span>';
+if(atual===anterior)return'<span class="chipComparacao neutro"><span class="seta">➖</span>'+esc(rotulo)+': '+esc(f(atual))+' <small>igual ao período anterior</small></span>';
+const subiu=atual>anterior;
+const pct=anterior===0?null:Math.round(Math.abs(atual-anterior)*100/Math.abs(anterior));
+const classe=modo==='neutro'?'neutro':(((subiu&&modo==='maior')||(!subiu&&modo==='menor'))?'bom':'ruim');
+return'<span class="chipComparacao '+classe+'"><span class="seta">'+(subiu?'▲':'▼')+'</span>'+esc(rotulo)+': '+esc(f(atual))+' <small>'+(pct===null?'novo no período':(subiu?'+':'−')+pct+'% vs anterior ('+esc(f(anterior))+')')+'</small></span>'}
 function desenharGraficoEtiquetas(){
 const d=dadosGraficoEtiquetas,caixa=document.getElementById('graficoEtiquetasCorpo');
 if(!d||!caixa)return;
@@ -13645,22 +13692,28 @@ const x=function(i){return dias.length<=1?ml+larg/2:ml+larg*i/(dias.length-1)};
 const y=function(v){return mt+alt-(v/maximo)*alt};
 window.__geoGrafico={ml:ml,larg:larg,dias:dias.length};
 let svg='<svg id="svgGraficoEtiquetas" viewBox="0 0 '+L+' '+A+'" role="img" aria-label="Gráfico de linhas das etiquetas">';
+svg+='<defs>'+CORES_LINHAS_GRAFICO.map(function(cor,idx){
+return'<linearGradient id="areaGrafico'+idx+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+cor+'" stop-opacity="0.28"/><stop offset="100%" stop-color="'+cor+'" stop-opacity="0.02"/></linearGradient>'}).join('')+'</defs>';
 for(let g=0;g<=4;g++){const v=Math.round(maximo*g/4),gy=y(v);
-svg+='<line x1="'+ml+'" y1="'+gy+'" x2="'+(L-mr)+'" y2="'+gy+'" stroke="#e9edef" stroke-width="1"/>'
-+'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" fill="#8696a0">'+v+'</text>'}
+svg+='<line x1="'+ml+'" y1="'+gy+'" x2="'+(L-mr)+'" y2="'+gy+'" stroke="#f3e2e4" stroke-width="1" stroke-dasharray="'+(g===0?'':'4 4')+'"/>'
++'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" font-weight="600" fill="#a08a8e">'+v+'</text>'}
 const passoRotulo=Math.max(1,Math.ceil(dias.length/8));
 dias.forEach(function(dia,i){if(i%passoRotulo!==0&&i!==dias.length-1)return;
-svg+='<text x="'+x(i)+'" y="'+(A-12)+'" text-anchor="middle" font-size="11" fill="#8696a0">'+fmtDiaGrafico(dia.data).slice(0,5)+'</text>'});
+svg+='<text x="'+x(i)+'" y="'+(A-12)+'" text-anchor="middle" font-size="11" font-weight="600" fill="#a08a8e">'+fmtDiaGrafico(dia.data).slice(0,5)+'</text>'});
 nomes.forEach(function(nome,idx){
 if(linhasOcultasGrafico[idx])return;
-let segmento=[];
+let segmento=[],pontosSvg='';
 const fecharSegmento=function(){
-if(segmento.length>1)svg+='<polyline fill="none" stroke="'+CORES_LINHAS_GRAFICO[idx]+'" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="'+segmento.join(' ')+'"/>';
-segmento=[]};
+if(segmento.length>1){
+const caminho=caminhoSuaveGrafico(segmento);
+const baseY=(mt+alt).toFixed(1);
+svg+='<path d="'+caminho+' L'+segmento[segmento.length-1][0].toFixed(1)+' '+baseY+' L'+segmento[0][0].toFixed(1)+' '+baseY+' Z" fill="url(#areaGrafico'+idx+')" stroke="none"/>'
++'<path d="'+caminho+'" fill="none" stroke="'+CORES_LINHAS_GRAFICO[idx]+'" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>'}
+svg+=pontosSvg;pontosSvg='';segmento=[]};
 dias.forEach(function(dia,i){
 if(!dia.contagens){fecharSegmento();return}
-segmento.push(x(i).toFixed(1)+','+y(dia.contagens[idx]).toFixed(1));
-svg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(dia.contagens[idx]).toFixed(1)+'" r="3" fill="'+CORES_LINHAS_GRAFICO[idx]+'"/>'});
+segmento.push([x(i),y(dia.contagens[idx])]);
+pontosSvg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(dia.contagens[idx]).toFixed(1)+'" r="3.6" fill="'+CORES_LINHAS_GRAFICO[idx]+'" stroke="#fff" stroke-width="1.8"/>'});
 fecharSegmento()});
 svg+='<line id="linhaGuiaGrafico" y1="'+mt+'" y2="'+(mt+alt)+'" stroke="#b91c1c" stroke-width="1" stroke-dasharray="4 3" style="display:none"/>';
 svg+='<rect x="'+ml+'" y="'+mt+'" width="'+larg+'" height="'+alt+'" fill="transparent" onmousemove="mostrarDetalheGrafico(event)" onmouseleave="esconderDetalheGrafico()" onclick="mostrarDetalheGrafico(event)"/>';
@@ -13672,8 +13725,13 @@ return '<button type="button" class="chipLegendaGrafico'+(linhasOcultasGrafico[i
 const evoluiram=nomes.map(function(nome,idx){return {nome:nome,qtd:(d.evolucoes||[])[idx]||0}})
 .filter(function(e){return e.qtd>0})
 .map(function(e){return esc(e.nome)+' +'+e.qtd}).join(' · ');
+const evolucoesTotal=(d.evolucoes||[]).reduce(function(s,v){return s+v},0);
+const comparacaoEtiquetas=d.comparacao?'<div class="comparacoesGrafico">'
++chipComparacaoGrafico('Leads novos',d.entradasTotal||0,d.comparacao.entradasAnterior,'maior')
++chipComparacaoGrafico('Evoluções',evolucoesTotal,d.comparacao.evolucoesAnteriorTotal,'maior')
++'</div><p class="graficoAviso">Comparando com o período anterior de mesmo tamanho ('+fmtDiaGrafico(d.comparacao.inicioAnterior)+' a '+fmtDiaGrafico(d.comparacao.fimAnterior)+').</p>':'';
 const resumo='<p class="graficoResumo">🆕 Leads novos no período: <strong>'+(d.entradasTotal||0)+'</strong>'
-+(evoluiram?'<br>📈 Evoluíram no período: '+evoluiram:'<br>📈 Nenhuma evolução de etiqueta registrada no período ainda.')+'</p>';
++(evoluiram?'<br>📈 Evoluíram no período: '+evoluiram:'<br>📈 Nenhuma evolução de etiqueta registrada no período ainda.')+'</p>'+comparacaoEtiquetas;
 const aviso=d.historicoDesde
 ?'<p class="graficoAviso">Histórico de etiquetas a partir de '+fmtDiaGrafico(new Date(d.historicoDesde-3*3600*1000).toISOString().slice(0,10))+' — antes disso não havia registro de troca.</p>'
 :'<p class="graficoAviso">Histórico a partir de hoje: as trocas de etiqueta passam a ser registradas agora, então a linha vai se formando dia a dia.</p>';
@@ -13702,17 +13760,34 @@ const tip=document.getElementById('tooltipGrafico');if(tip)tip.style.display='no
 const linha=document.getElementById('linhaGuiaGrafico');if(linha)linha.style.display='none'}
 carregarFechadasFunil();carregarFunil();carregarGraficoEtiquetas();
 </script><style>
-#graficosIdeias{max-width:880px;margin:14px auto 24px;padding:16px;background:#fff;border:1px solid #d1d7db;border-radius:12px;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+#graficosIdeias{max-width:880px;margin:14px auto 24px;padding:18px;background:linear-gradient(180deg,#fff,#fff7f7);border:1px solid #f0d7da;border-radius:18px;box-shadow:0 10px 28px rgba(74,13,16,.10)}
+.pizzaIdeias{display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:center;margin:10px 0 4px}
+.pizzaIdeias svg{width:190px;height:190px;flex-shrink:0;filter:drop-shadow(0 8px 16px rgba(74,13,16,.16))}
+.legendaPizzaIdeias{display:flex;flex-direction:column;gap:7px;min-width:210px}
+.legendaPizzaIdeias .item{display:flex;align-items:center;gap:8px;font-size:13.5px;color:#4a0d10;background:#fff;border:1px solid #f6e3e5;border-radius:999px;padding:6px 12px;box-shadow:0 2px 8px rgba(74,13,16,.06)}
+.legendaPizzaIdeias .bolinha{width:12px;height:12px;box-shadow:0 0 0 2px #fff,0 0 0 3px rgba(74,13,16,.16)}
+.legendaPizzaIdeias .valor{margin-left:auto;font-weight:800;white-space:nowrap}
+.colunasIdeias{display:flex;align-items:flex-end;gap:8px;height:170px;padding:14px 6px 0;border-bottom:2px solid #f0d7da;margin-top:8px}
+.colunaIdeias{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.colunaIdeias .valorColuna{font-size:12.5px;font-weight:800;color:#4a0d10;margin-bottom:5px;white-space:nowrap}
+.colunaIdeias .barraColuna{width:min(44px,80%);border-radius:9px 9px 0 0;background:linear-gradient(180deg,#e68d99,#8f1228);box-shadow:inset 0 1px 0 rgba(255,255,255,.45);min-height:3px}
+.rotulosColunasIdeias{display:flex;gap:8px;padding:7px 6px 0}
+.rotulosColunasIdeias span{flex:1;text-align:center;font-size:12px;font-weight:700;color:#8a6d71;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.grupoMesIdeias{flex:1;display:flex;align-items:flex-end;justify-content:center;gap:3px;height:100%;min-width:0}
+.grupoMesIdeias .barraMes{width:min(16px,30%);border-radius:6px 6px 0 0;min-height:3px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}
+.legendaMesesIdeias{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:10px;font-size:12.5px;font-weight:700;color:#4a0d10}
+.legendaMesesIdeias .item{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #f6e3e5;border-radius:999px;padding:5px 11px}
+.legendaMesesIdeias .bolinha{width:11px;height:11px}
 #graficosIdeias h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
 #graficosIdeias .graficoSub{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
 #graficosIdeias h3{margin:20px 0 8px;font-size:15px;color:#4a0d10}
 #graficosIdeias select{padding:8px 12px;border:1px solid #d1d7db;border-radius:999px;font-family:inherit;font-size:13.5px;background:#fff;color:#111b21}
 .barraIdeias{display:grid;grid-template-columns:150px 1fr 92px;gap:8px;align-items:center;margin:5px 0;font-size:13px}
-.barraIdeias .trilho{background:#f0f2f5;border-radius:999px;height:16px;overflow:hidden}
-.barraIdeias .preenchimento{height:100%;border-radius:999px;min-width:0}
+.barraIdeias .trilho{background:#f7e8ea;border-radius:999px;height:17px;overflow:hidden;box-shadow:inset 0 1px 3px rgba(74,13,16,.12)}
+.barraIdeias .preenchimento{height:100%;border-radius:999px;min-width:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -6px 10px rgba(74,13,16,.18);transition:width .4s ease}
 .barraIdeias .valorBarra{font-weight:800;color:#4a0d10;text-align:right;white-space:nowrap}
 .gradeCustosIdeias{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:8px}
-.cartaoCustoIdeias{background:#faf3f3;border-radius:12px;padding:14px}
+.cartaoCustoIdeias{background:linear-gradient(160deg,#fff,#fdf0f1);border:1px solid #f6e3e5;border-radius:16px;padding:15px;box-shadow:0 6px 16px rgba(74,13,16,.08)}
 .cartaoCustoIdeias .valor{font-size:21px;font-weight:800;color:#4a0d10}
 .cartaoCustoIdeias .rotulo{font-size:12.5px;color:#667781;line-height:1.4}
 #barraKanbanIdeias{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#fff;border-bottom:1px solid #e9edef}
@@ -13741,8 +13816,65 @@ function barrasIdeias(itens){
   var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return i.valor})));
   return itens.map(function(i){
     var pct=Math.round(i.valor/maior*100);
-    return '<div class="barraIdeias"><span>'+esc(i.rotulo)+'</span><span class="trilho"><span class="preenchimento" style="display:block;width:'+pct+'%;background:'+i.cor+'"></span></span><span class="valorBarra">'+esc(i.texto!=null?i.texto:i.valor)+'</span></div>';
+    return '<div class="barraIdeias"><span>'+esc(i.rotulo)+'</span><span class="trilho"><span class="preenchimento" style="display:block;width:'+pct+'%;background:linear-gradient(90deg,'+i.cor+','+i.cor+')"></span></span><span class="valorBarra">'+esc(i.texto!=null?i.texto:i.valor)+'</span></div>';
   }).join('');
+}
+/* Pizza/rosca bonita em SVG proprio, com legenda, valor e percentual. */
+function pizzaIdeias(itens,rotuloCentro){
+  var total=itens.reduce(function(s,i){return s+(Number(i.valor)||0)},0);
+  var cx=100,cy=100,r=86,ri=52,svg='';
+  if(!total){
+    svg='<svg viewBox="0 0 200 200" role="img" aria-label="Gráfico de pizza sem dados">'
+      +'<circle cx="'+cx+'" cy="'+cy+'" r="'+((r+ri)/2)+'" fill="none" stroke="#f0d7da" stroke-width="'+(r-ri)+'"/>'
+      +'<text x="'+cx+'" y="'+(cy-2)+'" text-anchor="middle" font-size="24" font-weight="800" fill="#4a0d10">0</text>'
+      +'<text x="'+cx+'" y="'+(cy+18)+'" text-anchor="middle" font-size="11" fill="#8a6d71">'+esc(rotuloCentro||'total')+'</text></svg>';
+  }else{
+    var angulo=-Math.PI/2,fatias='';
+    itens.forEach(function(i){
+      var valor=Number(i.valor)||0;if(!valor)return;
+      var fracao=valor/total;
+      if(fracao>=0.999){
+        fatias+='<circle cx="'+cx+'" cy="'+cy+'" r="'+((r+ri)/2)+'" fill="none" stroke="'+i.cor+'" stroke-width="'+(r-ri)+'"/>';
+        return;
+      }
+      var a1=angulo,a2=angulo+fracao*Math.PI*2;angulo=a2;
+      var grande=(a2-a1)>Math.PI?1:0;
+      var p=function(raio,a){return (cx+raio*Math.cos(a)).toFixed(1)+' '+(cy+raio*Math.sin(a)).toFixed(1)};
+      fatias+='<path d="M'+p(r,a1)+' A'+r+' '+r+' 0 '+grande+' 1 '+p(r,a2)
+        +' L'+p(ri,a2)+' A'+ri+' '+ri+' 0 '+grande+' 0 '+p(ri,a1)+' Z" fill="'+i.cor+'" stroke="#fff" stroke-width="2.5"/>';
+    });
+    svg='<svg viewBox="0 0 200 200" role="img" aria-label="Gráfico de pizza">'
+      +fatias
+      +'<text x="'+cx+'" y="'+(cy-2)+'" text-anchor="middle" font-size="26" font-weight="800" fill="#4a0d10">'+total+'</text>'
+      +'<text x="'+cx+'" y="'+(cy+18)+'" text-anchor="middle" font-size="11" fill="#8a6d71">'+esc(rotuloCentro||'total')+'</text></svg>';
+  }
+  var legenda='<div class="legendaPizzaIdeias">'+itens.map(function(i){
+    var pct=total?Math.round((Number(i.valor)||0)*100/total):0;
+    return '<span class="item"><span class="bolinha" style="background:'+i.cor+'"></span>'+esc(i.rotulo)
+      +'<span class="valor">'+(Number(i.valor)||0)+' · '+pct+'%</span></span>';
+  }).join('')+'</div>';
+  return '<div class="pizzaIdeias">'+svg+legenda+'</div>';
+}
+function colunasIdeias(itens){
+  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return i.valor})));
+  return '<div class="colunasIdeias">'+itens.map(function(i){
+    var altura=Math.max(2,Math.round(i.valor/maior*118));
+    return '<div class="colunaIdeias"><span class="valorColuna">'+esc(i.texto!=null?i.texto:i.valor)+'</span>'
+      +'<span class="barraColuna" style="height:'+altura+'px'+(i.cor?';background:linear-gradient(180deg,'+i.cor+','+i.cor+')':'')+'"></span></div>';
+  }).join('')+'</div><div class="rotulosColunasIdeias">'
+    +itens.map(function(i){return '<span>'+esc(i.rotulo)+'</span>'}).join('')+'</div>';
+}
+function fmtTempoMedioIdeias(ms){
+  if(ms==null)return 'sem dados';
+  var horas=ms/3600000;
+  if(horas<1)return Math.max(1,Math.round(ms/60000))+' min';
+  if(horas<48)return horas.toLocaleString('pt-BR',{maximumFractionDigits:1})+' h';
+  return (horas/24).toLocaleString('pt-BR',{maximumFractionDigits:1})+' dias';
+}
+function fmtMesIdeias(mes){
+  var nomesMes=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  var p=String(mes||'').split('-');
+  return p.length===2?(nomesMes[Number(p[1])-1]||p[1])+'/'+p[0].slice(2):String(mes||'');
 }
 
 /* Secao de graficos embaixo do kanban */
@@ -13765,21 +13897,53 @@ window.carregarGraficosIdeias=async function(){
     var d=await apiIdeias('/api/ideias/resumo?dias='+dias+'&granularidade='+gran);
     var nomes=nomesEtiquetas();
     var html='';
+    if(d.comparacao&&d.comparacao.anterior){
+      var ant=d.comparacao.anterior;
+      var evolTotal=d.totais.evolucoes.reduce(function(s,v){return s+v},0);
+      html+='<h3>🔀 Comparando com o período anterior</h3>'
+        +'<div class="comparacoesGrafico">'
+        +chipComparacaoGrafico('Leads captados',d.totais.captados,ant.captados,'maior')
+        +chipComparacaoGrafico('Evoluções',evolTotal,ant.evolucoesTotal,'maior')
+        +chipComparacaoGrafico('Pastas iniciadas',d.totais.pastasIniciadas,ant.pastasIniciadas,'maior')
+        +chipComparacaoGrafico('Aprovadas',d.totais.pastasAprovadas,ant.pastasAprovadas,'maior')
+        +chipComparacaoGrafico('Reprovadas',d.totais.pastasReprovadas,ant.pastasReprovadas,'menor')
+        +chipComparacaoGrafico('Gasto de anúncios',d.custos.gasto,ant.custos.gasto,'neutro',moedaI)
+        +chipComparacaoGrafico('Custo por lead',d.custos.porLead,ant.custos.porLead,'menor',moedaI)
+        +chipComparacaoGrafico('Custo por análise',d.custos.porAnalise,ant.custos.porAnalise,'menor',moedaI)
+        +chipComparacaoGrafico('Custo por visita',d.custos.porVisita,ant.custos.porVisita,'menor',moedaI)
+        +chipComparacaoGrafico('Custo por venda',d.custos.porVenda,ant.custos.porVenda,'menor',moedaI)
+        +'</div><p class="graficoAviso">Período anterior de mesmo tamanho: '
+        +fmtDiaGrafico(d.comparacao.inicioAnterior)+' a '+fmtDiaGrafico(d.comparacao.fimAnterior)+'.</p>';
+    }
     html+='<h3>📁 Pastas no período</h3>'+barrasIdeias([
       {rotulo:'Iniciadas',valor:d.totais.pastasIniciadas,cor:'#d95f71'},
       {rotulo:'Aprovadas',valor:d.totais.pastasAprovadas,cor:'#16a34a'},
       {rotulo:'Reprovadas',valor:d.totais.pastasReprovadas,cor:'#b91c1c'}]);
     html+='<p class="graficoResumo">Agora: '+d.pastasStatus.iniciada+' iniciada(s), '+d.pastasStatus.em_analise+' em análise, '+d.pastasStatus.aprovada+' aprovada(s), '+d.pastasStatus.reprovada+' reprovada(s).</p>';
+    html+=pizzaIdeias([
+      {rotulo:'Iniciadas',valor:d.pastasStatus.iniciada,cor:'#e68d99'},
+      {rotulo:'Em análise',valor:d.pastasStatus.em_analise,cor:'#d95f71'},
+      {rotulo:'Aprovadas',valor:d.pastasStatus.aprovada,cor:'#16a34a'},
+      {rotulo:'Reprovadas',valor:d.pastasStatus.reprovada,cor:'#6e0d1e'}],'pastas agora');
+    if(d.taxaAprovacao)html+='<p class="graficoResumo">✅ Taxa de aprovação no período: <strong>'
+      +(d.taxaAprovacao.taxa==null?'sem dados':Math.round(d.taxaAprovacao.taxa*100)+'%')
+      +'</strong> ('+d.taxaAprovacao.aprovadas+' aprovada(s) de '
+      +(d.taxaAprovacao.aprovadas+d.taxaAprovacao.reprovadas)+' decidida(s))</p>';
     html+='<h3>🚫 Motivo das reprovações</h3>'+barrasIdeias([
       {rotulo:'Restrição geral',valor:d.motivos.restricao_geral,cor:'#8f1228'},
       {rotulo:'Restrição interna',valor:d.motivos.restricao_interna,cor:'#c93a4f'},
       {rotulo:'Comprometimento de renda',valor:d.motivos.comprometimento_renda,cor:'#e68d99'}]);
+    html+=pizzaIdeias([
+      {rotulo:'Restrição geral',valor:d.motivos.restricao_geral,cor:'#8f1228'},
+      {rotulo:'Restrição interna',valor:d.motivos.restricao_interna,cor:'#c93a4f'},
+      {rotulo:'Comprometimento de renda',valor:d.motivos.comprometimento_renda,cor:'#e68d99'}],'reprovadas');
     html+='<h3>🎯 Conversão no período</h3>'+barrasIdeias(
       [{rotulo:'Captados (entraram)',valor:d.totais.captados,cor:'#546e7a'}]
       .concat(nomes.map(function(n,i){return{rotulo:'Evoluiu pra '+n,valor:d.totais.evolucoes[i],cor:CORES_ETIQUETAS[i]}})));
     if(!d.historicoDesde)html+='<p class="graficoAviso">A evolução por etiqueta conta a partir da primeira troca de etiqueta registrada no painel.</p>';
     html+='<h3>💰 Custos no período</h3><div class="gradeCustosIdeias">'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.gasto)+'</div><div class="rotulo">Gasto de anúncios registrado</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porLead)+'</div><div class="rotulo">Custo por lead ('+(d.custos.leads||0)+' lead(s) captado(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porAnalise)+'</div><div class="rotulo">Custo por análise ('+d.custos.analises+' pasta(s) iniciada(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVisita)+'</div><div class="rotulo">Custo por visita ('+d.custos.visitas+' visita(s) agendada(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVenda)+'</div><div class="rotulo">Custo por venda ('+d.custos.vendas+' comprou)</div></div></div>';
@@ -13790,6 +13954,56 @@ window.carregarGraficosIdeias=async function(){
       return{rotulo:b.periodo,valor:b.captados,cor:'#b01e35',
         texto:b.captados+' captado(s)'};
     }))+'<p class="graficoResumo">Mostrando os últimos '+ultimos.length+' período(s) de captados. Pastas iniciadas no total do período: '+d.totais.pastasIniciadas+' · gasto: '+moedaI(d.totais.gasto)+'.</p>';
+    /* Graficos novos, so com dado registrado. */
+    if(d.leadsPorDiaSemana&&d.leadsPorDiaSemana.length){
+      html+='<h3>📆 Leads por dia da semana</h3>'
+        +colunasIdeias(d.leadsPorDiaSemana.map(function(x){
+          return{rotulo:x.rotulo,valor:x.captados};}))
+        +'<p class="graficoAviso">Leads que entraram no período, pelo dia da semana da primeira mensagem.</p>';
+    }
+    if(d.conversaoEtapas&&d.conversaoEtapas.length){
+      html+='<h3>🔁 Taxa de conversão entre etapas</h3>'+barrasIdeias(
+        d.conversaoEtapas.map(function(c,i){
+          var pct=c.taxa==null?null:Math.round(c.taxa*100);
+          return{rotulo:(i===0?'Captados → ':'→ ')+nomes[i],
+            valor:pct==null?0:Math.min(100,pct),cor:CORES_ETIQUETAS[i],
+            texto:pct==null?'sem dados':pct+'% ('+c.avancaram+' de '+c.base+')'};
+        }))
+        +'<p class="graficoAviso">Comparando as evoluções registradas no período, etapa a etapa. A primeira compara com os leads captados.</p>';
+    }
+    if(d.tempoMedioEtiquetas&&d.tempoMedioEtiquetas.length){
+      var maiorTempo=Math.max.apply(null,d.tempoMedioEtiquetas.map(function(t){return t.mediaMs||0}));
+      html+='<h3>⏳ Tempo médio em cada etiqueta</h3>'+barrasIdeias(
+        d.tempoMedioEtiquetas.map(function(t,i){
+          return{rotulo:nomes[i],
+            valor:maiorTempo?Math.round((t.mediaMs||0)/maiorTempo*100):0,
+            cor:CORES_ETIQUETAS[i],
+            texto:t.mediaMs==null?'sem dados':fmtTempoMedioIdeias(t.mediaMs)+' ('+t.amostras+' troca(s))'};
+        }))
+        +'<p class="graficoAviso">Só conta quem já saiu da etiqueta no período. Quem ainda está nela não entra, pra não inventar tempo.</p>';
+    }
+    if(d.pastasPorMes&&d.pastasPorMes.length){
+      var mesesMostrar=d.pastasPorMes.slice(-12);
+      var maiorMes=Math.max(1,Math.max.apply(null,mesesMostrar.map(function(m){
+        return Math.max(m.iniciadas,m.aprovadas,m.reprovadas);})));
+      html+='<h3>🗂️ Pastas por mês</h3><div class="colunasIdeias">'
+        +mesesMostrar.map(function(m){
+          var barra=function(valor,cor){
+            return '<span class="barraMes" title="'+valor+'" style="height:'
+              +Math.max(2,Math.round(valor/maiorMes*118))+'px;background:linear-gradient(180deg,'+cor+','+cor+')"></span>';};
+          return '<div class="grupoMesIdeias">'+barra(m.iniciadas,'#d95f71')
+            +barra(m.aprovadas,'#16a34a')+barra(m.reprovadas,'#6e0d1e')+'</div>';
+        }).join('')+'</div><div class="rotulosColunasIdeias">'
+        +mesesMostrar.map(function(m){return '<span>'+esc(fmtMesIdeias(m.mes))+'</span>'}).join('')+'</div>'
+        +'<div class="legendaMesesIdeias">'
+        +'<span class="item"><span class="bolinha" style="background:#d95f71"></span>Iniciadas</span>'
+        +'<span class="item"><span class="bolinha" style="background:#16a34a"></span>Aprovadas</span>'
+        +'<span class="item"><span class="bolinha" style="background:#6e0d1e"></span>Reprovadas</span></div>'
+        +'<p class="graficoResumo">'+mesesMostrar.map(function(m){
+          return esc(fmtMesIdeias(m.mes))+': '+m.iniciadas+' iniciada(s), '
+            +m.aprovadas+' aprovada(s), '+m.reprovadas+' reprovada(s)';
+        }).join(' · ')+'</p>';
+    }
     caixa.innerHTML=html;
   }catch(e){caixa.innerHTML='<p class="graficoAviso">Não consegui carregar os gráficos: '+esc(e.message)+'</p>'}
 };
@@ -19402,6 +19616,14 @@ app.get('/api/ideias/resumo', async (req, res) => {
     if (inicio < somarDiasGrafico(fim, -1094)) inicio = somarDiasGrafico(fim, -1094);
     const inicioTs = inicioDiaSaoPauloGrafico(inicio);
     const fimTs = inicioDiaSaoPauloGrafico(fim) + 86400000;
+    // Periodo anterior de mesmo tamanho, pra comparacao na tela.
+    const totalDiasResumo = Math.round((fimTs - inicioTs) / 86400000);
+    const fimAnterior = somarDiasGrafico(inicio, -1);
+    const inicioAnterior = somarDiasGrafico(fimAnterior, -(totalDiasResumo - 1));
+    const inicioAnteriorTs = inicioDiaSaoPauloGrafico(inicioAnterior);
+    const anterior = { captados: 0, evolucoes: new Array(10).fill(0),
+      pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
+    const primeirasTs = [];
     const baldes = new Map();
     const balde = dia => {
       const chave = chaveBaldeIdeias(dia, granularidade);
@@ -19421,8 +19643,11 @@ app.get('/api/ideias/resumo', async (req, res) => {
         const ts = Number(m.ts) || 0;
         if (ts > 0 && (primeira === null || ts < primeira)) primeira = ts;
       }
+      if (primeira !== null) primeirasTs.push(primeira);
       if (primeira !== null && primeira >= inicioTs && primeira < fimTs)
         balde(diaSaoPauloGrafico(primeira)).captados++;
+      if (primeira !== null && primeira >= inicioAnteriorTs && primeira < inicioTs)
+        anterior.captados++;
     }
     let historicoDesde = null;
     if (banco) {
@@ -19437,6 +19662,37 @@ app.get('/api/ideias/resumo', async (req, res) => {
       const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
       historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
         ? Number(rDesde.rows[0].desde) : null;
+      const rHistAnterior = await banco.query(
+        'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
+        [inicioAnteriorTs, inicioTs]);
+      for (const m of rHistAnterior.rows) {
+        const para = indiceValido(m.para);
+        if (para !== null) anterior.evolucoes[para]++;
+      }
+    }
+    // Tempo medio em cada etiqueta: so intervalos FECHADOS (entrou numa
+    // etiqueta e depois trocou), encerrados dentro do periodo. Quem
+    // ainda esta na etiqueta nao entra, pra nao inventar tempo.
+    const tempoMedioEtiquetas = Array.from({ length: 10 },
+      () => ({ amostras: 0, mediaMs: null }));
+    if (banco) {
+      const rTudo = await banco.query(
+        'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts < $1 ORDER BY telefone, ts, id',
+        [fimTs]);
+      const somasTempo = new Array(10).fill(0);
+      let telAtual = null, idxAtual = null, desdeAtual = null;
+      for (const m of rTudo.rows) {
+        const tel = String(m.telefone), ts = Number(m.ts);
+        if (tel === telAtual && idxAtual !== null && desdeAtual !== null &&
+            ts >= inicioTs && ts < fimTs && ts > desdeAtual) {
+          somasTempo[idxAtual] += ts - desdeAtual;
+          tempoMedioEtiquetas[idxAtual].amostras++;
+        }
+        telAtual = tel; idxAtual = indiceValido(m.para); desdeAtual = ts;
+      }
+      tempoMedioEtiquetas.forEach((t, i) => {
+        t.mediaMs = t.amostras ? Math.round(somasTempo[i] / t.amostras) : null;
+      });
     }
     const pastas = await listarPastasIdeias();
     const motivos = { restricao_geral: 0, restricao_interna: 0,
@@ -19451,12 +19707,43 @@ app.get('/api/ideias/resumo', async (req, res) => {
         if (p.status === 'aprovada') balde(diaSaoPauloGrafico(p.statusEm)).pastasAprovadas++;
         if (p.status === 'reprovada') balde(diaSaoPauloGrafico(p.statusEm)).pastasReprovadas++;
       }
+      if (p.criadoEm && p.criadoEm >= inicioAnteriorTs && p.criadoEm < inicioTs)
+        anterior.pastasIniciadas++;
+      if (p.statusEm && p.statusEm >= inicioAnteriorTs && p.statusEm < inicioTs) {
+        if (p.status === 'aprovada') anterior.pastasAprovadas++;
+        if (p.status === 'reprovada') anterior.pastasReprovadas++;
+      }
+    }
+    // Pastas por mes dentro do periodo (meses vazios aparecem zerados).
+    const pastasPorMes = [];
+    {
+      const mapaMes = new Map();
+      let cursorMes = inicio.slice(0, 7);
+      while (cursorMes <= fim.slice(0, 7) && pastasPorMes.length < 40) {
+        const item = { mes: cursorMes, iniciadas: 0, aprovadas: 0, reprovadas: 0 };
+        mapaMes.set(cursorMes, item); pastasPorMes.push(item);
+        const pm = cursorMes.split('-').map(Number);
+        cursorMes = new Date(Date.UTC(pm[0], pm[1], 1)).toISOString().slice(0, 7);
+      }
+      for (const p of pastas) {
+        if (p.criadoEm && p.criadoEm >= inicioTs && p.criadoEm < fimTs) {
+          const item = mapaMes.get(diaSaoPauloGrafico(p.criadoEm).slice(0, 7));
+          if (item) item.iniciadas++;
+        }
+        if (p.statusEm && p.statusEm >= inicioTs && p.statusEm < fimTs) {
+          const item = mapaMes.get(diaSaoPauloGrafico(p.statusEm).slice(0, 7));
+          if (item && p.status === 'aprovada') item.aprovadas++;
+          if (item && p.status === 'reprovada') item.reprovadas++;
+        }
+      }
     }
     const gastos = await listarGastosIdeias();
     for (const g of gastos) {
       // Gasto conta no periodo em que comeca (registro manual, sem rateio).
       if (g.periodoInicio >= inicio && g.periodoInicio <= fim)
         balde(g.periodoInicio).gasto += g.valor;
+      if (g.periodoInicio >= inicioAnterior && g.periodoInicio <= fimAnterior)
+        anterior.gasto += g.valor;
     }
     const serie = [...baldes.values()].sort((a, b) =>
       a.periodo < b.periodo ? -1 : a.periodo > b.periodo ? 1 : 0);
@@ -19473,12 +19760,47 @@ app.get('/api/ideias/resumo', async (req, res) => {
     // Etiquetas: 4 = Visita Agendada, 8 = Comprou (ordem do funil).
     const visitas = totais.evolucoes[4], vendas = totais.evolucoes[8];
     const custo = qtd => qtd > 0 ? totais.gasto / qtd : null;
+    const custoAnterior = qtd => qtd > 0 ? anterior.gasto / qtd : null;
+    // Leads por dia da semana (segunda a domingo), no periodo.
+    const rotulosSemana = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+    const leadsPorDiaSemana = rotulosSemana.map((rotulo, i) =>
+      ({ diaSemana: (i + 1) % 7, rotulo: rotulo, captados: 0 }));
+    for (const ts of primeirasTs) {
+      if (ts < inicioTs || ts >= fimTs) continue;
+      const dia = diaSaoPauloGrafico(ts).split('-').map(Number);
+      const dow = new Date(Date.UTC(dia[0], dia[1] - 1, dia[2])).getUTCDay();
+      leadsPorDiaSemana[(dow + 6) % 7].captados++;
+    }
+    // Conversao entre etapas: evolucoes do periodo, etapa a etapa.
+    // Primeira etapa compara com os captados. Sem base, taxa null.
+    const conversaoEtapas = totais.evolucoes.map((avancaram, i) => {
+      const base = i === 0 ? totais.captados : totais.evolucoes[i - 1];
+      return { idx: i, base: base, avancaram: avancaram,
+        taxa: base > 0 ? avancaram / base : null };
+    });
+    const decididas = totais.pastasAprovadas + totais.pastasReprovadas;
     res.json({ ok: true, semBanco: !banco, inicio: inicio, fim: fim,
       granularidade: granularidade, serie: serie, totais: totais,
       motivos: motivos, pastasStatus: pastasStatus,
       historicoDesde: historicoDesde,
+      leadsPorDiaSemana: leadsPorDiaSemana,
+      conversaoEtapas: conversaoEtapas,
+      tempoMedioEtiquetas: tempoMedioEtiquetas,
+      pastasPorMes: pastasPorMes,
+      taxaAprovacao: { aprovadas: totais.pastasAprovadas,
+        reprovadas: totais.pastasReprovadas,
+        taxa: decididas > 0 ? totais.pastasAprovadas / decididas : null },
+      comparacao: { inicioAnterior: inicioAnterior, fimAnterior: fimAnterior,
+        anterior: Object.assign({}, anterior, {
+          evolucoesTotal: anterior.evolucoes.reduce((s, v) => s + v, 0),
+          custos: { gasto: anterior.gasto,
+            porLead: custoAnterior(anterior.captados),
+            porAnalise: custoAnterior(anterior.pastasIniciadas),
+            porVisita: custoAnterior(anterior.evolucoes[4]),
+            porVenda: custoAnterior(anterior.evolucoes[8]) } }) },
       custos: { gasto: totais.gasto, analises: totais.pastasIniciadas,
-        visitas: visitas, vendas: vendas,
+        visitas: visitas, vendas: vendas, leads: totais.captados,
+        porLead: custo(totais.captados),
         porAnalise: custo(totais.pastasIniciadas),
         porVisita: custo(visitas), porVenda: custo(vendas) } });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar os gráficos.') }); }
