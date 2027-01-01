@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2026-12-31-alertas-notificacao-1';
+const VERSAO_PAINEL = '2027-01-01-grafico-etiquetas-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -6252,6 +6252,8 @@ async function importarContatosRota(req, res) {
     }
     try {
       await gravarImportacaoContatosLote(planos, [...etiquetasPlanejadas.values()]);
+      for (const e of etiquetasPlanejadas.values())
+        if (e.etiqueta !== null) await registrarHistoricoEtiqueta(e.telefone, null, e.etiqueta);
     } catch (e) {
       // Tudo-ou-nada: relatorio claro de que NADA foi importado.
       return res.status(500).json({ ok: false, importados: 0, atualizados: 0,
@@ -6344,7 +6346,10 @@ app.post('/api/etiquetas/conversa', async (req, res) => {
     if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
       return res.status(400).json({ erro: 'Etiqueta inválida. Escolhe uma das etiquetas da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
+    const rAntes = await banco.query('SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [t]);
+    const etiquetaAntes = rAntes.rows.length ? indiceValido(rAntes.rows[0].etiqueta) : null;
     await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(bruto)]);
+    await registrarHistoricoEtiqueta(t, etiquetaAntes, indiceValido(bruto));
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
 app.post('/api/etiquetas/sub10', async (req, res) => {
@@ -6356,6 +6361,132 @@ app.post('/api/etiquetas/sub10', async (req, res) => {
     await garantirEtiquetasBanco();
     await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(bruto)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
+});
+
+// ===== GRAFICO DE EVOLUCAO DAS ETIQUETAS =====
+// Historico de troca de etiqueta (telefone, de, para, quando): toda
+// troca pelo painel grava uma linha. Sem historico passado, o grafico
+// comeca a valer da primeira troca registrada (a tela avisa).
+let promessaHistoricoEtiquetas = null;
+function garantirHistoricoEtiquetas() {
+  if (!banco) return Promise.resolve(false);
+  if (!promessaHistoricoEtiquetas) {
+    promessaHistoricoEtiquetas = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_historico (id BIGSERIAL PRIMARY KEY, telefone TEXT, de INT, para INT, ts BIGINT)');
+      await banco.query('CREATE INDEX IF NOT EXISTS etiquetas_historico_ts_idx ON etiquetas_historico (ts)');
+      return true;
+    })().catch(e => { promessaHistoricoEtiquetas = null; throw e; });
+  }
+  return promessaHistoricoEtiquetas;
+}
+async function registrarHistoricoEtiqueta(telefone, de, para) {
+  if (!banco || de === para) return;
+  try {
+    await garantirHistoricoEtiquetas();
+    await banco.query('INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ($1,$2,$3,$4)',
+      [telefone, de, para, Date.now()]);
+  } catch (e) { console.error('historico de etiqueta nao gravado:', e.message); }
+}
+// Dia no fuso de Sao Paulo (UTC-3, sem horario de verao desde 2019).
+function diaSaoPauloGrafico(ts) {
+  return new Date(Number(ts) - 3 * 3600 * 1000).toISOString().slice(0, 10);
+}
+function inicioDiaSaoPauloGrafico(dia) {
+  const p = String(dia).split('-').map(Number);
+  return Date.UTC(p[0], p[1] - 1, p[2], 3, 0, 0, 0);
+}
+function somarDiasGrafico(dia, n) {
+  const p = String(dia).split('-').map(Number);
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)).toISOString().slice(0, 10);
+}
+function diaValidoGrafico(dia) {
+  return typeof dia === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dia) &&
+    diaSaoPauloGrafico(inicioDiaSaoPauloGrafico(dia)) === dia;
+}
+app.get('/api/etiquetas/historico', async (req, res) => {
+  if (!banco) return res.json({ semBanco: true, dias: [], evolucoes: [], entradasTotal: 0,
+    historicoDesde: null, aviso: 'Sem banco de dados agora: o gráfico de etiquetas não tem de onde ler.' });
+  try {
+    await garantirEtiquetasBanco();
+    await garantirHistoricoEtiquetas();
+    const hoje = diaSaoPauloGrafico(Date.now());
+    let fim = diaValidoGrafico(req.query.fim) ? req.query.fim : hoje;
+    if (fim > hoje) fim = hoje;
+    let inicio;
+    if (diaValidoGrafico(req.query.inicio)) inicio = req.query.inicio;
+    else {
+      const diasPedido = Math.min(366, Math.max(1, Number(req.query.dias) || 30));
+      inicio = somarDiasGrafico(fim, -(diasPedido - 1));
+    }
+    if (inicio > fim) inicio = fim;
+    // Teto de 366 dias por consulta.
+    if (inicio < somarDiasGrafico(fim, -365)) inicio = somarDiasGrafico(fim, -365);
+    const totalDias = Math.round((inicioDiaSaoPauloGrafico(fim) -
+      inicioDiaSaoPauloGrafico(inicio)) / 86400000) + 1;
+    const inicioTs = inicioDiaSaoPauloGrafico(inicio);
+    const fimTsExclusivo = inicioDiaSaoPauloGrafico(fim) + 86400000;
+    // Estado atual das etiquetas + mudancas do periodo pra tras:
+    // desfazendo as trocas dia a dia, sai a contagem de cada dia.
+    const rAtual = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
+    const estado = new Map();
+    for (const l of rAtual.rows) {
+      const idx = indiceValido(l.etiqueta);
+      if (idx !== null) estado.set(String(l.telefone), idx);
+    }
+    const rHist = await banco.query(
+      'SELECT telefone, de, para, ts FROM etiquetas_historico WHERE ts >= $1 ORDER BY ts DESC, id DESC',
+      [inicioTs]);
+    const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
+    const historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
+      ? Number(rDesde.rows[0].desde) : null;
+    const primeiroDiaHistorico = historicoDesde ? diaSaoPauloGrafico(historicoDesde) : hoje;
+    // Leads novos por dia: primeira mensagem registrada da conversa.
+    const entradasPorDia = {};
+    for (const c of conversas.values()) {
+      let primeira = null;
+      for (const m of c.mensagens) {
+        const ts = Number(m.ts) || 0;
+        if (ts > 0 && (primeira === null || ts < primeira)) primeira = ts;
+      }
+      if (primeira === null) continue;
+      const dia = diaSaoPauloGrafico(primeira);
+      if (dia >= inicio && dia <= fim) entradasPorDia[dia] = (entradasPorDia[dia] || 0) + 1;
+    }
+    const evolucoes = new Array(10).fill(0);
+    const dias = new Array(totalDias);
+    let ptr = 0;
+    const mudancas = rHist.rows;
+    // Desfaz trocas posteriores ao periodo (estado no fim do periodo).
+    while (ptr < mudancas.length && Number(mudancas[ptr].ts) >= fimTsExclusivo) {
+      const m = mudancas[ptr++];
+      const de = indiceValido(m.de);
+      if (de === null) estado.delete(String(m.telefone));
+      else estado.set(String(m.telefone), de);
+    }
+    for (let d = totalDias - 1; d >= 0; d--) {
+      const dia = somarDiasGrafico(inicio, d);
+      const contagens = new Array(10).fill(0);
+      for (const idx of estado.values()) contagens[idx]++;
+      dias[d] = { data: dia,
+        contagens: dia < primeiroDiaHistorico ? null : contagens,
+        entradas: entradasPorDia[dia] || 0 };
+      // Desfaz as trocas daquele dia (e conta quantos evoluiram pra
+      // cada etiqueta no periodo).
+      const diaTs = inicioDiaSaoPauloGrafico(dia);
+      while (ptr < mudancas.length && Number(mudancas[ptr].ts) >= diaTs) {
+        const m = mudancas[ptr++];
+        const para = indiceValido(m.para);
+        if (para !== null) evolucoes[para]++;
+        const de = indiceValido(m.de);
+        if (de === null) estado.delete(String(m.telefone));
+        else estado.set(String(m.telefone), de);
+      }
+    }
+    res.json({ ok: true, inicio: inicio, fim: fim, dias: dias,
+      evolucoes: evolucoes,
+      entradasTotal: dias.reduce((soma, d) => soma + d.entradas, 0),
+      historicoDesde: historicoDesde });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o gráfico de etiquetas.') }); }
 });
 app.post('/api/etiquetas/nomes', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: os nomes das etiquetas NÃO foram salvos. Tenta de novo daqui a pouco.', semBanco: true });
@@ -6391,6 +6522,14 @@ app.post('/api/etiquetas/importar', async (req, res) => {
     const clienteEtiquetas = await banco.connect();
     try {
       await clienteEtiquetas.query('BEGIN');
+      await clienteEtiquetas.query('CREATE TABLE IF NOT EXISTS etiquetas_historico (id BIGSERIAL PRIMARY KEY, telefone TEXT, de INT, para INT, ts BIGINT)');
+      const existentesHist = new Map();
+      if (linhasEtiquetas.length) {
+        const rExist = await clienteEtiquetas.query(
+          'SELECT telefone, etiqueta FROM etiquetas_conversas WHERE telefone = ANY($1)',
+          [linhasEtiquetas.map(([tel]) => tel)]);
+        for (const l of rExist.rows) existentesHist.set(String(l.telefone), indiceValido(l.etiqueta));
+      }
       for (let i = 0; i < linhasEtiquetas.length; i += 500) {
       const lote = linhasEtiquetas.slice(i, i + 500);
       const valores = [], lugares = [];
@@ -6404,6 +6543,18 @@ app.post('/api/etiquetas/importar', async (req, res) => {
           lugares.join(',') + ' ON CONFLICT (telefone) DO UPDATE SET ' +
           'etiqueta=COALESCE(etiquetas_conversas.etiqueta, EXCLUDED.etiqueta), ' +
           'sub10=COALESCE(etiquetas_conversas.sub10, EXCLUDED.sub10)', valores);
+      }
+      const histImportar = linhasEtiquetas
+        .filter(([tel, v]) => v.etiqueta !== null && (!existentesHist.has(tel) || existentesHist.get(tel) === null))
+        .map(([tel, v]) => [tel, null, v.etiqueta, Date.now()]);
+      for (let i = 0; i < histImportar.length; i += 500) {
+        const loteHist = histImportar.slice(i, i + 500);
+        const valoresHist = [], lugaresHist = [];
+        loteHist.forEach((linha, j) => {
+          lugaresHist.push('($' + (j * 4 + 1) + ',$' + (j * 4 + 2) + ',$' + (j * 4 + 3) + ',$' + (j * 4 + 4) + ')');
+          valoresHist.push(...linha);
+        });
+        await clienteEtiquetas.query('INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ' + lugaresHist.join(','), valoresHist);
       }
       if (nomes.length) await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomes)]);
       if (nomesSub.length) await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
@@ -10465,7 +10616,7 @@ const PK_BACKUP = {
   campanhas_optout: 'telefone', push_subs: 'endpoint',
   robo_processadas: 'id', campanhas: 'id',
   campanha_destinatarios: 'id', mensagens: 'id',
-  biblioteca_audio: 'arquivo'
+  biblioteca_audio: 'arquivo', etiquetas_historico: 'id'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
 // mascarados no backup, entao restaurar push_subs/push_config so
@@ -10492,7 +10643,7 @@ async function restaurarBackup(backup) {
     for (const nome of ['push_config', 'push_subs', 'biblioteca_audio'])
       if (!permitidas.has(nome)) { permitidas.add(nome); criadas.push(nome); }
     const tipoInferido = (nome, coluna, linhas) => {
-      if (nome === 'mensagens' && coluna === 'id') return 'BIGSERIAL PRIMARY KEY';
+      if ((nome === 'mensagens' || nome === 'etiquetas_historico') && coluna === 'id') return 'BIGSERIAL PRIMARY KEY';
       if (PK_BACKUP[nome] === coluna) {
         for (const l of linhas) {
           const v = l && l[coluna];
@@ -13095,9 +13246,42 @@ ${CSS_BALAO}
 #textoFunil{flex:1;padding:12px 18px;border:0;border-radius:24px;font-family:inherit;font-size:15px;box-shadow:0 1px 2px rgba(11,20,26,.08);min-width:0}
 #textoFunil:focus{outline:none;box-shadow:0 0 0 2px #dc2626}
 #btnEnviarFunil{padding:10px 18px;border:0;border-radius:999px;background:#dc2626;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
+
+#graficoEtiquetas{max-width:880px;margin:14px auto 4px;padding:16px;background:#fff;border:1px solid #d1d7db;border-radius:12px;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+#graficoEtiquetas h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
+#graficoEtiquetas .graficoSub{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
+.graficoControles{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;margin-bottom:10px}
+.btnPeriodoGrafico,.btnAplicarGrafico{padding:8px 14px;border:1px solid #d1d7db;border-radius:999px;background:#f0f2f5;color:#4a0d10;cursor:pointer;font-weight:700;font-family:inherit;font-size:13.5px}
+.btnPeriodoGrafico.ativo{background:#b91c1c;color:#fff;border-color:#b91c1c}
+.graficoControles input[type="date"]{padding:7px 10px;border:1px solid #d1d7db;border-radius:999px;font-family:inherit;font-size:13.5px;color:#111b21;background:#fff}
+.graficoControles label{font-size:13.5px;color:#667781;font-weight:600}
+#graficoEtiquetasCorpo{position:relative}
+#svgGraficoEtiquetas{width:100%;height:auto;display:block}
+#tooltipGrafico{display:none;position:absolute;background:rgba(17,27,33,.94);color:#fff;border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.55;pointer-events:none;z-index:5;min-width:170px;box-shadow:0 6px 18px rgba(11,20,26,.3)}
+.legendaGrafico{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}
+.chipLegendaGrafico{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border:1px solid #e9edef;border-radius:999px;background:#f8f9fa;cursor:pointer;font-family:inherit;font-size:12.5px;font-weight:600;color:#111b21}
+.chipLegendaGrafico.oculta{opacity:.35}
+.chipLegendaGrafico .bolinha{width:10px;height:10px}
+.graficoResumo{margin:12px 0 0;text-align:center;color:#4a0d10;font-size:13.5px;line-height:1.6}
+.graficoAviso{margin:8px 0;text-align:center;color:#667781;font-size:13.5px}
+@media(max-width:640px){#graficoEtiquetas{margin:10px;padding:12px 8px}}
 </style></head><body>
 <div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil(true)">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
 <section id="funilTriangulo" aria-label="Funil em triângulo"></section>
+
+<section id="graficoEtiquetas" aria-label="Gráfico de evolução das etiquetas">
+<h2>📈 Evolução das etiquetas</h2>
+<p class="graficoSub">Quantos clientes em cada etiqueta, dia a dia. Toca numa etiqueta da legenda pra esconder/mostrar a linha.</p>
+<div class="graficoControles">
+<button type="button" class="btnPeriodoGrafico" data-dias="7" onclick="escolherPeriodoGrafico(7)">7 dias</button>
+<button type="button" class="btnPeriodoGrafico ativo" data-dias="30" onclick="escolherPeriodoGrafico(30)">30 dias</button>
+<button type="button" class="btnPeriodoGrafico" data-dias="90" onclick="escolherPeriodoGrafico(90)">90 dias</button>
+<label>De <input type="date" id="graficoInicio"></label>
+<label>Até <input type="date" id="graficoFim"></label>
+<button type="button" class="btnAplicarGrafico" onclick="aplicarDatasGrafico()">Aplicar datas</button>
+</div>
+<div id="graficoEtiquetasCorpo"><p class="graficoAviso">Carregando gráfico...</p></div>
+</section>
 <div id="quadro"></div>
 <div id="modalChat"><div id="caixaChat"><div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
 <div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
@@ -13175,6 +13359,7 @@ const destino=quadro.scrollLeft+(col.getBoundingClientRect().left-quadro.getBoun
 quadro.scrollTo({left:Math.max(0,destino),behavior:'smooth'})}}
 async function carregarFunil(forcar){
 if(arrastandoTel)return;
+if(forcar&&typeof dadosGraficoEtiquetas!=='undefined'&&dadosGraficoEtiquetas)carregarGraficoEtiquetas();
 sincronizarArquivadasFunil(forcar);
 await carregarEtiquetasBancoFunil(forcar);
 let lista;
@@ -13423,7 +13608,98 @@ var telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
 if(telPush&&nomesFunil[telPush]!==undefined){abrirCliente(telPush);return}
 location.href='/?tel='+encodeURIComponent(telPush)});
 async function carregarFechadasFunil(){try{const d=await(await fetch('/api/fechadas',{cache:'no-store'})).json();if(d&&d.mapa)cacheFechadasFunil=d.mapa}catch(e){}}
-carregarFechadasFunil();carregarFunil();setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
+
+/* Grafico de linhas da evolucao das etiquetas (SVG proprio, sem
+   biblioteca). Linhas nas cores do gradiente vinho, escurecidas onde
+   a cor da etiqueta e clarinha demais pra linha aparecer. */
+const CORES_LINHAS_GRAFICO=['#e08a96','#dd7f8c','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#57101f','#4a0d10','#546e7a'];
+let periodoGraficoEtiquetas={dias:30},dadosGraficoEtiquetas=null,linhasOcultasGrafico={};
+function fmtDiaGrafico(dia){const p=String(dia||'').split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:String(dia||'')}
+async function carregarGraficoEtiquetas(){
+const caixa=document.getElementById('graficoEtiquetasCorpo');if(!caixa)return;
+const q=periodoGraficoEtiquetas.inicio?('inicio='+encodeURIComponent(periodoGraficoEtiquetas.inicio)+'&fim='+encodeURIComponent(periodoGraficoEtiquetas.fim)):('dias='+periodoGraficoEtiquetas.dias);
+try{const r=await fetch('/api/etiquetas/historico?'+q,{cache:'no-store'});
+if(r.status===401){location.href='/login';return}
+const d=await r.json();if(!r.ok||d.erro)throw new Error(d.erro||'erro');
+dadosGraficoEtiquetas=d;desenharGraficoEtiquetas()}
+catch(e){caixa.innerHTML='<p class="graficoAviso">⚠️ Não consegui carregar o gráfico agora. Toca em Atualizar pra tentar de novo.</p>'}}
+function escolherPeriodoGrafico(dias){periodoGraficoEtiquetas={dias:dias};
+document.querySelectorAll('.btnPeriodoGrafico').forEach(function(b){b.classList.toggle('ativo',Number(b.dataset.dias)===dias)});
+carregarGraficoEtiquetas()}
+function aplicarDatasGrafico(){const i=document.getElementById('graficoInicio').value,f=document.getElementById('graficoFim').value;
+if(!i||!f){alert('Escolhe a data de início e a data de fim.');return}
+periodoGraficoEtiquetas={inicio:i,fim:f};
+document.querySelectorAll('.btnPeriodoGrafico').forEach(function(b){b.classList.remove('ativo')});
+carregarGraficoEtiquetas()}
+function alternarLinhaGrafico(idx){linhasOcultasGrafico[idx]=!linhasOcultasGrafico[idx];desenharGraficoEtiquetas()}
+function desenharGraficoEtiquetas(){
+const d=dadosGraficoEtiquetas,caixa=document.getElementById('graficoEtiquetasCorpo');
+if(!d||!caixa)return;
+if(d.semBanco){caixa.innerHTML='<p class="graficoAviso">⚠️ '+esc(d.aviso||'Sem banco de dados agora.')+'</p>';return}
+const nomes=nomesEtiquetas(),dias=d.dias||[];
+let maximo=1;
+dias.forEach(function(dia){if(dia.contagens)dia.contagens.forEach(function(v,i){if(!linhasOcultasGrafico[i]&&v>maximo)maximo=v})});
+const L=720,A=300,ml=46,mr=14,mt=14,mb=36,larg=L-ml-mr,alt=A-mt-mb;
+const x=function(i){return dias.length<=1?ml+larg/2:ml+larg*i/(dias.length-1)};
+const y=function(v){return mt+alt-(v/maximo)*alt};
+window.__geoGrafico={ml:ml,larg:larg,dias:dias.length};
+let svg='<svg id="svgGraficoEtiquetas" viewBox="0 0 '+L+' '+A+'" role="img" aria-label="Gráfico de linhas das etiquetas">';
+for(let g=0;g<=4;g++){const v=Math.round(maximo*g/4),gy=y(v);
+svg+='<line x1="'+ml+'" y1="'+gy+'" x2="'+(L-mr)+'" y2="'+gy+'" stroke="#e9edef" stroke-width="1"/>'
++'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" fill="#8696a0">'+v+'</text>'}
+const passoRotulo=Math.max(1,Math.ceil(dias.length/8));
+dias.forEach(function(dia,i){if(i%passoRotulo!==0&&i!==dias.length-1)return;
+svg+='<text x="'+x(i)+'" y="'+(A-12)+'" text-anchor="middle" font-size="11" fill="#8696a0">'+fmtDiaGrafico(dia.data).slice(0,5)+'</text>'});
+nomes.forEach(function(nome,idx){
+if(linhasOcultasGrafico[idx])return;
+let segmento=[];
+const fecharSegmento=function(){
+if(segmento.length>1)svg+='<polyline fill="none" stroke="'+CORES_LINHAS_GRAFICO[idx]+'" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="'+segmento.join(' ')+'"/>';
+segmento=[]};
+dias.forEach(function(dia,i){
+if(!dia.contagens){fecharSegmento();return}
+segmento.push(x(i).toFixed(1)+','+y(dia.contagens[idx]).toFixed(1));
+svg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(dia.contagens[idx]).toFixed(1)+'" r="3" fill="'+CORES_LINHAS_GRAFICO[idx]+'"/>'});
+fecharSegmento()});
+svg+='<line id="linhaGuiaGrafico" y1="'+mt+'" y2="'+(mt+alt)+'" stroke="#b91c1c" stroke-width="1" stroke-dasharray="4 3" style="display:none"/>';
+svg+='<rect x="'+ml+'" y="'+mt+'" width="'+larg+'" height="'+alt+'" fill="transparent" onmousemove="mostrarDetalheGrafico(event)" onmouseleave="esconderDetalheGrafico()" onclick="mostrarDetalheGrafico(event)"/>';
+svg+='</svg>';
+const ultimo=dias.length?dias[dias.length-1]:null;
+const legenda='<div class="legendaGrafico">'+nomes.map(function(nome,idx){
+const valor=ultimo&&ultimo.contagens?ultimo.contagens[idx]:0;
+return '<button type="button" class="chipLegendaGrafico'+(linhasOcultasGrafico[idx]?' oculta':'')+'" onclick="alternarLinhaGrafico('+idx+')" title="Esconder/mostrar '+esc(nome)+'"><span class="bolinha" style="background:'+CORES_LINHAS_GRAFICO[idx]+'"></span>'+esc(nome)+' ('+valor+')</button>'}).join('')+'</div>';
+const evoluiram=nomes.map(function(nome,idx){return {nome:nome,qtd:(d.evolucoes||[])[idx]||0}})
+.filter(function(e){return e.qtd>0})
+.map(function(e){return esc(e.nome)+' +'+e.qtd}).join(' · ');
+const resumo='<p class="graficoResumo">🆕 Leads novos no período: <strong>'+(d.entradasTotal||0)+'</strong>'
++(evoluiram?'<br>📈 Evoluíram no período: '+evoluiram:'<br>📈 Nenhuma evolução de etiqueta registrada no período ainda.')+'</p>';
+const aviso=d.historicoDesde
+?'<p class="graficoAviso">Histórico de etiquetas a partir de '+fmtDiaGrafico(new Date(d.historicoDesde-3*3600*1000).toISOString().slice(0,10))+' — antes disso não havia registro de troca.</p>'
+:'<p class="graficoAviso">Histórico a partir de hoje: as trocas de etiqueta passam a ser registradas agora, então a linha vai se formando dia a dia.</p>';
+caixa.innerHTML=svg+'<div id="tooltipGrafico"></div>'+legenda+resumo+aviso}
+function mostrarDetalheGrafico(ev){
+const svg=document.getElementById('svgGraficoEtiquetas'),tip=document.getElementById('tooltipGrafico');
+if(!svg||!tip||!dadosGraficoEtiquetas||!window.__geoGrafico)return;
+const r=svg.getBoundingClientRect(),geo=window.__geoGrafico;
+const px=(ev.clientX-r.left)*720/r.width;
+let i=geo.dias<=1?0:Math.round((px-geo.ml)/geo.larg*(geo.dias-1));
+i=Math.max(0,Math.min(geo.dias-1,i));
+const dia=dadosGraficoEtiquetas.dias[i];if(!dia)return;
+const nomes=nomesEtiquetas();
+let html='<strong>'+fmtDiaGrafico(dia.data)+'</strong><br>🆕 Leads novos: '+dia.entradas;
+if(dia.contagens)nomes.forEach(function(nome,idx){
+if(!linhasOcultasGrafico[idx])html+='<br><span style="color:'+CORES_LINHAS_GRAFICO[idx]+'">●</span> '+esc(nome)+': '+dia.contagens[idx]});
+else html+='<br>Sem histórico de etiquetas neste dia';
+tip.innerHTML=html;tip.style.display='block';
+tip.style.left=Math.min(Math.max(0,r.width-200),Math.max(0,ev.clientX-r.left+12))+'px';
+tip.style.top='8px';
+const linha=document.getElementById('linhaGuiaGrafico');
+if(linha){const gx=geo.dias<=1?geo.ml+geo.larg/2:geo.ml+geo.larg*i/(geo.dias-1);
+linha.setAttribute('x1',gx);linha.setAttribute('x2',gx);linha.style.display=''}}
+function esconderDetalheGrafico(){
+const tip=document.getElementById('tooltipGrafico');if(tip)tip.style.display='none';
+const linha=document.getElementById('linhaGuiaGrafico');if(linha)linha.style.display='none'}
+carregarFechadasFunil();carregarFunil();carregarGraficoEtiquetas();setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest?v=${VERSAO_PAINEL}"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}"><style>
 *{box-sizing:border-box}
