@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-lote-selecionados-1';
+const VERSAO_PAINEL = '2027-01-01-ativar-eco-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -11987,6 +11987,138 @@ app.post('/api/assinatura', async (req, res) => {
     versaoAssinatura: versaoObjetoPainel(assinaturaConfig), semBanco: !banco });
 });
 
+// ===== ECO DO APLICATIVO (coexistencia) =====
+// O painel ja trata smb_message_echoes no webhook; falta a Meta MANDAR
+// o eco. Isso depende do field estar assinado pro aplicativo na WABA
+// (subscribed_apps). Aqui: conferir o status e ativar preservando
+// TODOS os fields ja assinados (uniao; nunca remove messages nem
+// nenhum outro). Nenhuma mensagem e enviada. So operador logado.
+const CAMINHO_MANUAL_ECO = 'Caminho manual: site de desenvolvedores da Meta ' +
+  '(developers.facebook.com) -> seu aplicativo -> WhatsApp -> Configuração ' +
+  '-> Webhooks -> assinar o campo smb_message_echoes (mantém o messages assinado).';
+function fieldsAssinadosEco(item) {
+  const bruto = item && (item.subscribed_fields || item.subscribedFields);
+  if (!Array.isArray(bruto)) return null;
+  const fields = [];
+  for (const f of bruto) {
+    const nome = typeof f === 'string' ? f : (f && (f.name || f.field));
+    if (nome && !fields.includes(String(nome))) fields.push(String(nome));
+  }
+  return fields;
+}
+async function consultarEcoApp() {
+  if (!process.env.WABA_ID || !WHATSAPP_TOKEN)
+    return { estado: 'desconhecido', fields: null,
+      erro: 'Falta WABA_ID ou o token da Meta no Render, então não deu pra conferir.' };
+  const cab = { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } };
+  // Qual aplicativo e o do token? GET /app devolve o app do token; com
+  // ele, o status e o do aplicativo CERTO (outro app assinado na mesma
+  // WABA com eco nao faz o eco chegar neste painel).
+  let appId = '';
+  try {
+    const rApp = await fetchMeta('https://graph.facebook.com/v21.0/app?fields=id,name', cab, 15000);
+    const dApp = await rApp.json().catch(() => ({}));
+    if (rApp.ok && dApp && dApp.id) appId = String(dApp.id);
+  } catch (e) { /* sem appId, usa a uniao dos assinados */ }
+  const r = await fetchMeta('https://graph.facebook.com/v21.0/' +
+    process.env.WABA_ID + '/subscribed_apps', cab, 15000);
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = dados.error || {};
+    const erro = new Error(traduzirErroMeta(e.code, e.message));
+    erro.codigoMeta = e.code;
+    throw erro;
+  }
+  const lista = Array.isArray(dados.data) ? dados.data : [];
+  let escolhido = null;
+  if (appId) escolhido = lista.find(item => {
+    const api = item && (item.whatsapp_business_api_data || item.whatsappBusinessApiData);
+    return api && String(api.id) === appId;
+  }) || null;
+  if (escolhido) {
+    const fields = fieldsAssinadosEco(escolhido);
+    if (!fields) return { estado: 'desconhecido', fields: null, appId: appId,
+      erro: 'A Meta não mostrou os campos assinados do aplicativo, então não deu pra conferir.' };
+    return { estado: fields.includes('smb_message_echoes') ? 'ativado' : 'desativado',
+      fields: fields, appId: appId };
+  }
+  // Nao identificou o aplicativo do token na lista: vale a uniao dos
+  // fields de todos os assinados (preservar e o que importa ao ativar).
+  const uniao = [];
+  let algumField = false;
+  for (const item of lista) {
+    const fields = fieldsAssinadosEco(item);
+    if (fields) { algumField = true; for (const f of fields) if (!uniao.includes(f)) uniao.push(f); }
+  }
+  if (!algumField) return { estado: 'desconhecido', fields: null, appId: appId,
+    erro: 'A Meta não mostrou os campos assinados, então não deu pra conferir.' };
+  return { estado: uniao.includes('smb_message_echoes') ? 'ativado' : 'desativado',
+    fields: uniao, appId: appId };
+}
+function erroEcoAmigavel(e) {
+  const cod = Number(e && e.codigoMeta) || 0;
+  if ([10, 190, 200, 294].includes(cod) || /permission|permiss/i.test(String((e && e.message) || '')))
+    return 'A Meta recusou: o token do painel não tem permissão pra mexer na assinatura do aplicativo (código ' +
+      (cod || '?') + ' da Meta). ' + CAMINHO_MANUAL_ECO;
+  if (e && (e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto'))
+    return 'Não consegui falar com a Meta agora. Nada foi enviado; toca em conferir de novo daqui a pouco. ' +
+      CAMINHO_MANUAL_ECO;
+  return 'A Meta recusou ativar o eco: ' + String((e && e.message) || e || 'erro desconhecido') +
+    ' ' + CAMINHO_MANUAL_ECO;
+}
+app.get('/api/eco-app', async (req, res) => {
+  if (!req.operador && !operadorDoPedido(req))
+    return res.status(401).json({ erro: 'Precisa estar logado.' });
+  try {
+    const st = await consultarEcoApp();
+    res.json({ estado: st.estado, fields: st.fields, erro: st.erro || null,
+      caminhoManual: CAMINHO_MANUAL_ECO });
+  } catch (e) {
+    res.json({ estado: 'desconhecido', fields: null, erro: erroEcoAmigavel(e),
+      caminhoManual: CAMINHO_MANUAL_ECO });
+  }
+});
+app.post('/api/eco-app/ativar', async (req, res) => {
+  if (!req.operador && !operadorDoPedido(req))
+    return res.status(401).json({ erro: 'Precisa estar logado.' });
+  try {
+    const antes = await consultarEcoApp();
+    if (antes.estado === 'ativado')
+      return res.json({ ok: true, estado: 'ativado', jaEstava: true, fields: antes.fields,
+        texto: '✅ O eco do aplicativo já estava ativado. Manda uma mensagem pelo app Business e confere na conversa do painel (selo 👤 App).' });
+    if (!antes.fields)
+      return res.status(502).json({ ok: false, estado: 'desconhecido',
+        erro: (antes.erro || 'Não deu pra conferir os campos assinados.') +
+          ' Não mexi em nada pra não correr o risco de desassinar outro campo. ' + CAMINHO_MANUAL_ECO });
+    // Uniao: tudo que ja estava + eco (+ messages garantido). Nunca remove.
+    const fields = antes.fields.slice();
+    if (!fields.includes('messages')) fields.push('messages');
+    if (!fields.includes('smb_message_echoes')) fields.push('smb_message_echoes');
+    const r = await fetchMeta('https://graph.facebook.com/v21.0/' +
+      process.env.WABA_ID + '/subscribed_apps', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN,
+        'Content-Type': 'application/json' },
+      body: JSON.stringify({ subscribed_fields: fields }) }, 20000);
+    const dados = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const e = dados.error || {};
+      const erro = new Error(traduzirErroMeta(e.code, e.message));
+      erro.codigoMeta = e.code;
+      throw erro;
+    }
+    const depois = await consultarEcoApp().catch(() => null);
+    if (depois && depois.estado === 'ativado')
+      return res.json({ ok: true, estado: 'ativado', fields: depois.fields,
+        texto: '✅ Eco do aplicativo ativado e conferido na Meta. Manda uma mensagem pelo app Business e confere na conversa do painel (selo 👤 App).' });
+    return res.json({ ok: true, estado: depois ? depois.estado : 'desconhecido',
+      fields: depois ? depois.fields : fields,
+      texto: 'A Meta aceitou o pedido de ativar o eco, mas a conferência ainda não mostrou ativado. Espera um minuto, toca em conferir e testa mandando uma mensagem pelo app.' });
+  } catch (e) {
+    res.status(502).json({ ok: false, estado: 'desconhecido', erro: erroEcoAmigavel(e) });
+  }
+});
+
 // ===== BACKUP DO BANCO =====
 // Exporta todas as tabelas do painel num JSON unico (sem segredos: chave
 // privada VAPID, tokens e senhas sao mascarados e nunca vao no arquivo).
@@ -17260,6 +17392,13 @@ Oi, tudo bem?</div>
 <div style="margin-top:12px"><button class="botaoTela" id="btnLimparConversas" onclick="executarLimpezaConversas()" disabled>🧹 Limpar conversas sem resposta</button></div>
 <div id="limpezaFeedback" class="fichaFeedback"></div>
 </div>
+<div class="cartaoTela"><h2>📱 Eco do aplicativo (coexistência)</h2>
+<p>Seu número funciona no app Business e na API ao mesmo tempo. Com o eco ativado, o que você mandar pelo <b>app do celular</b> aparece na conversa do painel, com selo <b>👤 App</b>. Sem o eco, a Meta não avisa o painel e nada aparece.</p>
+<p id="ecoAppStatus">Conferindo na Meta...</p>
+<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px"><button class="botaoTela" id="btnAtivarEcoApp" onclick="ativarEcoApp()">Ativar eco do app</button>
+<button class="botaoTela secundario" id="btnConferirEcoApp" onclick="carregarEcoApp()">Conferir de novo</button></div>
+<div id="ecoAppFeedback" class="fichaFeedback"></div>
+</div>
 <div class="cartaoTela"><h2>Conta</h2>
 <div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#b91c1c;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#c81e1e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
 <div id="qualidadeNumero">Qualidade do número: carregando...</div>
@@ -19692,7 +19831,7 @@ function mostrarTela(nome, opcoesTela) {
   if (nome === 'contatos') carregarContatosPlataforma();
   if (nome === 'relatorios') renderizarRelatorios();
   if (nome === 'atendimento') { atualizarFichaCliente(true); atualizarRoboFicha(true); }
-  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); carregarBackup(); atualizarA1(); if (atual) atualizarRoboFicha(true); }
+  if (nome === 'configuracoes') { carregarRoboConfig(); carregarAssinatura(); carregarBackup(); carregarEcoApp(); atualizarA1(); if (atual) atualizarRoboFicha(true); }
   try {
     if (window.location.hash !== '#/' + nome) {
       /* Vindo do Voltar/hashchange NUNCA empurra entrada nova (prendia o
@@ -20821,6 +20960,63 @@ function atualizarPreviaAssinatura() {
 }
 let assinaturaSuja = false, assinaturaSalvando = false, versaoAssinaturaAtual = null, versaoConfigRoboAtual = null;
 function marcarAssinaturaSuja() { assinaturaSuja = true; }
+/* Eco do aplicativo (coexistencia): status e ativacao em Configuracoes.
+   O servidor confere/assina na Meta preservando os campos ja assinados;
+   aqui so mostra em linguagem simples. Nenhuma mensagem e enviada. */
+let ecoAppCarregando = false;
+function mostrarEcoApp(dados, textoExtra) {
+  const st = document.getElementById('ecoAppStatus');
+  const fb = document.getElementById('ecoAppFeedback');
+  const btn = document.getElementById('btnAtivarEcoApp');
+  if (!st) return;
+  const estado = dados && dados.estado;
+  if (estado === 'ativado') {
+    st.textContent = '✅ Eco ativado: mensagem enviada pelo app Business aparece no painel com selo 👤 App.';
+    if (btn) { btn.textContent = 'Eco já ativado'; btn.disabled = true; }
+  } else if (estado === 'desativado') {
+    st.textContent = '⏸️ Eco desligado: a Meta ainda não avisa o painel do que você manda pelo app. Toca em Ativar eco do app.';
+    if (btn) { btn.textContent = 'Ativar eco do app'; btn.disabled = false; }
+  } else {
+    st.textContent = '❔ Não deu pra conferir o eco agora.' +
+      (dados && dados.erro ? ' ' + dados.erro : '');
+    if (btn) { btn.textContent = 'Ativar eco do app'; btn.disabled = false; }
+  }
+  if (fb && textoExtra != null) {
+    fb.textContent = textoExtra;
+    fb.className = 'fichaFeedback' + (dados && dados.ok === false ? ' erro' : '');
+  }
+}
+async function carregarEcoApp() {
+  if (ecoAppCarregando) return;
+  ecoAppCarregando = true;
+  const st = document.getElementById('ecoAppStatus');
+  if (st) st.textContent = 'Conferindo na Meta...';
+  try {
+    const r = await fetch('/api/eco-app');
+    const dados = await r.json().catch(function() { return {}; });
+    if (!r.ok) throw new Error(dados.erro || 'Não consegui conferir agora.');
+    mostrarEcoApp(dados);
+  } catch (e) {
+    mostrarEcoApp({ estado: 'desconhecido', erro: e.message });
+  } finally { ecoAppCarregando = false; }
+}
+async function ativarEcoApp() {
+  const btn = document.getElementById('btnAtivarEcoApp');
+  const fb = document.getElementById('ecoAppFeedback');
+  if (btn) { btn.disabled = true; btn.textContent = 'Ativando na Meta...'; }
+  if (fb) { fb.textContent = ''; fb.className = 'fichaFeedback'; }
+  try {
+    const r = await fetch('/api/eco-app/ativar', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const dados = await r.json().catch(function() { return {}; });
+    if (!r.ok || dados.ok === false)
+      throw new Error(dados.erro || 'A Meta recusou ativar o eco.');
+    mostrarEcoApp(dados, dados.texto || '✅ Eco do aplicativo ativado.');
+  } catch (e) {
+    mostrarEcoApp({ estado: 'desconhecido', ok: false }, '⚠️ ' + e.message);
+    if (btn) { btn.disabled = false; btn.textContent = 'Ativar eco do app'; }
+  }
+}
 async function carregarAssinatura() {
   try {
     const r = await fetchComTimeoutPainel('/api/assinatura', { cache: 'no-store' }, 15000, 'carregar a assinatura');
