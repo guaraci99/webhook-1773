@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-graficos-bonitos-1';
+const VERSAO_PAINEL = '2027-01-01-credito-facil-link-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -19113,12 +19113,17 @@ body[data-tela="anuncios"] #telaAnuncios{display:block}
 .btnAtalhoIdeias{display:block;width:100%;text-align:left;margin:0 0 10px;padding:14px 16px;border:1px solid #e9edef;border-radius:12px;background:#f8f9fa;font-weight:700;color:#4a0d10;cursor:pointer;font-family:inherit;font-size:15px}
 .btnAtalhoIdeias small{display:block;font-weight:400;color:#667781;margin-top:2px;font-size:12.5px;overflow-wrap:anywhere}
 #btnPastaFicha{width:100%;margin-top:10px}
+#btnCreditoFacilFicha{display:block;width:100%;box-sizing:border-box;margin-top:10px;text-align:center;color:#fff;text-decoration:none}
 </style>
 <script>
 /* ===== IDEIAS: anuncios, atalhos, pasta credito facil ===== */
 (function(){
 var DOCS_PADRAO=['RG/CNH','CPF','Comprovante de residência','Holerites/renda','Carteira de trabalho','Extrato bancário','Certidão de estado civil','Imposto de renda'];
-var atalhosIdeias={sellIt:'',facilita:'',simulaSonho:'',gerenciador:'https://www.facebook.com/adsmanager/'};
+var atalhosIdeias={sellIt:'',facilita:'',simulaSonho:'',creditoFacil:'https://pre.vivazcreditofacil.com.br/#/7105',gerenciador:'https://www.facebook.com/adsmanager/'};
+function atualizarLinkCreditoFacilFicha(){
+  var el=document.getElementById('btnCreditoFacilFicha');if(!el)return;
+  el.href=atalhosIdeias.creditoFacil||'#';
+}
 var pastaTelAtual='';
 function escI(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function moedaI(v){return 'R$ '+(Number(v)||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
@@ -19175,14 +19180,14 @@ window.abrirGerenciadorIdeias=async function(){await carregarAtalhosIdeias();abr
 window.fecharAtalhosIdeias=function(){modalAtalhos.style.display='none'};
 window.abrirAtalhosIdeias=async function(){
   await carregarAtalhosIdeias();
-  var itens=[['Sell It',atalhosIdeias.sellIt],['Facilita',atalhosIdeias.facilita],['Simula Sonho',atalhosIdeias.simulaSonho],['Gerenciador de anúncios',atalhosIdeias.gerenciador]];
+  var itens=[['Sell It',atalhosIdeias.sellIt],['Facilita',atalhosIdeias.facilita],['Simula Sonho',atalhosIdeias.simulaSonho],['Crédito Fácil',atalhosIdeias.creditoFacil],['Gerenciador de anúncios',atalhosIdeias.gerenciador]];
   document.getElementById('listaAtalhosIdeias').innerHTML=itens.map(function(it){
     return '<button type="button" class="btnAtalhoIdeias" data-url="'+escI(it[1])+'" data-nome="'+escI(it[0])+'" onclick="abrirLinkIdeias(this.dataset.url,this.dataset.nome)">'+escI(it[0])+'<small>'+(it[1]?escI(it[1]):'link ainda não colado — Configurações, Atalhos externos')+'</small></button>';
   }).join('');
   modalAtalhos.style.display='flex';
 };
 async function carregarAtalhosIdeias(){
-  try{var d=await apiIdeias('/api/atalhos');if(d.atalhos)atalhosIdeias=d.atalhos}catch(e){}
+  try{var d=await apiIdeias('/api/atalhos');if(d.atalhos)atalhosIdeias=Object.assign({creditoFacil:'https://pre.vivazcreditofacil.com.br/#/7105'},d.atalhos);atualizarLinkCreditoFacilFicha()}catch(e){}
   return atalhosIdeias;
 }
 window.carregarAnunciosIdeias=async function(){
@@ -19221,17 +19226,18 @@ var telaConfig=document.getElementById('telaConfiguracoes');
 if(telaConfig){
   var cartao=document.createElement('div');
   cartao.className='cartaoTela';
-  cartao.innerHTML='<h2>🔗 Atalhos externos</h2><p>Cola aqui os endereços do Sell It, Facilita e Simula Sonho. O botão Atalhos no menu e a tela Anúncios usam esses links.</p>'
+  cartao.innerHTML='<h2>🔗 Atalhos externos</h2><p>Cola aqui os endereços do Sell It, Facilita, Simula Sonho e Crédito Fácil. O botão Atalhos no menu, a tela Anúncios e o botão Crédito Fácil na ficha usam esses links.</p>'
   +'<label class="rotuloIdeias">Sell It</label><input id="atalhoSellIt" class="campoIdeias" placeholder="https://...">'
   +'<label class="rotuloIdeias">Facilita</label><input id="atalhoFacilita" class="campoIdeias" placeholder="https://...">'
   +'<label class="rotuloIdeias">Simula Sonho</label><input id="atalhoSimulaSonho" class="campoIdeias" placeholder="https://...">'
+  +'<label class="rotuloIdeias">Crédito Fácil</label><input id="atalhoCreditoFacil" class="campoIdeias" placeholder="https://pre.vivazcreditofacil.com.br/#/7105" value="https://pre.vivazcreditofacil.com.br/#/7105">'
   +'<label class="rotuloIdeias">Gerenciador de anúncios</label><input id="atalhoGerenciador" class="campoIdeias" placeholder="https://www.facebook.com/adsmanager/">'
   +'<button class="botaoTela" onclick="salvarAtalhosIdeias()">Salvar atalhos</button><div id="atalhosFeedback" class="fichaFeedback"></div>';
   telaConfig.appendChild(cartao);
 }
 window.carregarAtalhosConfigIdeias=async function(){
   await carregarAtalhosIdeias();
-  var mapa={atalhoSellIt:'sellIt',atalhoFacilita:'facilita',atalhoSimulaSonho:'simulaSonho',atalhoGerenciador:'gerenciador'};
+  var mapa={atalhoSellIt:'sellIt',atalhoFacilita:'facilita',atalhoSimulaSonho:'simulaSonho',atalhoCreditoFacil:'creditoFacil',atalhoGerenciador:'gerenciador'};
   Object.keys(mapa).forEach(function(id){var el=document.getElementById(id);if(el&&document.activeElement!==el)el.value=atalhosIdeias[mapa[id]]||''});
 };
 window.salvarAtalhosIdeias=async function(){
@@ -19241,8 +19247,9 @@ window.salvarAtalhosIdeias=async function(){
       sellIt:document.getElementById('atalhoSellIt').value,
       facilita:document.getElementById('atalhoFacilita').value,
       simulaSonho:document.getElementById('atalhoSimulaSonho').value,
+      creditoFacil:document.getElementById('atalhoCreditoFacil').value,
       gerenciador:document.getElementById('atalhoGerenciador').value});
-    atalhosIdeias=d.atalhos;
+    atalhosIdeias=Object.assign({creditoFacil:'https://pre.vivazcreditofacil.com.br/#/7105'},d.atalhos);atualizarLinkCreditoFacilFicha();
     fb.textContent='✅ Atalhos salvos.';fb.className='fichaFeedback';
   }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
 };
@@ -19259,6 +19266,17 @@ if(fichaAside){
     abrirPastaIdeias(atual);
   };
   fichaAside.appendChild(btnPasta);
+  var linkCreditoFacil=document.createElement('a');
+  linkCreditoFacil.id='btnCreditoFacilFicha';linkCreditoFacil.className='btnSalvarFicha';
+  linkCreditoFacil.href=atalhosIdeias.creditoFacil||'#';
+  linkCreditoFacil.target='_blank';linkCreditoFacil.rel='noopener noreferrer';
+  linkCreditoFacil.style.background='#8f1228';
+  linkCreditoFacil.textContent='🔗 Crédito Fácil';
+  linkCreditoFacil.onclick=function(e){
+    if(!atalhosIdeias.creditoFacil){e.preventDefault();alert('O link do Crédito Fácil ainda não foi colado. Vai em Configurações, cartão Atalhos externos, cola o endereço e salva.');return}
+    linkCreditoFacil.href=atalhosIdeias.creditoFacil;
+  };
+  fichaAside.appendChild(linkCreditoFacil);
 }
 var modalPasta=document.createElement('div');
 modalPasta.id='modalPastaIdeias';
@@ -19360,6 +19378,7 @@ const pastasMemoria = new Map();
 let gastosMemoria = [], proximoGastoMemoria = 1;
 let atalhosMemoria = null;
 const ATALHOS_PADRAO = { sellIt: '', facilita: '', simulaSonho: '',
+  creditoFacil: 'https://pre.vivazcreditofacil.com.br/#/7105',
   gerenciador: 'https://www.facebook.com/adsmanager/' };
 let promessaTabelasIdeias = null;
 function garantirTabelasIdeias() {
@@ -19568,7 +19587,14 @@ app.post('/api/atalhos', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   const corpo = req.body || {};
   const atalhos = {};
-  for (const chave of ['sellIt', 'facilita', 'simulaSonho', 'gerenciador']) {
+  // Pagina antiga salvando sem a chave nova nao apaga o link guardado.
+  const atalhosAnteriores = corpo.creditoFacil === undefined
+    ? await lerAtalhosIdeias().catch(() => ATALHOS_PADRAO) : null;
+  for (const chave of ['sellIt', 'facilita', 'simulaSonho', 'creditoFacil', 'gerenciador']) {
+    if (chave === 'creditoFacil' && corpo[chave] === undefined) {
+      atalhos[chave] = atalhosAnteriores.creditoFacil || ATALHOS_PADRAO.creditoFacil;
+      continue;
+    }
     const v = linkAtalhoValido(corpo[chave]);
     if (v === null)
       return res.status(400).json({ erro: 'Link inválido em ' + chave + '. Cola o endereço completo começando com https:// ou deixa em branco.' });
