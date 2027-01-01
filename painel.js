@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-manual-nome-1';
+const VERSAO_PAINEL = '2027-01-01-campanha-sub-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -9250,7 +9250,7 @@ async function pausarCampanhaInfra(c, d, motivo) {
   console.log('campanha pausada por falha de banco/lista:', c.id, motivo);
 }
 async function mapaEtiquetasCampanha() {
-  const mapa = {}, nomes = [];
+  const mapa = {}, nomes = [], subs = {}, nomesSub = [];
   if (!banco) {
     const erro = new Error('Sem banco de dados agora: não consegui ler as etiquetas, então não montei o público da campanha pra não mostrar ninguém por engano. Tenta de novo daqui a pouco.');
     erro.status = 503;
@@ -9258,20 +9258,29 @@ async function mapaEtiquetasCampanha() {
   }
   try {
     await garantirEtiquetasBanco();
-    const r = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
+    const r = await banco.query('SELECT telefone, etiqueta, sub10, sub11, subs FROM etiquetas_conversas');
     for (const l of r.rows) {
       const telMapa = String(l.telefone || '').replace(/\D/g, '');
       const idxMapa = indiceValido(l.etiqueta);
       if (/^\d{10,15}$/.test(telMapa) && idxMapa !== null) mapa[telMapa] = idxMapa;
+      if (/^\d{10,15}$/.test(telMapa)) {
+        const subsTel = parseSubsEtiquetas(l.subs);
+        if (indiceSubValido(l.sub10) !== null && subsTel[0] === undefined) subsTel[0] = indiceSubValido(l.sub10);
+        if (indiceSubValido(l.sub11) !== null && subsTel[1] === undefined) subsTel[1] = indiceSubValido(l.sub11);
+        if (Object.keys(subsTel).length) subs[telMapa] = subsTel;
+      }
     }
-    nomes.push(...(await lerConfigEtiquetasBanco()).nomes);
+    const cfgEtiquetasCampanha = await lerConfigEtiquetasBanco();
+    nomes.push(...cfgEtiquetasCampanha.nomes);
+    for (let iSub = 0; iSub < 10; iSub++)
+      nomesSub.push(cfgEtiquetasCampanha.nomesSub[iSub] || ('Marcação ' + (iSub + 1)));
   } catch (e) {
     console.log('campanhas: erro lendo etiquetas', e.message);
     const erro = new Error('Não consegui ler as etiquetas do banco agora, então não montei o público da campanha pra não mostrar ninguém por engano. Tenta de novo daqui a pouco.');
     erro.status = 503;
     throw erro;
   }
-  return { mapa: mapa, nomes: nomes };
+  return { mapa: mapa, nomes: nomes, subs: subs, nomesSub: nomesSub };
 }
 
 // Publico manual da campanha (01/01): ele cola nome e numero, uma
@@ -9335,7 +9344,7 @@ function analisarListaManualCampanha(texto) {
 // Resolve o publico AGORA: contatos do painel (conversas + importados),
 // filtrados, sem duplicado, sem descadastrado, sem lista negra, so com
 // telefone brasileiro valido. Usado na contagem ao vivo e na criacao.
-async function resolverPublicoCampanha(tipo, valor) {
+async function resolverPublicoCampanha(tipo, valor, subValor) {
   await garantirFichas();
   // Interesse vem da ficha: sem ler as fichas, a contagem viria zero
   // mentindo "ninguem". Falha dizendo o motivo (todos/etiqueta seguem).
@@ -9354,10 +9363,22 @@ async function resolverPublicoCampanha(tipo, valor) {
   let extrasManual = null;
   if (tipo === 'etiqueta') {
     const idx = indiceValido(valor);
-    const { mapa, nomes, aviso } = await mapaEtiquetasCampanha();
+    const subBruto = subValor === undefined || subValor === null ? '' : String(subValor).trim();
+    const subIdx = (subBruto === '' || subBruto === 'todas') ? null : indiceSubValido(subBruto);
+    if (subBruto !== '' && subBruto !== 'todas' && subIdx === null) {
+      const erroSub = new Error('Sub-etiqueta inválida. Escolhe a sub-etiqueta do público de novo.');
+      erroSub.status = 400;
+      throw erroSub;
+    }
+    const { mapa, nomes, subs, nomesSub, aviso } = await mapaEtiquetasCampanha();
     avisoEtiquetas = aviso || '';
     if (idx === null || idx >= nomes.length) { descricao = 'Etiqueta antiga removida (sem público)'; filtrados = []; }
-    else { descricao = 'Etiqueta "' + nomes[idx] + '"'; filtrados = contatos.filter(c => mapa[c.telefone] === idx); }
+    else {
+      descricao = 'Etiqueta "' + nomes[idx] + '"' +
+        (subIdx === null ? '' : ' › sub-etiqueta "↳ ' + nomesSub[subIdx] + '"');
+      filtrados = contatos.filter(c => mapa[c.telefone] === idx &&
+        (subIdx === null || (subs[c.telefone] && subs[c.telefone][idx] === subIdx)));
+    }
   } else if (tipo === 'interesse') {
     const busca = semAcentoMinusculo(valor);
     descricao = 'Interesse contendo "' + String(valor || '').trim() + '"';
@@ -10012,11 +10033,17 @@ app.get('/api/campanhas/opcoes', async (req, res) => {
     await garantirFichas();
     await garantirCampanhas();
     const contatos = listaContatosMesclada();
-    const { mapa, nomes, aviso: avisoEtiquetasOpcoes } = await mapaEtiquetasCampanha();
-    const etiquetas = nomes.map((nome, i) => ({
-      indice: i, nome: nome,
-      total: contatos.filter(c => mapa[c.telefone] === i).length
-    }));
+    const { mapa, nomes, subs, nomesSub, aviso: avisoEtiquetasOpcoes } = await mapaEtiquetasCampanha();
+    const etiquetas = nomes.map((nome, i) => {
+      const doProjeto = contatos.filter(c => mapa[c.telefone] === i);
+      return {
+        indice: i, nome: nome, total: doProjeto.length,
+        subEtiquetas: nomesSub.map((nomeSub, sIdx) => ({
+          indice: sIdx, nome: nomeSub,
+          total: doProjeto.filter(c => subs[c.telefone] && subs[c.telefone][i] === sIdx).length
+        }))
+      };
+    });
     const porInteresse = new Map();
     for (const c of contatos) {
       const interesse = String(c.interesse || '').trim();
@@ -10045,7 +10072,7 @@ app.get('/api/campanhas/publico', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   const tipo = ['todos', 'etiqueta', 'interesse'].includes(req.query.tipo) ? req.query.tipo : 'todos';
   try {
-    respostaPublicoCampanha(res, tipo, await resolverPublicoCampanha(tipo, req.query.valor));
+    respostaPublicoCampanha(res, tipo, await resolverPublicoCampanha(tipo, req.query.valor, req.query.sub));
   } catch (e) { res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
 // Previa do publico manual: a lista colada nao cabe na URL, vai no corpo.
@@ -10150,6 +10177,21 @@ app.post('/api/campanhas', async (req, res) => {
   }
   if (tipo === 'etiqueta' && indiceValido(corpo.publicoValor) === null)
     return res.status(400).json({ erro: 'Escolhe a etiqueta do público.' });
+  // Sub-etiqueta opcional do publico por etiqueta: sem sub, valor
+  // guardado continua so o projeto ("0"); com sub, "projeto:sub"
+  // ("0:2"), e a impressao anti-duplicacao inclui a sub.
+  let subPublicoEfetivo = null;
+  if (tipo === 'etiqueta') {
+    const subBrutoPedido = corpo.publicoSub === undefined || corpo.publicoSub === null
+      ? '' : String(corpo.publicoSub).trim();
+    if (subBrutoPedido !== '' && subBrutoPedido !== 'todas') {
+      subPublicoEfetivo = indiceSubValido(subBrutoPedido);
+      if (subPublicoEfetivo === null)
+        return res.status(400).json({ erro: 'Escolhe a sub-etiqueta do público de novo.' });
+    }
+    valorPublicoEfetivo = String(Number(corpo.publicoValor)) +
+      (subPublicoEfetivo === null ? '' : ':' + subPublicoEfetivo);
+  }
   if (tipo === 'interesse' && !String(corpo.publicoValor || '').trim())
     return res.status(400).json({ erro: 'Escreve o interesse do público (ex.: Mooca, 2 dorms).' });
   if (tipo === 'manual') {
@@ -10264,7 +10306,7 @@ app.post('/api/campanhas', async (req, res) => {
       const mesmoConteudo = existente.modelo === modeloNome &&
         existente.publicoTipo === tipo &&
         String(existente.publicoValor == null ? '' : existente.publicoValor) ===
-          (tipo === 'etiqueta' ? String(Number(corpo.publicoValor))
+          (tipo === 'etiqueta' ? valorPublicoEfetivo
             : (tipo === 'selecionados' || tipo === 'manual') ? valorPublicoEfetivo
             : String(corpo.publicoValor || '').trim()) &&
         (!corpo.idioma || !existente.idioma || existente.idioma === corpo.idioma);
@@ -10303,7 +10345,7 @@ app.post('/api/campanhas', async (req, res) => {
       erro: problemaComponentsCampanha + ' Confere as variáveis do modelo; não criei a campanha.' });
     const publico = await resolverPublicoCampanha(tipo,
       tipo === 'selecionados' ? corpo.telefones
-      : tipo === 'manual' ? corpo.listaManual : corpo.publicoValor);
+      : tipo === 'manual' ? corpo.listaManual : corpo.publicoValor, subPublicoEfetivo);
     if (!publico.destinatarios.length) falhar(400, {
       erro: 'Ninguém vai receber: o público "' + publico.descricao + '" está vazio depois de tirar descadastrados, lista negra e números inválidos.',
       excluidos: publico.excluidos });
@@ -10319,7 +10361,7 @@ app.post('/api/campanhas', async (req, res) => {
         ('Campanha ' + modeloNome + ' — ' + new Date(agora).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })),
       modelo: modeloNome, idioma: info.idioma || String(corpo.idioma || 'pt_BR'),
       variaveis: variaveis, publicoTipo: tipo,
-      publicoValor: tipo === 'etiqueta' ? String(Number(corpo.publicoValor))
+      publicoValor: tipo === 'etiqueta' ? valorPublicoEfetivo
         : (tipo === 'selecionados' || tipo === 'manual') ? valorPublicoEfetivo
         : String(corpo.publicoValor || '').trim(),
       publicoDescricao: publico.descricao,
@@ -17391,7 +17433,9 @@ body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
 </select>
 <div id="campanhaPublicoEtiquetaCaixa">
 <label class="campanhaRotulo" for="campanhaPublicoEtiqueta">Etiqueta</label>
-<select id="campanhaPublicoEtiqueta" class="campoCampanha" onchange="atualizarContagemCampanha()"></select>
+<select id="campanhaPublicoEtiqueta" class="campoCampanha" onchange="mudouEtiquetaCampanha()"></select>
+<label class="campanhaRotulo" for="campanhaPublicoSubEtiqueta">Sub-etiqueta</label>
+<select id="campanhaPublicoSubEtiqueta" class="campoCampanha" onchange="atualizarContagemCampanha()"><option value="">Todas as sub-etiquetas</option></select>
 </div>
 <div id="campanhaPublicoInteresseCaixa" style="display:none">
 <label class="campanhaRotulo" for="campanhaPublicoInteresse">Interesse (trecho do texto da ficha)</label>
@@ -21606,6 +21650,7 @@ async function alternarRoboConversa() {
    com o modal de disparo. Criar exige confirmacao com o total exato de
    destinatarios; o servidor confere esse total de novo. */
 let campanhaTotalPublico = null;
+let campanhaOpcoesEtiquetas = [];
 let campanhaDescricaoPublico = '';
 let campanhaExcluidosPublico = null;
 let campanhaContagemTimer = null;
@@ -21651,6 +21696,33 @@ function valorPublicoCampanha() {
   if (tipo === 'etiqueta') return document.getElementById('campanhaPublicoEtiqueta').value;
   if (tipo === 'interesse') return document.getElementById('campanhaPublicoInteresse').value.trim();
   return '';
+}
+function subPublicoCampanha() {
+  if (document.getElementById('campanhaPublicoTipo').value !== 'etiqueta') return '';
+  const selSub = document.getElementById('campanhaPublicoSubEtiqueta');
+  return selSub ? selSub.value : '';
+}
+function montarSubEtiquetasCampanha(preservar) {
+  const selEtiqueta = document.getElementById('campanhaPublicoEtiqueta');
+  const selSub = document.getElementById('campanhaPublicoSubEtiqueta');
+  if (!selEtiqueta || !selSub) return;
+  if (preservar && document.activeElement === selSub && selSub.options.length) return;
+  const atualSub = preservar ? selSub.value : '';
+  const projeto = campanhaOpcoesEtiquetas.find(function(e) {
+    return String(e.indice) === String(selEtiqueta.value); });
+  const subsProjeto = projeto && Array.isArray(projeto.subEtiquetas) ? projeto.subEtiquetas : [];
+  selSub.innerHTML = '<option value="">Todas as sub-etiquetas (' +
+    (projeto ? projeto.total : 0) + ' contatos)</option>' +
+    subsProjeto.map(function(s) {
+      return '<option value="' + s.indice + '">↳ ' + esc(s.nome) +
+        ' (' + s.total + ' contatos)</option>';
+    }).join('');
+  selSub.value = subsProjeto.some(function(s) {
+    return String(s.indice) === String(atualSub); }) ? atualSub : '';
+}
+function mudouEtiquetaCampanha() {
+  montarSubEtiquetasCampanha(false);
+  atualizarContagemCampanha();
 }
 function mudouPublicoCampanha() {
   const tipo = document.getElementById('campanhaPublicoTipo').value;
@@ -21704,7 +21776,8 @@ function atualizarContagemCampanha() {
             body: JSON.stringify({ tipo: 'manual', listaManual: listaManual }) },
             20000, 'contar o público da campanha')
         : await fetchComTimeoutPainel('/api/campanhas/publico?tipo=' + encodeURIComponent(tipo) +
-            '&valor=' + encodeURIComponent(valor), { cache: 'no-store' }, 20000, 'contar o público da campanha');
+            '&valor=' + encodeURIComponent(valor) +
+            '&sub=' + encodeURIComponent(subPublicoCampanha()), { cache: 'no-store' }, 20000, 'contar o público da campanha');
       const d = await r.json();
       if (minhaSeqContagem !== campanhaContagemSeq) return; // resposta velha nao sobrescreve a nova
       if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao contar');
@@ -21742,6 +21815,7 @@ async function carregarOpcoesCampanha() {
     const r = await fetchComTimeoutPainel('/api/campanhas/opcoes', { cache: 'no-store' }, 15000, 'carregar as opções da campanha');
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    campanhaOpcoesEtiquetas = d.etiquetas || [];
     const sel = document.getElementById('campanhaPublicoEtiqueta');
     const atualSel = sel.value;
     // Lote C: select focado/aberto nao e reconstruido (perdia foco).
@@ -21752,6 +21826,7 @@ async function carregarOpcoesCampanha() {
       if (atualSel !== '') sel.value = atualSel;
       if (sel.value !== atualSel) atualizarContagemCampanha();
     }
+    montarSubEtiquetasCampanha(true);
     document.getElementById('campanhaInteresses').innerHTML = (d.interesses || []).map(function(i) {
       return '<option value="' + esc(i.interesse) + '">';
     }).join('');
@@ -21810,6 +21885,7 @@ async function criarCampanha() {
         variaveis: valores,
         publicoTipo: document.getElementById('campanhaPublicoTipo').value,
         publicoValor: valorPublicoCampanha(),
+        publicoSub: subPublicoCampanha() || undefined,
         listaManual: document.getElementById('campanhaPublicoTipo').value === 'manual'
           ? document.getElementById('campanhaListaManual').value : undefined,
         nomePadrao: document.getElementById('campanhaNomePadrao').value.trim() || undefined,
