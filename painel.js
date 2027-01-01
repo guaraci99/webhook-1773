@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-enter-quebra-1';
+const VERSAO_PAINEL = '2027-01-01-topo-menor-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -4185,7 +4185,9 @@ const SCRIPT_SINO = `<script>
       if (typeof alternarFiltroAguardando === 'function') alternarFiltroAguardando();
       atualizarSino();
     };
-    caixa.appendChild(b); // ordem: busca, etiquetas, aguardando
+    var buscaEl = document.getElementById('busca');
+    if (buscaEl && buscaEl.parentNode === caixa) caixa.insertBefore(b, buscaEl.nextSibling);
+    else caixa.appendChild(b); // ordem: busca, aguardando, etiquetas
   }
   function atualizarSino() {
     criarBotao();
@@ -17104,17 +17106,17 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #msgs{padding:16px 4% 12px}
 .balao{max-width:80%}
 }
-/* ===== Ordem do topo da lista (31/12): busca, etiquetas, aguardando,
-   Abertas|Fechadas, Sem|Com etiqueta. Busca/etiquetas/aguardando com
-   38px e fonte 13px; os 4 botoes pretos bem pequenos (24px, fonte 11px,
-   pedido 01/01), grade 2x2 igual. Busca com fonte 16px pra nao dar
-   zoom no iPhone. Seletores com 2 ids pra vencer estilos injetados. ===== */
-#filtroEtiqueta{padding:8px 10px 0!important}
-#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando{height:38px!important;min-height:38px!important;box-sizing:border-box!important;font-size:13px!important;line-height:1.2!important}
-#coluna #busca{margin:0 0 6px!important;padding:0 12px!important;font-size:16px!important}
-#filtroEtiqueta #filtroBtn{margin:0!important;padding:0 12px!important}
-#filtroEtiqueta #filtroSub10Btn{margin:6px 0 0!important;padding:0 12px!important}
-#filtroEtiqueta #btnAguardando{margin:6px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ===== Ordem do topo da lista (01/01): busca, aguardando, etiquetas
+   colada em Abertas|Fechadas, Sem|Com etiqueta. Busca/aguardando/
+   etiquetas bem menores (28px, fonte 12px, pedido dele na foto do
+   notebook); os 4 botoes pretos 24px, fonte 11px, grade 2x2 igual.
+   Seletores com 2 ids pra vencer estilos injetados. ===== */
+#filtroEtiqueta{padding:6px 10px 0!important}
+#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando{height:28px!important;min-height:28px!important;box-sizing:border-box!important;font-size:12px!important;line-height:1.2!important;border-radius:8px!important}
+#coluna #busca{margin:0 0 4px!important;padding:0 10px!important}
+#filtroEtiqueta #btnAguardando{margin:0 0 4px!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#filtroEtiqueta #filtroBtn{margin:0!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#filtroEtiqueta #filtroSub10Btn{margin:4px 0 0!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
 #coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:24px!important;min-height:24px!important;box-sizing:border-box!important;font-size:11px!important;line-height:1.2!important;padding:0 6px!important}
 /* ===== Atendimento no celular igual ao computador (01/01) =====
@@ -17162,12 +17164,12 @@ body.celular-paisagem.chat-aberto:not(.sem-conversa) #abinhaDireita{display:flex
 /* ===== Lista compacta no computador (01/01): pelo menos 7 conversas
    visiveis sem rolar. Nome+numero na mesma linha, prazo/cronometro/
    etiqueta dividindo a linha seguinte, avatar e respiro menores.
-   Botoes do topo intactos (38px e 24px); so margens encolhem.
+   Botoes do topo pequenos (28px e 24px); so margens encolhem.
    Celular (inclusive paisagem) continua igual ao aprovado. ===== */
 @media(min-width:769px){
 body:not(.celular-paisagem) #filtroEtiqueta{padding:6px 10px 0!important}
 body:not(.celular-paisagem) #coluna #busca{margin-bottom:4px!important}
-body:not(.celular-paisagem) #filtroEtiqueta #btnAguardando{margin-top:4px!important}
+body:not(.celular-paisagem) #filtroEtiqueta #btnAguardando{margin:0 0 4px!important}
 body:not(.celular-paisagem) #coluna>div:has(>#btnAbertas){padding:4px 10px!important}
 body:not(.celular-paisagem) #lista .item{padding:5px 10px 0;gap:9px}
 body:not(.celular-paisagem) #lista .item>div:nth-child(2){padding-bottom:5px;display:flex;flex-wrap:wrap;align-items:baseline;column-gap:6px}
