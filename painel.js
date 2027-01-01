@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-botoes-modelo-1';
+const VERSAO_PAINEL = '2027-01-01-sub-meio-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -17033,7 +17033,7 @@ body.direita-fechada #abinhaDireita{right:0}
 body.direita-fechada[data-tela="atendimento"] #fichaCliente{display:none!important}
 /* ===== Etiqueta discreta ao lado do nome, no topo da conversa ===== */
 #caixaEtiquetaTopo{position:relative;order:3;flex-shrink:1;min-width:0}
-#colunaEtiquetaTopo{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+#colunaEtiquetaTopo{display:flex;flex-direction:column;align-items:center;gap:3px}
 #etiquetaTopo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:4px 11px!important;border-radius:999px;font-size:11.5px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
 #listaEtiquetasTopo{left:0;right:auto}
 #sub10Topo{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:3px 10px!important;border-radius:999px;font-size:11px;font-weight:700;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:inset 0 0 0 1px rgba(11,20,26,.12)}
