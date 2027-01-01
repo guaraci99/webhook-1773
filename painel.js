@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-credito-facil-link-1';
+const VERSAO_PAINEL = '2027-01-01-etiquetas-criar-renomear-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -6098,14 +6098,16 @@ async function lerEtiquetasExportacao() {
     if (l.etiqueta !== null) mapa[l.telefone] = l.etiqueta;
     if (l.sub10 !== null) sub[l.telefone] = l.sub10;
   }
-  const c = await banco.query("SELECT chave, valor FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
+  const c = await banco.query("SELECT chave, valor FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10','coresEtiquetas')");
+  let cores = [];
   for (const l of c.rows) {
     try {
       if (l.chave === 'nomesEtiquetas') nomes = JSON.parse(l.valor) || [];
       if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor) || [];
+      if (l.chave === 'coresEtiquetas') cores = JSON.parse(l.valor) || [];
     } catch (e) {}
   }
-  return { mapa, sub, nomes, nomesSub };
+  return { mapa, sub, nomes, nomesSub, cores };
 }
 async function importarContatosRota(req, res) {
   const operador = operadorDoPedido(req);
@@ -6143,15 +6145,16 @@ async function importarContatosRota(req, res) {
     let etiquetasAtuais = { mapa: {}, sub: {}, nomes: [], nomesSub: [] };
     if (banco && (idxEtiqueta !== -1 || idxEtiquetaIndice !== -1 || idxSub !== -1 || idxSubIndice !== -1))
       etiquetasAtuais = await lerEtiquetasExportacao();
-    const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao) => {
+    const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao, limite) => {
+      const maximo = limite == null ? 9 : limite;
       const n = Number(indiceBruto);
-      if (String(indiceBruto || '').trim() !== '' && Number.isInteger(n) && n >= 0 && n <= 9) return n;
+      if (String(indiceBruto || '').trim() !== '' && Number.isInteger(n) && n >= 0 && n <= maximo) return n;
       const alvo = semAcentoSrv(nomeBruto);
       if (!alvo) return null;
-      for (let i = 0; i < 10; i++)
+      for (let i = 0; i <= maximo; i++)
         if (alvo === semAcentoSrv((nomes && nomes[i]) || ((padrao || 'Etiqueta') + ' ' + (i + 1)))) return i;
       const achado = alvo.match(/^(?:etiqueta|mario lopes)\s*(\d{1,2})$/);
-      if (achado && Number(achado[1]) >= 1 && Number(achado[1]) <= 10) return Number(achado[1]) - 1;
+      if (achado && Number(achado[1]) >= 1 && Number(achado[1]) <= maximo + 1) return Number(achado[1]) - 1;
       if (/^[0-9]$/.test(alvo)) return Number(alvo);
       return null;
     };
@@ -6216,7 +6219,7 @@ async function importarContatosRota(req, res) {
       }
       let etiquetaPreenchida = false;
       if (banco) {
-        const idxEt = indiceEtiquetaDe(campo(idxEtiquetaIndice), campo(idxEtiqueta), etiquetasAtuais.nomes, 'Etiqueta');
+        const idxEt = indiceEtiquetaDe(campo(idxEtiquetaIndice), campo(idxEtiqueta), etiquetasAtuais.nomes, 'Etiqueta', Math.min(MAX_ETIQUETAS_PAINEL - 1, Math.max(9, (etiquetasAtuais.nomes || []).length - 1)));
         const idxSb = indiceEtiquetaDe(campo(idxSubIndice), campo(idxSub), etiquetasAtuais.nomesSub, 'Mario Lopes');
         const planejada = etiquetasPlanejadas.get(tel) || { telefone: tel, etiqueta: null, sub10: null };
         if (idxEt !== null && etiquetasAtuais.mapa[tel] === undefined) {
@@ -6316,8 +6319,116 @@ function garantirEtiquetasBanco() {
   }
   return promessaEtiquetasBanco;
 }
+
+// ===== CRIAR E RENOMEAR ETIQUETAS =====
+// As 10 primeiras sao as etapas do funil (gradiente vinho, posicao e
+// clientes intactos ao renomear: so o nome muda). Etiqueta nova entra
+// no fim (indice 10 em diante, teto de 30), com cor propria. Nomes e
+// cores ficam na tabela config (nomesEtiquetas/coresEtiquetas), que
+// ja entra no backup. Excluir NAO foi incluido de proposito: apagar
+// uma do meio exigiria reindexar conversas, historico, campanhas ja
+// salvas e a sub-etiqueta da 10, com risco de trocar cliente de
+// etapa em silencio.
+const MAX_ETIQUETAS_PAINEL = 30;
+const CORES_PADRAO_ETIQUETAS = ['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#4a0d10','#546e7a'];
+const PALETA_NOVAS_ETIQUETAS = ['#00897b','#3949ab','#8e24aa','#d81b60','#fb8c00','#43a047','#00acc1','#6d4c41','#c0ca33','#5e35b1'];
+function corEtiquetaValida(cor) {
+  return /^#[0-9a-f]{6}$/i.test(String(cor || '')) ? String(cor).toLowerCase() : null;
+}
+function chaveNomeEtiqueta(nome) {
+  return String(nome || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+}
+function nomesEfetivosEtiquetas(nomesSalvos) {
+  const salvos = Array.isArray(nomesSalvos) ? nomesSalvos : [];
+  let total = Math.min(MAX_ETIQUETAS_PAINEL, Math.max(10, salvos.length));
+  while (total > 10 && !String(salvos[total - 1] || '').trim()) total--;
+  const nomes = [];
+  for (let i = 0; i < total; i++)
+    nomes.push(String(salvos[i] || '').trim().slice(0, 30) || ('Etiqueta ' + (i + 1)));
+  return nomes;
+}
+function coresEfetivasEtiquetas(coresSalvas, total) {
+  const salvas = Array.isArray(coresSalvas) ? coresSalvas : [];
+  const cores = [];
+  for (let i = 0; i < total; i++)
+    cores.push(i < 10 ? CORES_PADRAO_ETIQUETAS[i]
+      : (corEtiquetaValida(salvas[i]) ||
+         PALETA_NOVAS_ETIQUETAS[(i - 10) % PALETA_NOVAS_ETIQUETAS.length]));
+  return cores;
+}
+async function lerNomesCoresEtiquetas() {
+  let nomesSalvos = [], coresSalvas = [], nomesSub = [];
+  if (banco) {
+    await garantirEtiquetasBanco();
+    const c = await banco.query(
+      "SELECT chave, valor FROM config WHERE chave IN ('nomesEtiquetas','coresEtiquetas','nomesSub10')");
+    for (const l of c.rows) {
+      try {
+        const v = JSON.parse(l.valor);
+        if (l.chave === 'nomesEtiquetas') nomesSalvos = v;
+        if (l.chave === 'coresEtiquetas') coresSalvas = v;
+        if (l.chave === 'nomesSub10') nomesSub = v;
+      } catch (e) {}
+    }
+  }
+  const nomes = nomesEfetivosEtiquetas(nomesSalvos);
+  return { nomes: nomes, cores: coresEfetivasEtiquetas(coresSalvas, nomes.length),
+    nomesSub: Array.isArray(nomesSub) ? nomesSub.slice(0, 10) : [], total: nomes.length };
+}
+async function totalEtiquetasPainel() {
+  try { return (await lerNomesCoresEtiquetas()).total; } catch (e) { return 10; }
+}
+function validarNomeEtiquetaNovo(nome, nomes, indiceIgnorar) {
+  const limpo = String(nome == null ? '' : nome).trim().slice(0, 30);
+  if (!limpo) return { erro: 'Escreve o nome da etiqueta. Nome vazio não vale.' };
+  const chave = chaveNomeEtiqueta(limpo);
+  const dup = nomes.findIndex((n, i) => i !== indiceIgnorar && chaveNomeEtiqueta(n) === chave);
+  if (dup !== -1)
+    return { erro: 'Já existe uma etiqueta chamada "' + nomes[dup] + '". Escolhe outro nome.' };
+  return { nome: limpo };
+}
+async function gravarNomesCoresEtiquetas(nomes, cores, nomesSub) {
+  await banco.query(
+    "INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1),('coresEtiquetas',$2),('nomesSub10',$3) " +
+    'ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor',
+    [JSON.stringify(nomes), JSON.stringify(cores), JSON.stringify(nomesSub)]);
+}
+app.post('/api/etiquetas/criar', (req, res) => comTravaEstado('etiquetas-nomes', async () => {
+  if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a etiqueta NÃO foi criada. Tenta de novo daqui a pouco.', semBanco: true });
+  try {
+    const atual = await lerNomesCoresEtiquetas();
+    if (atual.total >= MAX_ETIQUETAS_PAINEL)
+      return res.status(400).json({ erro: 'Já tem ' + MAX_ETIQUETAS_PAINEL + ' etiquetas, que é o limite. Renomeia uma que você não usa.' });
+    const v = validarNomeEtiquetaNovo(req.body && req.body.nome, atual.nomes, -1);
+    if (v.erro) return res.status(400).json({ erro: v.erro });
+    let cor = corEtiquetaValida(req.body && req.body.cor);
+    if (req.body && req.body.cor && !cor)
+      return res.status(400).json({ erro: 'Cor inválida. Escolhe uma cor da paleta ou pelo seletor de cor.' });
+    if (!cor) cor = PALETA_NOVAS_ETIQUETAS[(atual.total - 10) % PALETA_NOVAS_ETIQUETAS.length];
+    const nomes = atual.nomes.concat([v.nome]);
+    const cores = atual.cores.concat([cor]);
+    await gravarNomesCoresEtiquetas(nomes, cores, atual.nomesSub);
+    res.json({ ok: true, indice: atual.total, nomes: nomes, cores: cores });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui criar a etiqueta.') }); }
+}));
+app.post('/api/etiquetas/renomear', (req, res) => comTravaEstado('etiquetas-nomes', async () => {
+  if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: o nome NÃO foi salvo. Tenta de novo daqui a pouco.', semBanco: true });
+  try {
+    const atual = await lerNomesCoresEtiquetas();
+    const indice = Number(req.body && req.body.indice);
+    if (!Number.isInteger(indice) || indice < 0 || indice >= atual.total)
+      return res.status(400).json({ erro: 'Etiqueta não encontrada. Recarrega a página e tenta de novo.' });
+    const v = validarNomeEtiquetaNovo(req.body && req.body.nome, atual.nomes, indice);
+    if (v.erro) return res.status(400).json({ erro: v.erro });
+    const nomes = atual.nomes.slice();
+    nomes[indice] = v.nome;
+    // So o nome muda: cor, posicao e clientes etiquetados ficam.
+    await gravarNomesCoresEtiquetas(nomes, atual.cores, atual.nomesSub);
+    res.json({ ok: true, indice: indice, nomes: nomes, cores: atual.cores });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui renomear a etiqueta.') }); }
+}));
 app.get('/api/etiquetas', async (req, res) => {
-  if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [],
+  if (!banco) return res.json({ semBanco: true, mapa: {}, sub: {}, nomes: [], nomesSub: [], cores: [],
     aviso: 'Sem banco de dados agora: não consegui ler as etiquetas salvas; esta lista pode estar vazia por falha, não porque ninguém tem etiqueta.' });
   try {
     await garantirEtiquetasBanco();
@@ -6329,13 +6440,14 @@ app.get('/api/etiquetas', async (req, res) => {
       if (l.etiqueta !== null) mapa[telEtiq] = l.etiqueta;
       if (l.sub10 !== null) sub[telEtiq] = l.sub10;
     }
-    const c = await banco.query("SELECT * FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
-    let nomes = [], nomesSub = [];
-    for (const l of c.rows) { try { if (l.chave === 'nomesEtiquetas') nomes = JSON.parse(l.valor); if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor); } catch (e) {} }
-    res.json({ mapa, sub, nomes, nomesSub });
+    const c = await banco.query("SELECT * FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10','coresEtiquetas')");
+    let nomes = [], nomesSub = [], cores = [];
+    for (const l of c.rows) { try { if (l.chave === 'nomesEtiquetas') nomes = JSON.parse(l.valor); if (l.chave === 'nomesSub10') nomesSub = JSON.parse(l.valor); if (l.chave === 'coresEtiquetas') cores = JSON.parse(l.valor); } catch (e) {} }
+    res.json({ mapa, sub, nomes, nomesSub, cores: Array.isArray(cores) ? cores : [] });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
-function indiceValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null; }
+function indiceValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n < MAX_ETIQUETAS_PAINEL ? n : null; }
+function indiceSubValido(v) { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 9 ? n : null; }
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
@@ -6346,6 +6458,8 @@ app.post('/api/etiquetas/conversa', async (req, res) => {
     if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
       return res.status(400).json({ erro: 'Etiqueta inválida. Escolhe uma das etiquetas da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
+    if (indiceValido(bruto) !== null && indiceValido(bruto) >= await totalEtiquetasPainel())
+      return res.status(400).json({ erro: 'Etiqueta inválida. Escolhe uma das etiquetas da lista; nada foi apagado.' });
     const rAntes = await banco.query('SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [t]);
     const etiquetaAntes = rAntes.rows.length ? indiceValido(rAntes.rows[0].etiqueta) : null;
     await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(bruto)]);
@@ -6356,10 +6470,10 @@ app.post('/api/etiquetas/sub10', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a sub-etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
     const bruto = req.body.sub10;
-    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceValido(bruto) === null)
+    if (bruto !== null && bruto !== undefined && bruto !== '' && indiceSubValido(bruto) === null)
       return res.status(400).json({ erro: 'Sub-etiqueta inválida. Escolhe uma da lista; nada foi apagado.' });
     await garantirEtiquetasBanco();
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceValido(bruto)]);
+    await banco.query('INSERT INTO etiquetas_conversas (telefone, sub10) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET sub10 = $2', [t, indiceSubValido(bruto)]);
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
 
@@ -6409,6 +6523,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
   try {
     await garantirEtiquetasBanco();
     await garantirHistoricoEtiquetas();
+    const totalEtiquetasHist = await totalEtiquetasPainel();
     const hoje = diaSaoPauloGrafico(Date.now());
     let fim = diaValidoGrafico(req.query.fim) ? req.query.fim : hoje;
     if (fim > hoje) fim = hoje;
@@ -6458,15 +6573,15 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       if (dia >= inicio && dia <= fim) entradasPorDia[dia] = (entradasPorDia[dia] || 0) + 1;
       if (primeira >= inicioAnteriorTs && primeira < inicioTs) entradasAnterior++;
     }
-    const evolucoesAnterior = new Array(10).fill(0);
+    const evolucoesAnterior = new Array(totalEtiquetasHist).fill(0);
     const rHistAnterior = await banco.query(
       'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
       [inicioAnteriorTs, inicioTs]);
     for (const m of rHistAnterior.rows) {
       const para = indiceValido(m.para);
-      if (para !== null) evolucoesAnterior[para]++;
+      if (para !== null && para < totalEtiquetasHist) evolucoesAnterior[para]++;
     }
-    const evolucoes = new Array(10).fill(0);
+    const evolucoes = new Array(totalEtiquetasHist).fill(0);
     const dias = new Array(totalDias);
     let ptr = 0;
     const mudancas = rHist.rows;
@@ -6479,8 +6594,8 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     }
     for (let d = totalDias - 1; d >= 0; d--) {
       const dia = somarDiasGrafico(inicio, d);
-      const contagens = new Array(10).fill(0);
-      for (const idx of estado.values()) contagens[idx]++;
+      const contagens = new Array(totalEtiquetasHist).fill(0);
+      for (const idx of estado.values()) if (idx < totalEtiquetasHist) contagens[idx]++;
       dias[d] = { data: dia,
         contagens: dia < primeiroDiaHistorico ? null : contagens,
         entradas: entradasPorDia[dia] || 0 };
@@ -6490,7 +6605,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       while (ptr < mudancas.length && Number(mudancas[ptr].ts) >= diaTs) {
         const m = mudancas[ptr++];
         const para = indiceValido(m.para);
-        if (para !== null) evolucoes[para]++;
+        if (para !== null && para < totalEtiquetasHist) evolucoes[para]++;
         const de = indiceValido(m.de);
         if (de === null) estado.delete(String(m.telefone));
         else estado.set(String(m.telefone), de);
@@ -6506,15 +6621,39 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       historicoDesde: historicoDesde });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o gráfico de etiquetas.') }); }
 });
-app.post('/api/etiquetas/nomes', async (req, res) => {
+app.post('/api/etiquetas/nomes', (req, res) => comTravaEstado('etiquetas-nomes', async () => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: os nomes das etiquetas NÃO foram salvos. Tenta de novo daqui a pouco.', semBanco: true });
   try {
-    await garantirEtiquetasBanco();
-    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
-    const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
-    await banco.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1),('nomesSub10',$2) ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor", [JSON.stringify(nomes), JSON.stringify(nomesSub)]);
-    res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os nomes das etiquetas.') }); }
-});
+    const atual = await lerNomesCoresEtiquetas();
+    const enviados = (Array.isArray(req.body.nomes) ? req.body.nomes : [])
+      .slice(0, MAX_ETIQUETAS_PAINEL).map(n => String(n == null ? '' : n).trim().slice(0, 30));
+    if (!enviados.length)
+      return res.status(400).json({ erro: 'Nenhum nome de etiqueta veio pra salvar. Nada foi apagado.' });
+    if (enviados.some(n => !n))
+      return res.status(400).json({ erro: 'Tem etiqueta com nome vazio. Escreve um nome pra cada uma e salva de novo.' });
+    // Pagina antiga (que so conhece as 10 primeiras) nao apaga as
+    // etiquetas criadas depois: o que nao veio continua como esta.
+    const nomes = atual.nomes.slice();
+    enviados.forEach((n, i) => { nomes[i] = n; });
+    const vistos = new Set();
+    for (const n of nomes) {
+      const chave = chaveNomeEtiqueta(n);
+      if (vistos.has(chave))
+        return res.status(400).json({ erro: 'Tem duas etiquetas com o nome "' + n + '". Deixa cada nome diferente e salva de novo.' });
+      vistos.add(chave);
+    }
+    const cores = atual.cores.slice();
+    if (Array.isArray(req.body.cores))
+      req.body.cores.slice(0, MAX_ETIQUETAS_PAINEL).forEach((c, i) => {
+        if (i >= 10 && i < cores.length && corEtiquetaValida(c)) cores[i] = corEtiquetaValida(c);
+      });
+    const nomesSub = Array.isArray(req.body.nomesSub)
+      ? req.body.nomesSub.slice(0, 10).map(n => String(n).slice(0, 30))
+      : atual.nomesSub;
+    await gravarNomesCoresEtiquetas(nomes, cores, nomesSub);
+    res.json({ ok: true, nomes: nomes, cores: cores });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os nomes das etiquetas.') }); }
+}));
 app.post('/api/etiquetas/importar', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: as etiquetas NÃO foram importadas. Tenta de novo daqui a pouco.', semBanco: true });
   try {
@@ -6530,12 +6669,13 @@ app.post('/api/etiquetas/importar', async (req, res) => {
       if (norm.erro) { ignorados++; continue; }
       const atual = validos.get(norm.telefone) || { etiqueta: null, sub10: null };
       if (mapa[t] !== undefined) atual.etiqueta = indiceValido(mapa[t]);
-      if (sub[t] !== undefined) atual.sub10 = indiceValido(sub[t]);
+      if (sub[t] !== undefined) atual.sub10 = indiceSubValido(sub[t]);
       validos.set(norm.telefone, atual);
     }
     const linhasEtiquetas = [...validos.entries()];
-    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const nomes = (Array.isArray(req.body.nomes) ? req.body.nomes : []).slice(0, MAX_ETIQUETAS_PAINEL).map(n => String(n).slice(0, 30));
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : []).slice(0, 10).map(n => String(n).slice(0, 30));
+    const coresImportar = (Array.isArray(req.body.cores) ? req.body.cores : []).slice(0, MAX_ETIQUETAS_PAINEL);
     // Transacional: ou importa tudo (etiquetas + nomes) ou nada.
     const clienteEtiquetas = await banco.connect();
     try {
@@ -6576,6 +6716,7 @@ app.post('/api/etiquetas/importar', async (req, res) => {
       }
       if (nomes.length) await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('nomesEtiquetas',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomes)]);
       if (nomesSub.length) await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
+      if (coresImportar.length) await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('coresEtiquetas',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(coresImportar)]);
       await clienteEtiquetas.query('COMMIT');
     } catch (eTx) {
       try { await clienteEtiquetas.query('ROLLBACK'); } catch (e2) {}
@@ -8376,7 +8517,7 @@ app.get('/api/campanhas/opcoes', async (req, res) => {
     await garantirCampanhas();
     const contatos = listaContatosMesclada();
     const { mapa, nomes, aviso: avisoEtiquetasOpcoes } = await mapaEtiquetasCampanha();
-    const etiquetas = Array.from({ length: 10 }, (_, i) => ({
+    const etiquetas = Array.from({ length: Math.min(MAX_ETIQUETAS_PAINEL, Math.max(10, nomes.length)) }, (_, i) => ({
       indice: i, nome: nomes[i] || ('Etiqueta ' + (i + 1)),
       total: contatos.filter(c => mapa[c.telefone] === i).length
     }));
@@ -13293,7 +13434,19 @@ ${CSS_BALAO}
 .graficoAviso{margin:8px 0;text-align:center;color:#667781;font-size:13.5px}
 @media(max-width:640px){#graficoEtiquetas{margin:10px;padding:12px 8px}}
 </style></head><body>
-<div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="carregarFunil(true)">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
+<div id="topoFunil"><h1>📊 Funil de vendas</h1><span><button onclick="abrirEtiquetasFunil('nova')">➕ Criar etiqueta</button> <button onclick="abrirEtiquetasFunil()">✏️ Renomear etiquetas</button> <button onclick="carregarFunil(true)">🔄 Atualizar</button> <button onclick="window.location.href='/'">💬 Voltar pras conversas</button></span></div>
+<div id="modalEtiquetasFunil" style="display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:60;align-items:center;justify-content:center;padding:14px"><div style="background:#fff;border-radius:14px;width:min(540px,96vw);max-height:94vh;overflow:auto;padding:20px;box-shadow:0 12px 40px rgba(11,20,26,.3)">
+<h2 id="tituloEtiquetasFunil" style="margin:0 0 6px;font-size:19px;color:#4a0d10">🏷️ Minhas etiquetas</h2>
+<p style="color:#667781;font-size:14px;margin:0 0 12px;line-height:1.5">Renomear não perde ninguém etiquetado. Etiqueta nova vira coluna nova aqui no funil.</p>
+<div style="border:1px dashed #f0b6bd;background:#fff7f7;border-radius:12px;padding:12px;margin-bottom:14px">
+<label for="nomeNovaEtiquetaFunil" style="display:block;font-weight:600;font-size:14px;margin:0 0 6px">➕ Criar etiqueta nova</label>
+<input id="nomeNovaEtiquetaFunil" maxlength="30" placeholder="Nome da etiqueta nova" style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #d1d7db;border-radius:10px;font-size:16px" onkeydown="if(event.key==='Enter')criarEtiquetaFunil()">
+<div id="paletaNovaEtiquetaFunil" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"></div>
+<div style="display:flex;gap:10px;align-items:center"><input type="color" id="corNovaEtiquetaFunil" value="#00897b" style="width:52px;height:40px;border:0;background:none;padding:0;cursor:pointer"><button type="button" onclick="criarEtiquetaFunil()" style="flex:1;border:0;border-radius:999px;padding:12px;background:#b91c1c;color:#fff;font-weight:700;cursor:pointer;font-family:inherit">➕ Criar etiqueta</button></div>
+<div id="feedbackEtiquetasFunil" style="margin-top:8px;font-size:13.5px"></div></div>
+<div id="camposEtiquetasFunil"></div>
+<div style="display:flex;gap:10px;margin-top:16px"><button type="button" onclick="fecharEtiquetasFunil()" style="flex:1;border:0;border-radius:999px;padding:12px;background:#8696a0;color:#fff;font-weight:700;cursor:pointer;font-family:inherit">Fechar</button><button type="button" onclick="salvarEtiquetasFunil()" style="flex:1;border:0;border-radius:999px;padding:12px;background:#b91c1c;color:#fff;font-weight:700;cursor:pointer;font-family:inherit">Salvar nomes</button></div>
+</div></div>
 <section id="funilTriangulo" aria-label="Funil em triângulo"></section>
 
 <section id="graficoEtiquetas" aria-label="Gráfico de evolução das etiquetas">
@@ -13324,8 +13477,15 @@ function corTextoSobreFundo(hex){
 }
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 function lerLocal(c,p){try{return JSON.parse(localStorage.getItem(c)||p)}catch(e){return JSON.parse(p)}}
-let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}');
-function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
+let cacheNomesFunil=lerLocal('nomesEtiquetas','[]'),cacheMapaFunil=lerLocal('etiquetasConversas','{}'),cacheCoresFunil=lerLocal('coresEtiquetas','[]');
+const PALETA_NOVAS_ETIQUETAS=['#00897b','#3949ab','#8e24aa','#d81b60','#fb8c00','#43a047','#00acc1','#6d4c41','#c0ca33','#5e35b1'];
+function corEtiquetaValidaFunil(cor){return /^#[0-9a-f]{6}$/i.test(String(cor||''))?String(cor).toLowerCase():null}
+function sincronizarCoresFunil(){
+const total=Math.min(30,Math.max(10,(cacheNomesFunil||[]).length,(cacheCoresFunil||[]).length));
+CORES_ETIQUETAS.length=total;
+for(let i=10;i<total;i++)CORES_ETIQUETAS[i]=corEtiquetaValidaFunil((cacheCoresFunil||[])[i])||PALETA_NOVAS_ETIQUETAS[(i-10)%PALETA_NOVAS_ETIQUETAS.length];
+cacheCoresFunil=CORES_ETIQUETAS.slice();return total}
+function nomesEtiquetas(){sincronizarCoresFunil();return CORES_ETIQUETAS.map(function(_,i){return cacheNomesFunil[i]||('Etiqueta '+(i+1))})}
 let cacheArquivadasFunil=lerLocal('arquivadasConversas','{}');
 function arquivadasConversas(){return cacheArquivadasFunil}
 let ultimaSyncArquivadasFunil=0,ultimaSyncEtiquetasFunil=0;
@@ -13346,10 +13506,10 @@ if(!forcar&&agora-ultimaSyncEtiquetasFunil<30000)return;
 ultimaSyncEtiquetasFunil=agora;
 try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
 if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length){
-const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil);
-cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;
-if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil))assinaturaFunil='';
-localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));}}catch(e){}}
+const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheCoresFunil);
+cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;cacheCoresFunil=Array.isArray(d.cores)?d.cores:[];sincronizarCoresFunil();
+if(antesEtiquetas!==JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheCoresFunil)){assinaturaFunil='';assinaturaTrianguloFunil=''}
+try{localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('coresEtiquetas',JSON.stringify(cacheCoresFunil))}catch(e){}}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
 let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={},chatEmCursoFunil='',chatErroFunil='',cacheFechadasFunil={};
 function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');const fechadaFunil=!!(chatAtual&&cacheFechadasFunil[chatAtual]&&cacheFechadasFunil[chatAtual].fechada);const travar=!!travado||fechadaFunil;if(campo){campo.disabled=travar;campo.placeholder=travado?'Carregando conversa...':fechadaFunil?'🔒 Conversa fechada. Reabre pra responder':'Digite a mensagem';campo.title=campo.placeholder}if(btn){btn.disabled=travar;btn.title=travar?campo.placeholder:''}}
@@ -13640,6 +13800,7 @@ async function carregarFechadasFunil(){try{const d=await(await fetch('/api/fecha
    biblioteca). Linhas nas cores do gradiente vinho, escurecidas onde
    a cor da etiqueta e clarinha demais pra linha aparecer. */
 const CORES_LINHAS_GRAFICO=['#e08a96','#dd7f8c','#d95f71','#c93a4f','#b01e35','#8f1228','#6e0d1e','#57101f','#4a0d10','#546e7a'];
+function corLinhaGrafico(idx){return corLinhaGrafico(idx)||CORES_ETIQUETAS[idx]||'#546e7a'}
 let periodoGraficoEtiquetas={dias:30},dadosGraficoEtiquetas=null,linhasOcultasGrafico={};
 function fmtDiaGrafico(dia){const p=String(dia||'').split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:String(dia||'')}
 async function carregarGraficoEtiquetas(){
@@ -13692,8 +13853,8 @@ const x=function(i){return dias.length<=1?ml+larg/2:ml+larg*i/(dias.length-1)};
 const y=function(v){return mt+alt-(v/maximo)*alt};
 window.__geoGrafico={ml:ml,larg:larg,dias:dias.length};
 let svg='<svg id="svgGraficoEtiquetas" viewBox="0 0 '+L+' '+A+'" role="img" aria-label="Gráfico de linhas das etiquetas">';
-svg+='<defs>'+CORES_LINHAS_GRAFICO.map(function(cor,idx){
-return'<linearGradient id="areaGrafico'+idx+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+cor+'" stop-opacity="0.28"/><stop offset="100%" stop-color="'+cor+'" stop-opacity="0.02"/></linearGradient>'}).join('')+'</defs>';
+svg+='<defs>'+nomes.map(function(nome,idx){
+return'<linearGradient id="areaGrafico'+idx+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+corLinhaGrafico(idx)+'" stop-opacity="0.28"/><stop offset="100%" stop-color="'+corLinhaGrafico(idx)+'" stop-opacity="0.02"/></linearGradient>'}).join('')+'</defs>';
 for(let g=0;g<=4;g++){const v=Math.round(maximo*g/4),gy=y(v);
 svg+='<line x1="'+ml+'" y1="'+gy+'" x2="'+(L-mr)+'" y2="'+gy+'" stroke="#f3e2e4" stroke-width="1" stroke-dasharray="'+(g===0?'':'4 4')+'"/>'
 +'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" font-weight="600" fill="#a08a8e">'+v+'</text>'}
@@ -13708,20 +13869,20 @@ if(segmento.length>1){
 const caminho=caminhoSuaveGrafico(segmento);
 const baseY=(mt+alt).toFixed(1);
 svg+='<path d="'+caminho+' L'+segmento[segmento.length-1][0].toFixed(1)+' '+baseY+' L'+segmento[0][0].toFixed(1)+' '+baseY+' Z" fill="url(#areaGrafico'+idx+')" stroke="none"/>'
-+'<path d="'+caminho+'" fill="none" stroke="'+CORES_LINHAS_GRAFICO[idx]+'" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>'}
++'<path d="'+caminho+'" fill="none" stroke="'+corLinhaGrafico(idx)+'" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>'}
 svg+=pontosSvg;pontosSvg='';segmento=[]};
 dias.forEach(function(dia,i){
 if(!dia.contagens){fecharSegmento();return}
-segmento.push([x(i),y(dia.contagens[idx])]);
-pontosSvg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(dia.contagens[idx]).toFixed(1)+'" r="3.6" fill="'+CORES_LINHAS_GRAFICO[idx]+'" stroke="#fff" stroke-width="1.8"/>'});
+segmento.push([x(i),y(dia.contagens[idx]||0)]);
+pontosSvg+='<circle cx="'+x(i).toFixed(1)+'" cy="'+y(dia.contagens[idx]||0).toFixed(1)+'" r="3.6" fill="'+corLinhaGrafico(idx)+'" stroke="#fff" stroke-width="1.8"/>'});
 fecharSegmento()});
 svg+='<line id="linhaGuiaGrafico" y1="'+mt+'" y2="'+(mt+alt)+'" stroke="#b91c1c" stroke-width="1" stroke-dasharray="4 3" style="display:none"/>';
 svg+='<rect x="'+ml+'" y="'+mt+'" width="'+larg+'" height="'+alt+'" fill="transparent" onmousemove="mostrarDetalheGrafico(event)" onmouseleave="esconderDetalheGrafico()" onclick="mostrarDetalheGrafico(event)"/>';
 svg+='</svg>';
 const ultimo=dias.length?dias[dias.length-1]:null;
 const legenda='<div class="legendaGrafico">'+nomes.map(function(nome,idx){
-const valor=ultimo&&ultimo.contagens?ultimo.contagens[idx]:0;
-return '<button type="button" class="chipLegendaGrafico'+(linhasOcultasGrafico[idx]?' oculta':'')+'" onclick="alternarLinhaGrafico('+idx+')" title="Esconder/mostrar '+esc(nome)+'"><span class="bolinha" style="background:'+CORES_LINHAS_GRAFICO[idx]+'"></span>'+esc(nome)+' ('+valor+')</button>'}).join('')+'</div>';
+const valor=ultimo&&ultimo.contagens?(ultimo.contagens[idx]||0):0;
+return '<button type="button" class="chipLegendaGrafico'+(linhasOcultasGrafico[idx]?' oculta':'')+'" onclick="alternarLinhaGrafico('+idx+')" title="Esconder/mostrar '+esc(nome)+'"><span class="bolinha" style="background:'+corLinhaGrafico(idx)+'"></span>'+esc(nome)+' ('+valor+')</button>'}).join('')+'</div>';
 const evoluiram=nomes.map(function(nome,idx){return {nome:nome,qtd:(d.evolucoes||[])[idx]||0}})
 .filter(function(e){return e.qtd>0})
 .map(function(e){return esc(e.nome)+' +'+e.qtd}).join(' · ');
@@ -13747,7 +13908,7 @@ const dia=dadosGraficoEtiquetas.dias[i];if(!dia)return;
 const nomes=nomesEtiquetas();
 let html='<strong>'+fmtDiaGrafico(dia.data)+'</strong><br>🆕 Leads novos: '+dia.entradas;
 if(dia.contagens)nomes.forEach(function(nome,idx){
-if(!linhasOcultasGrafico[idx])html+='<br><span style="color:'+CORES_LINHAS_GRAFICO[idx]+'">●</span> '+esc(nome)+': '+dia.contagens[idx]});
+if(!linhasOcultasGrafico[idx])html+='<br><span style="color:'+corLinhaGrafico(idx)+'">●</span> '+esc(nome)+': '+(dia.contagens[idx]||0)});
 else html+='<br>Sem histórico de etiquetas neste dia';
 tip.innerHTML=html;tip.style.display='block';
 tip.style.left=Math.min(Math.max(0,r.width-200),Math.max(0,ev.clientX-r.left+12))+'px';
@@ -13758,6 +13919,57 @@ linha.setAttribute('x1',gx);linha.setAttribute('x2',gx);linha.style.display=''}}
 function esconderDetalheGrafico(){
 const tip=document.getElementById('tooltipGrafico');if(tip)tip.style.display='none';
 const linha=document.getElementById('linhaGuiaGrafico');if(linha)linha.style.display='none'}
+
+/* Criar e renomear etiquetas aqui no funil (mesmos endpoints do
+   atendimento). Depois de salvar, recarrega funil e graficos. */
+function feedbackEtiquetasFunil(texto,erro){const fb=document.getElementById('feedbackEtiquetasFunil');if(fb){fb.textContent=texto||'';fb.style.color=erro?'#b3261e':'#3b4a54'}}
+function escolherCorNovaEtiquetaFunil(cor){const campo=document.getElementById('corNovaEtiquetaFunil');if(campo)campo.value=cor}
+function abrirEtiquetasFunil(foco){
+const nomes=nomesEtiquetas();
+document.getElementById('tituloEtiquetasFunil').textContent='🏷️ Minhas etiquetas ('+nomes.length+')';
+const paleta=document.getElementById('paletaNovaEtiquetaFunil');
+if(paleta&&!paleta.children.length)paleta.innerHTML=PALETA_NOVAS_ETIQUETAS.map(function(cor){return '<button type="button" title="Usar essa cor" aria-label="Usar a cor '+cor+'" style="width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #d1d7db;cursor:pointer;padding:0;background:'+cor+'" onclick="escolherCorNovaEtiquetaFunil(\\''+cor+'\\')"></button>'}).join('');
+document.getElementById('camposEtiquetasFunil').innerHTML=nomes.map(function(n,i){
+const corCampo=i>=10?'<input type="color" id="camposEtiquetasFunilCor'+i+'" value="'+esc(CORES_ETIQUETAS[i])+'" title="Cor da etiqueta" style="width:40px;height:34px;border:0;background:none;padding:0;cursor:pointer;flex-shrink:0">':'<span class="bolinha" style="background:'+CORES_ETIQUETAS[i]+';width:22px;height:22px"></span>';
+return '<div style="display:flex;gap:10px;align-items:center;margin:8px 0">'+corCampo+'<input id="camposEtiquetasFunil'+i+'" value="'+esc(n)+'" maxlength="30" aria-label="Nome da etiqueta '+(i+1)+'" style="flex:1;min-width:0;padding:10px 12px;border:1px solid #d1d7db;border-radius:10px;font-size:16px"></div>'}).join('');
+document.getElementById('modalEtiquetasFunil').style.display='flex';
+feedbackEtiquetasFunil('');
+if(foco==='nova'){const campoNova=document.getElementById('nomeNovaEtiquetaFunil');if(campoNova){campoNova.focus();campoNova.scrollIntoView({block:'center'})}}
+else if(typeof foco==='number'){const campo=document.getElementById('camposEtiquetasFunil'+foco);if(campo){campo.focus();campo.select();campo.scrollIntoView({block:'center'})}}}
+function fecharEtiquetasFunil(){document.getElementById('modalEtiquetasFunil').style.display='none'}
+function aplicarEtiquetasFunil(d){
+cacheNomesFunil=d.nomes||cacheNomesFunil;cacheCoresFunil=d.cores||cacheCoresFunil;sincronizarCoresFunil();
+try{localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('coresEtiquetas',JSON.stringify(cacheCoresFunil))}catch(e){}
+assinaturaFunil='';assinaturaTrianguloFunil='';ultimaSyncEtiquetasFunil=Date.now();
+carregarFunil(true);carregarGraficoEtiquetas();
+if(typeof window.carregarGraficosIdeias==='function')window.carregarGraficosIdeias();
+if(typeof atualizarBarraKanbanIdeias==='function')atualizarBarraKanbanIdeias()}
+async function postEtiquetasFunil(rota,corpo){
+const r=await fetch(rota,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)});
+const d=await r.json().catch(function(){return{}});
+if(r.status===401){location.href='/login';throw new Error('sem login')}
+if(!r.ok||d.erro)throw new Error(d.erro||('o servidor respondeu '+r.status));
+return d}
+async function criarEtiquetaFunil(){
+const campoNome=document.getElementById('nomeNovaEtiquetaFunil'),campoCor=document.getElementById('corNovaEtiquetaFunil');
+const nome=(campoNome?campoNome.value:'').trim();
+if(!nome){feedbackEtiquetasFunil('⚠️ Escreve o nome da etiqueta nova.',true);if(campoNome)campoNome.focus();return}
+try{
+const d=await postEtiquetasFunil('/api/etiquetas/criar',{nome:nome,cor:campoCor?campoCor.value:''});
+if(campoNome)campoNome.value='';
+aplicarEtiquetasFunil(d);abrirEtiquetasFunil(d.indice);
+feedbackEtiquetasFunil('✅ Etiqueta "'+nome+'" criada! Ela já é uma coluna nova aqui no funil.');
+}catch(e){feedbackEtiquetasFunil('⚠️ Não criou: '+e.message,true)}}
+async function salvarEtiquetasFunil(){
+const total=nomesEtiquetas().length,novosNomes=[];
+for(let i=0;i<total;i++)novosNomes.push(document.getElementById('camposEtiquetasFunil'+i).value.trim());
+if(novosNomes.some(function(n){return !n})){feedbackEtiquetasFunil('⚠️ Tem etiqueta com nome vazio. Escreve um nome pra cada uma.',true);return}
+const novasCores=CORES_ETIQUETAS.slice();
+for(let i=10;i<total;i++){const campoCor=document.getElementById('camposEtiquetasFunilCor'+i);if(campoCor&&corEtiquetaValidaFunil(campoCor.value))novasCores[i]=corEtiquetaValidaFunil(campoCor.value)}
+try{
+const d=await postEtiquetasFunil('/api/etiquetas/nomes',{nomes:novosNomes,cores:novasCores});
+aplicarEtiquetasFunil(d);fecharEtiquetasFunil();
+}catch(e){feedbackEtiquetasFunil('⚠️ Não salvou: '+e.message,true)}}
 carregarFechadasFunil();carregarFunil();carregarGraficoEtiquetas();
 </script><style>
 #graficosIdeias{max-width:880px;margin:14px auto 24px;padding:18px;background:linear-gradient(180deg,#fff,#fff7f7);border:1px solid #f0d7da;border-radius:18px;box-shadow:0 10px 28px rgba(74,13,16,.10)}
@@ -14031,6 +14243,7 @@ function atualizarBarraKanbanIdeias(){
   });
   sel.innerHTML=html;
 }
+window.atualizarBarraKanbanIdeias=atualizarBarraKanbanIdeias;
 window.trocarEtiquetaKanbanIdeias=async function(valor){
   if(!chatAtual)return;
   var idx=valor===''?null:Number(valor);
@@ -14226,6 +14439,10 @@ input.campoInlineModelo::placeholder{color:#b91c1c;opacity:.65}
 .previaTitulo{font-weight:700;font-size:12px;color:#b91c1c;margin-bottom:8px;overflow-wrap:anywhere}
 .opcaoEtiqueta{background:#fff;color:#111b21;border:1px solid #e9edef;text-align:left !important;display:flex;align-items:center;border-radius:8px;font-weight:500;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
 .opcaoEtiqueta:hover{background:#f5f6f6}
+.linhaOpcaoEtiqueta{display:flex;gap:6px;align-items:stretch}.linhaOpcaoEtiqueta .opcaoEtiqueta{flex:1;min-width:0}
+.btnRenomearEtiqueta{background:#fff;border:1px solid #e9edef;border-radius:8px;padding:0 12px;cursor:pointer;font-size:15px;flex-shrink:0}.btnRenomearEtiqueta:hover{background:#fff1f2}
+.btnCriarEtiqueta{background:#fff1f2;color:#b91c1c;border:1px dashed #f0b6bd;text-align:left !important;display:flex;align-items:center;border-radius:8px;font-weight:700;max-width:100%;box-sizing:border-box}
+.paletaNovaEtiqueta{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.paletaNovaEtiqueta button{width:34px;height:34px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #d1d7db;cursor:pointer;padding:0}
 #topo{padding:10px 16px;background:#f0f2f5;border-bottom:1px solid #d1d7db;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;min-height:64px}
 #titulo{font-size:16px;color:#111b21}
 #fotoTopo{background:#dfe5e7;color:#54656f}
@@ -15007,8 +15224,15 @@ Oi, tudo bem?</div>
 <div class="botoes"><button class="btnFechar" onclick="cancelarFecharConversa()">Cancelar</button>
 <button style="background:#999" onclick="executarFechar('','')">Fechar sem tarefa</button>
 <button onclick="fecharComTarefa()">Fechar e agendar</button></div></div></div>
-<div id="modalEtiquetas" class="modal" role="dialog" aria-modal="true" aria-label="Minhas etiquetas"><div class="caixa"><h2>🏷️ Minhas 10 etiquetas</h2>
-<p>Escreve o nome que você quiser em cada uma e salva. Pra etiquetar alguém, abre a conversa e usa o botão de etiqueta em Configurações, dentro do A1.</p>
+<div id="modalEtiquetas" class="modal" role="dialog" aria-modal="true" aria-label="Minhas etiquetas"><div class="caixa"><h2 id="tituloEtiquetas">🏷️ Minhas etiquetas</h2>
+<p>Escreve o nome que você quiser em cada uma e salva — renomear não perde ninguém etiquetado. Pra etiquetar alguém, abre a conversa e usa o botão de etiqueta.</p>
+<div style="border:1px dashed #f0b6bd;background:#fff7f7;border-radius:12px;padding:12px;margin-bottom:14px">
+<label for="nomeNovaEtiqueta" style="margin-top:0">➕ Criar etiqueta nova</label>
+<input id="nomeNovaEtiqueta" maxlength="30" placeholder="Nome da etiqueta nova" style="width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #d1d7db;border-radius:10px" onkeydown="if(event.key==='Enter')criarEtiquetaNova()">
+<label>Cor da etiqueta nova</label>
+<div class="paletaNovaEtiqueta" id="paletaNovaEtiqueta"></div>
+<div style="display:flex;gap:10px;align-items:center"><input type="color" id="corNovaEtiqueta" value="#00897b" style="width:52px;height:40px;border:0;background:none;padding:0;cursor:pointer"><button type="button" onclick="criarEtiquetaNova()" style="flex:1;border-radius:999px;padding:12px">➕ Criar etiqueta</button></div>
+<div id="feedbackEtiquetas" class="fichaFeedback"></div></div>
 <div id="camposEtiquetas"></div><label id="tituloSub10">Dentro da etiqueta 10</label>
 <p>Essas 10 só aparecem quando a conversa tá marcada com a etiqueta 10.</p><div id="camposSub10"></div>
 <div class="botoes"><button class="btnFechar" onclick="fecharEtiquetas()">Fechar</button><button onclick="salvarEtiquetas()">Salvar nomes</button></div></div></div>
@@ -15244,8 +15468,18 @@ function redesenharPreservandoFoco(container, html) {
   container.innerHTML = html;
   restaurarFocoRedesenho(container, foco);
 }
-let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}');
-function nomesEtiquetas(){return CORES.map(function(_,i){return cacheNomes[i]||('Etiqueta '+(i+1))})}
+let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}'),cacheCores=lerLocal('coresEtiquetas','[]');
+const PALETA_NOVAS_ETIQUETAS=['#00897b','#3949ab','#8e24aa','#d81b60','#fb8c00','#43a047','#00acc1','#6d4c41','#c0ca33','#5e35b1'];
+function corEtiquetaValidaCliente(cor){return /^#[0-9a-f]{6}$/i.test(String(cor||''))?String(cor).toLowerCase():null}
+/* As 10 primeiras mantem o gradiente vinho; etiqueta criada depois
+   entra no fim com a cor escolhida. CORES_ETIQUETAS cresce junto pra
+   todo lugar que usa CORES_ETIQUETAS[i] enxergar a nova. */
+function sincronizarCoresEtiquetas(){
+const total=Math.min(30,Math.max(10,(cacheNomes||[]).length,(cacheCores||[]).length));
+CORES_ETIQUETAS.length=total;
+for(let i=10;i<total;i++)CORES_ETIQUETAS[i]=corEtiquetaValidaCliente((cacheCores||[])[i])||PALETA_NOVAS_ETIQUETAS[(i-10)%PALETA_NOVAS_ETIQUETAS.length];
+cacheCores=CORES_ETIQUETAS.slice();return total}
+function nomesEtiquetas(){sincronizarCoresEtiquetas();return CORES_ETIQUETAS.map(function(_,i){return cacheNomes[i]||('Etiqueta '+(i+1))})}
 function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
 function lidasConversas(){return lerLocal('lidasConversas','{}')}
 let cacheArquivadas=lerLocal('arquivadasConversas','{}');
@@ -15425,7 +15659,7 @@ modalFecharTel='';modalFecharNome='';
 salvarFechadas();document.getElementById('modalFechar').style.display='none';atualizarBtnFechar();try{travarComposerCarregando(!!conversaCarregando)}catch(e){}carregarLista();try{atualizarFichaCliente(true)}catch(e){}
 if(telAlvo!==atual&&typeof avisoEmbaixo==='function')avisoEmbaixo('Conversa fechada (a que estava no modal).')}
 function concluirTarefa(){const f=cacheFechadas[atual];if(!f)return;f.tarefa='';f.quando=null;salvarFechadas();atualizarBtnFechar();carregarLista()}
-function backupEtiquetasLocal(){localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub))}
+function backupEtiquetasLocal(){try{localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSub));localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSub));localStorage.setItem('coresEtiquetas',JSON.stringify(cacheCores))}catch(e){}}
 async function postEtiquetas(rota,corpo,desfazer){
 try{
 const r=await fetchComTimeoutPainel(rota,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)},15000,'salvar a etiqueta');
@@ -15899,10 +16133,10 @@ if(alarmes4h[chave]&&agora-alarmes4h[chave]<60*60*1000)continue;
 if(tocarSirene()){alarmes4h[chave]=agora;break}
 }}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
-const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length;
-if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub})});
-else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;backupEtiquetasLocal()}
+const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length&&!(d.cores||[]).length;
+const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||cacheNomes.length||cacheNomesSub.length||(cacheCores||[]).length>10;
+if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,nomes:cacheNomes,nomesSub:cacheNomesSub,cores:cacheCores})});
+else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;cacheCores=Array.isArray(d.cores)?d.cores:[];sincronizarCoresEtiquetas();backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bf=document.getElementById('btnArquivarFicha');if(bf){bf.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}const sv2=document.getElementById('fichaSituacaoValor');if(sv2&&atual)sv2.textContent=((cacheFechadas[atual]&&cacheFechadas[atual].fechada)?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 let ultimoToqueArquivar=0;
@@ -15935,7 +16169,7 @@ document.querySelectorAll('.cronometro,.cronometroEspera').forEach(function(el){
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
-function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+'</button>'}).join('')}
+function opcoesEtiquetas(funcao,primeira){return primeira+nomesEtiquetas().map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+'</button>'}).join('')+'<button class="btnCriarEtiqueta" onclick="abrirEtiquetas(\\'nova\\')">➕ Criar etiqueta</button>'+'<button class="opcaoEtiqueta" onclick="abrirEtiquetas()">✏️ Renomear etiquetas</button>'}
 /* Contagem do filtro de etiqueta: conta sobre TODAS as conversas
    carregadas (listaAtual inteira, nao so as 120 desenhadas), com os
    mesmos filtros combinados da lista (busca, arquivadas, fechadas e
@@ -15954,7 +16188,7 @@ const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.repl
 const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,filtroBotaoLista,filtroAguardando,filtroValor,filtroSubValor].join('|');
 if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
 const arq=arquivadasConversas();
-const cont={todas:0,sem:0,com:0,etiquetas:[0,0,0,0,0,0,0,0,0,0],subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0,botaoAbertas:0,botaoFechadas:0,botaoSem:0,botaoCom:0};
+const cont={todas:0,sem:0,com:0,etiquetas:Array(nomesEtiquetas().length).fill(0),subTodas:0,subSem:0,sub:[0,0,0,0,0,0,0,0,0,0],aguardando:0,abertas:0,fechadas:0,botaoAbertas:0,botaoFechadas:0,botaoSem:0,botaoCom:0};
 for(const c of listaAtual){
 const buscaOk=!busca||semAcento(c.nome).indexOf(busca)!==-1||(buscaNum&&c.telefone.indexOf(buscaNum)!==-1);
 if(!buscaOk)continue;
@@ -15973,7 +16207,7 @@ if(etiquetaOk&&subOk&&botaoOk&&conversaAguardando(c))cont.aguardando++;
 if(filtroAguardando){if(arq[c.telefone]||!conversaAguardando(c))continue}
 else if(!!arq[c.telefone]!==verArquivadas)continue;
 cont.todas++;
-if(idx===undefined)cont.sem++;else{cont.com++;if(idx>=0&&idx<10)cont.etiquetas[idx]++}
+if(idx===undefined)cont.sem++;else{cont.com++;if(idx>=0&&idx<cont.etiquetas.length)cont.etiquetas[idx]++}
 if(idx===9){cont.subTodas++;if(sub===undefined)cont.subSem++;else if(sub>=0&&sub<10)cont.sub[sub]++}
 }
 cacheContagensFiltro=cont;chaveContagensFiltro=chave;return cont}
@@ -15996,7 +16230,8 @@ ultimaAtualizacaoEtiquetasFiltro=agora;
 if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco()}
 function montarFiltro(){const nomes=nomesEtiquetas(),btn=document.getElementById('filtroBtn');
 btn.innerHTML=filtroValor==='todas'?'🏷️ Etiquetas ('+contagemFiltroEtiqueta('todas')+') ▾':filtroValor==='sem'?bolinha('#ccc')+'Sem etiqueta ('+contagemFiltroEtiqueta('sem')+') ▾':filtroValor==='com'?'🏷️ Com etiqueta ('+contagemFiltroEtiqueta('com')+') ▾':bolinha(CORES_ETIQUETAS[Number(filtroValor)])+esc(nomes[Number(filtroValor)])+' ('+contagemFiltroEtiqueta(filtroValor)+') ▾';
-redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button>'}).join(''));
+redesenharPreservandoFoco(document.getElementById('listaFiltro'),nomes.map(function(n,i){return '<div class="linhaOpcaoEtiqueta"><button class="opcaoEtiqueta" onclick="escolherFiltro('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+' ('+contagemFiltroEtiqueta(String(i),i===9?'todas':undefined)+')'+(filtroValor===String(i)?' ✔️':'')+'</button><button type="button" class="btnRenomearEtiqueta" title="Renomear '+esc(n)+'" aria-label="Renomear '+esc(n)+'" onclick="abrirEtiquetas('+i+')">✏️</button></div>'}).join('')
++'<button class="btnCriarEtiqueta" onclick="abrirEtiquetas(\\'nova\\')">➕ Criar etiqueta</button>');
 montarFiltroSub10()}
 function escolherFiltro(v){v=String(v);
 if(v==='sem'||v==='com'){
@@ -16020,7 +16255,7 @@ function escolherFiltroSub10(v){v=String(v);
 if(v!=='todas'&&v===filtroSubValor)v='todas';
 filtroSubValor=v;document.getElementById('listaFiltroSub10').classList.remove('aberta');
 assinaturaLista='';montarFiltro();desenharLista(listaAtual);carregarLista();atualizarEtiquetasAoFiltrar()}
-function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa'),idx=atual?cacheMapa[atual]:undefined;
+function montarSelectConversa(){const btn=document.getElementById('etiquetaConversa');let idx=atual?cacheMapa[atual]:undefined;if(idx!==undefined&&idx>=nomesEtiquetas().length)idx=undefined;
 btn.innerHTML=idx!==undefined?bolinha(CORES_ETIQUETAS[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
 btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
 const chipTopo=document.getElementById('etiquetaTopo');
@@ -16044,21 +16279,56 @@ postEtiquetas('/api/etiquetas/sub10',{telefone:tel,sub10:v===''?null:Number(v)},
 if(anterior===undefined)delete cacheSub[tel];else cacheSub[tel]=anterior;
 backupEtiquetasLocal();montarSelectSub10();assinaturaLista='';desenharLista(listaAtual)});
 document.getElementById('listaSub10Conversa').classList.remove('aberta');montarSelectSub10();carregarLista()}
-function camposNomes(id,nomes,cores){document.getElementById(id).innerHTML=nomes.map(function(n,i){return '<div class="linhaEtiqueta"><span class="bolinha" style="background:'+(cores||CORES)[i]+'"></span><input id="'+id+i+'" value="'+esc(n)+'" maxlength="30"></div>'}).join('')}
-function abrirEtiquetas(){camposNomes('camposEtiquetas',nomesEtiquetas(),CORES_ETIQUETAS);
-document.getElementById('tituloSub10').textContent='Dentro da '+nomesEtiquetas()[9];
+function camposNomes(id,nomes,cores){document.getElementById(id).innerHTML=nomes.map(function(n,i){
+const corCampo=(id==='camposEtiquetas'&&i>=10)?'<input type="color" id="'+id+'Cor'+i+'" value="'+esc((cores||CORES)[i])+'" title="Cor da etiqueta" style="width:40px;height:34px;border:0;background:none;padding:0;cursor:pointer;flex-shrink:0">':'<span class="bolinha" style="background:'+(cores||CORES)[i]+'"></span>';
+return '<div class="linhaEtiqueta">'+corCampo+'<input id="'+id+i+'" value="'+esc(n)+'" maxlength="30" aria-label="Nome da etiqueta '+(i+1)+'"></div>'}).join('')}
+function feedbackEtiquetas(texto,erro){const fb=document.getElementById('feedbackEtiquetas');if(fb){fb.textContent=texto||'';fb.className='fichaFeedback'+(erro?' erro':'')}}
+function escolherCorNovaEtiqueta(cor){const campo=document.getElementById('corNovaEtiqueta');if(campo)campo.value=cor}
+function abrirEtiquetas(foco){
+['listaFiltro','listaFiltroSub10','listaEtiquetasConversa','listaEtiquetasTopo'].forEach(function(id){const el=document.getElementById(id);if(el)el.classList.remove('aberta')});
+const nomes=nomesEtiquetas();
+document.getElementById('tituloEtiquetas').textContent='🏷️ Minhas etiquetas ('+nomes.length+')';
+const paleta=document.getElementById('paletaNovaEtiqueta');
+if(paleta&&!paleta.children.length)paleta.innerHTML=PALETA_NOVAS_ETIQUETAS.map(function(cor){return '<button type="button" title="Usar essa cor" aria-label="Usar a cor '+cor+'" style="background:'+cor+'" onclick="escolherCorNovaEtiqueta(\\''+cor+'\\')"></button>'}).join('');
+camposNomes('camposEtiquetas',nomes,CORES_ETIQUETAS);
+document.getElementById('tituloSub10').textContent='Dentro da '+nomes[9];
 camposNomes('camposSub10',nomesSub10());document.getElementById('modalEtiquetas').style.display='flex';
-if(window.innerWidth>768){const primeiroCampoEtiqueta=document.querySelector('#modalEtiquetas input');if(primeiroCampoEtiqueta)primeiroCampoEtiqueta.focus()}}
+feedbackEtiquetas('');
+if(foco==='nova'){const campoNova=document.getElementById('nomeNovaEtiqueta');if(campoNova){campoNova.focus();campoNova.scrollIntoView({block:'center'})}}
+else if(typeof foco==='number'){const campo=document.getElementById('camposEtiquetas'+foco);if(campo){campo.focus();campo.select();campo.scrollIntoView({block:'center'})}}
+else if(window.innerWidth>768){const primeiroCampoEtiqueta=document.getElementById('camposEtiquetas0');if(primeiroCampoEtiqueta)primeiroCampoEtiqueta.focus()}}
 function fecharEtiquetas(){document.getElementById('modalEtiquetas').style.display='none'}
+async function criarEtiquetaNova(){
+const campoNome=document.getElementById('nomeNovaEtiqueta'),campoCor=document.getElementById('corNovaEtiqueta');
+const nome=(campoNome?campoNome.value:'').trim();
+if(!nome){feedbackEtiquetas('⚠️ Escreve o nome da etiqueta nova.',true);if(campoNome)campoNome.focus();return}
+if(nomesEtiquetas().some(function(n){return semAcento(n)===semAcento(nome)})){feedbackEtiquetas('⚠️ Já existe uma etiqueta com esse nome. Escolhe outro.',true);return}
+try{
+const r=await fetchComTimeoutPainel('/api/etiquetas/criar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nome:nome,cor:campoCor?campoCor.value:''})},15000,'criar a etiqueta');
+const d=await r.json().catch(function(){return{}});
+if(r.status===401){location.href='/login';return}
+if(!r.ok||d.erro)throw new Error(d.erro||('o servidor respondeu '+r.status));
+cacheNomes=d.nomes||cacheNomes;cacheCores=d.cores||cacheCores;sincronizarCoresEtiquetas();backupEtiquetasLocal();
+if(campoNome)campoNome.value='';
+if(campoCor)campoCor.value=PALETA_NOVAS_ETIQUETAS[Math.max(0,(d.indice||10)-9)%PALETA_NOVAS_ETIQUETAS.length];
+abrirEtiquetas(d.indice);feedbackEtiquetas('✅ Etiqueta "'+nome+'" criada! Ela já aparece no filtro, na conversa, na ficha e no funil.');
+montarFiltro();montarSelectConversa();assinaturaLista='';carregarLista();try{atualizarFichaCliente(true)}catch(e){}
+}catch(e){feedbackEtiquetas('⚠️ Não criou: '+e.message,true)}}
 async function salvarEtiquetas(){
-const nomesAntes=cacheNomes,nomesSubAntes=cacheNomesSub;
-cacheNomes=CORES.map(function(_,i){return document.getElementById('camposEtiquetas'+i).value.trim()||('Etiqueta '+(i+1))});
+const nomesAntes=cacheNomes,nomesSubAntes=cacheNomesSub,coresAntes=cacheCores;
+const total=nomesEtiquetas().length;
+const novosNomes=[];for(let i=0;i<total;i++)novosNomes.push(document.getElementById('camposEtiquetas'+i).value.trim());
+if(novosNomes.some(function(n){return !n})){feedbackEtiquetas('⚠️ Tem etiqueta com nome vazio. Escreve um nome pra cada uma.',true);return}
+const vistos={};for(const n of novosNomes){const chave=semAcento(n);if(vistos[chave]){feedbackEtiquetas('⚠️ Tem duas etiquetas chamadas "'+n+'". Deixa cada nome diferente.',true);return}vistos[chave]=1}
+cacheNomes=novosNomes;
 cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Mario Lopes '+(i+1))});
-backupEtiquetasLocal();
-const ok=await postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub},function(){
-cacheNomes=nomesAntes;cacheNomesSub=nomesSubAntes;backupEtiquetasLocal();montarFiltro();montarSelectConversa()});
+const novasCores=CORES_ETIQUETAS.slice();
+for(let i=10;i<total;i++){const campoCor=document.getElementById('camposEtiquetasCor'+i);if(campoCor&&corEtiquetaValidaCliente(campoCor.value))novasCores[i]=corEtiquetaValidaCliente(campoCor.value)}
+cacheCores=novasCores;sincronizarCoresEtiquetas();backupEtiquetasLocal();
+const ok=await postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub,cores:cacheCores},function(){
+cacheNomes=nomesAntes;cacheNomesSub=nomesSubAntes;cacheCores=coresAntes;sincronizarCoresEtiquetas();backupEtiquetasLocal();montarFiltro();montarSelectConversa()});
 if(!ok)return; // modal continua aberto com os nomes digitados
-fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();
+fecharEtiquetas();montarFiltro();montarSelectConversa();assinaturaLista='';carregarLista();try{atualizarFichaCliente(true)}catch(e){}
 if(typeof avisoEmbaixo==='function')avisoEmbaixo('Etiquetas salvas!');else alert('Etiquetas salvas!')}
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
@@ -16123,7 +16393,7 @@ const caixaMsgsAssinatura=document.getElementById('msgs');const abertaNoFimAssin
 const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+abertaNoFimAssinatura+'|'+(document.hidden?1:0)+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+cacheSub[c.telefone]+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
-const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
+const itens=visiveis.map(function(c){let idx=cacheMapa[c.telefone];if(idx!==undefined&&idx>=nomes.length)idx=undefined;
 let selo=idx!==undefined?'<div style="margin-top:1px;line-height:1.1"><span class="etiqueta" style="margin-top:2px;background:'+CORES_ETIQUETAS[idx]+';color:'+corTextoSobreFundo(CORES_ETIQUETAS[idx])+'">'+esc(nomes[idx])+'</span>':'';
 if(idx===9&&cacheSub[c.telefone]!==undefined)selo+=' <span class="etiqueta" style="margin-top:2px;background:'+CORES[cacheSub[c.telefone]]+';color:'+corTextoSobreFundo(CORES[cacheSub[c.telefone]])+'">↳ '+esc(nomesSub10()[cacheSub[c.telefone]])+'</span>';
 if(idx!==undefined)selo+='</div>';
@@ -17564,6 +17834,7 @@ function atualizarFichaCliente(forcar) {
     '<div class="fichaTelefone">' + esc(formatarTelefoneFicha(atual)) + '</div>' +
     '<label class="fichaRotulo" for="fichaEtiquetaCampo">Etiqueta / etapa</label>' +
     '<select id="fichaEtiquetaCampo" class="fichaCampo" onchange="escolherEtiquetaFicha(this.value)" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' + etiquetaOpcoes + '</select>' + subHtml +
+    '<button type="button" onclick="abrirEtiquetas()" style="display:block;width:100%;margin-top:8px;padding:10px;border:1px dashed #f0b6bd;border-radius:10px;background:#fff7f7;color:#b91c1c;font-weight:700;cursor:pointer;font-family:inherit">🏷️ Criar / renomear etiquetas</button>' +
     '<label class="fichaRotulo" for="fichaInteresseCampo" style="margin-top:12px">Interesse</label>' +
     '<input id="fichaInteresseCampo" class="fichaCampo" maxlength="500" placeholder="Ex.: 2 dorms na Mooca, até R$ 350 mil" value="' + esc(valorInteresse) + '"' + desabilitado + ' oninput="fichaDigitou()" onfocus="fichaMudouFoco(true)" onblur="fichaMudouFoco(false)">' +
     '<label class="fichaRotulo" for="fichaAnotacoesCampo" style="margin-top:12px">Anotações</label>' +
@@ -17668,7 +17939,7 @@ function renderizarContatos(forcarContatos) {
       : (contatosPlataforma ? '' : ' (carregando a lista completa...)'));
   redesenharPreservandoFoco(caixa, (contatosAtualizacaoFalhou ? '<p style="color:#b3261e;font-weight:600">⚠️ Não consegui atualizar os contatos: ' + esc(contatosErroAtualizacao || 'rede lenta') + ' <button type="button" class="btnTentarDeNovo" onclick="carregarContatosPlataforma()">↻ Tentar de novo</button></p>' : '') + (visiveis.length ? visiveis.map(function(c) {
     const idx = cacheMapa[c.telefone];
-    const chip = idx !== undefined
+    const chip = (idx !== undefined && idx < nomesEtiquetas().length)
       ? ' <span class="fichaChip" style="background:' + CORES_ETIQUETAS[idx] + ';color:' + corTextoSobreFundo(CORES_ETIQUETAS[idx]) + '">' + esc(nomesEtiquetas()[idx]) + '</span>' : '';
     const selo = c.temConversa ? '' : ' <span class="seloSemConversa">sem conversa ainda</span>';
     const extra = c.interesse ? '<div class="contatoInteresse">🎯 ' + esc(c.interesse) + '</div>' : '';
@@ -19647,14 +19918,15 @@ app.get('/api/ideias/resumo', async (req, res) => {
     const fimAnterior = somarDiasGrafico(inicio, -1);
     const inicioAnterior = somarDiasGrafico(fimAnterior, -(totalDiasResumo - 1));
     const inicioAnteriorTs = inicioDiaSaoPauloGrafico(inicioAnterior);
-    const anterior = { captados: 0, evolucoes: new Array(10).fill(0),
+    const totalEtiquetasResumo = await totalEtiquetasPainel();
+    const anterior = { captados: 0, evolucoes: new Array(totalEtiquetasResumo).fill(0),
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     const primeirasTs = [];
     const baldes = new Map();
     const balde = dia => {
       const chave = chaveBaldeIdeias(dia, granularidade);
       if (!baldes.has(chave)) baldes.set(chave, { periodo: chave, captados: 0,
-        evolucoes: new Array(10).fill(0), pastasIniciadas: 0,
+        evolucoes: new Array(totalEtiquetasResumo).fill(0), pastasIniciadas: 0,
         pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 });
       return baldes.get(chave);
     };
@@ -19683,7 +19955,7 @@ app.get('/api/ideias/resumo', async (req, res) => {
         [inicioTs, fimTs]);
       for (const m of rHist.rows) {
         const para = indiceValido(m.para);
-        if (para !== null) balde(diaSaoPauloGrafico(Number(m.ts))).evolucoes[para]++;
+        if (para !== null && para < totalEtiquetasResumo) balde(diaSaoPauloGrafico(Number(m.ts))).evolucoes[para]++;
       }
       const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
       historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
@@ -19693,23 +19965,23 @@ app.get('/api/ideias/resumo', async (req, res) => {
         [inicioAnteriorTs, inicioTs]);
       for (const m of rHistAnterior.rows) {
         const para = indiceValido(m.para);
-        if (para !== null) anterior.evolucoes[para]++;
+        if (para !== null && para < totalEtiquetasResumo) anterior.evolucoes[para]++;
       }
     }
     // Tempo medio em cada etiqueta: so intervalos FECHADOS (entrou numa
     // etiqueta e depois trocou), encerrados dentro do periodo. Quem
     // ainda esta na etiqueta nao entra, pra nao inventar tempo.
-    const tempoMedioEtiquetas = Array.from({ length: 10 },
+    const tempoMedioEtiquetas = Array.from({ length: totalEtiquetasResumo },
       () => ({ amostras: 0, mediaMs: null }));
     if (banco) {
       const rTudo = await banco.query(
         'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts < $1 ORDER BY telefone, ts, id',
         [fimTs]);
-      const somasTempo = new Array(10).fill(0);
+      const somasTempo = new Array(totalEtiquetasResumo).fill(0);
       let telAtual = null, idxAtual = null, desdeAtual = null;
       for (const m of rTudo.rows) {
         const tel = String(m.telefone), ts = Number(m.ts);
-        if (tel === telAtual && idxAtual !== null && desdeAtual !== null &&
+        if (tel === telAtual && idxAtual !== null && idxAtual < totalEtiquetasResumo && desdeAtual !== null &&
             ts >= inicioTs && ts < fimTs && ts > desdeAtual) {
           somasTempo[idxAtual] += ts - desdeAtual;
           tempoMedioEtiquetas[idxAtual].amostras++;
@@ -19773,7 +20045,7 @@ app.get('/api/ideias/resumo', async (req, res) => {
     }
     const serie = [...baldes.values()].sort((a, b) =>
       a.periodo < b.periodo ? -1 : a.periodo > b.periodo ? 1 : 0);
-    const totais = { captados: 0, evolucoes: new Array(10).fill(0),
+    const totais = { captados: 0, evolucoes: new Array(totalEtiquetasResumo).fill(0),
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     for (const b of serie) {
       totais.captados += b.captados;
