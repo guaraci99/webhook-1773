@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-auditoria-1';
+const VERSAO_PAINEL = '2027-01-01-atendimento-igual-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -15466,6 +15466,48 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #filtroEtiqueta #btnAguardando{margin:6px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
 #coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{padding:0 6px!important}
+/* ===== Atendimento no celular igual ao computador (01/01) =====
+   Celular continua SO Atendimento (sem Campanhas/Contatos/Funil/
+   Relatorios/Anuncios/Configuracoes). O que muda: a tela de
+   Atendimento mostra as mesmas coisas do computador, com o mesmo
+   visual; lado a lado vira tela cheia alternando (lista -> conversa
+   -> ficha), como ja era. */
+#faixaOperadorCelular{display:none}
+@media(max-width:768px){
+/* Operador/empresa/qualidade: no computador moram no rodape do menu
+   Vivaz; no celular (sem menu) viram uma faixinha discreta no topo
+   da lista, com a mesma qualidade colorida. */
+#faixaOperadorCelular{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:calc(8px + env(safe-area-inset-top)) 12px 7px;background:#4a0d10;color:#f3d9db;font-size:12px;line-height:1.35}
+#faixaOperadorCelular b{color:#fff}
+#faixaOperadorCelular .marcaMini{width:24px;height:24px;border-radius:7px;border:1.5px solid var(--vh-dourado);color:var(--vh-dourado);font-weight:800;font-size:10.5px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+#qualidadeCelular{margin-left:auto;font-weight:700;white-space:nowrap}
+/* Topo da conversa igual ao computador: mesma altura, titulo e
+   chips de etiqueta/sub com o mesmo tamanho (so encolhem se a tela
+   for estreita demais, sem sumir). */
+#topo{min-height:calc(58px + env(safe-area-inset-top));padding:calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 8px calc(8px + env(safe-area-inset-left))}
+#titulo{font-size:15.5px}
+#etiquetaTopo{max-width:min(190px,44vw);font-size:11.5px;padding:4px 11px!important}
+#sub10Topo{max-width:min(190px,44vw);font-size:11px;padding:3px 10px!important}
+/* Conversa igual: mesmo respiro das mensagens e balao no mesmo
+   limite do tablet/computador estreito. */
+#msgs{padding:20px 6% 14px}
+.balao{max-width:82%}
+/* Composer e linha do modelo com os mesmos tamanhos do computador. */
+#rodape{gap:5px;padding:6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left))}
+#rodape button{font-size:13.5px}
+#gradeEmojis{max-height:220px}
+/* Abinha da direita igual a do computador: pilulazinha discreta no
+   meio da borda, um toque abre/fecha a ficha. So aparece com a
+   conversa aberta; a da esquerda continua so no computador, porque
+   ela fecha o menu Vivaz e no celular nao ha menu (so Atendimento)
+   e a lista nunca fecha. */
+body[data-tela="atendimento"].chat-aberto:not(.sem-conversa) #abinhaDireita{display:flex;z-index:41}
+}
+body.celular-paisagem #faixaOperadorCelular{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:calc(8px + env(safe-area-inset-top)) 12px 7px;background:#4a0d10;color:#f3d9db;font-size:12px;line-height:1.35}
+body.celular-paisagem #faixaOperadorCelular b{color:#fff}
+body.celular-paisagem #faixaOperadorCelular .marcaMini{width:24px;height:24px;border-radius:7px;border:1.5px solid var(--vh-dourado);color:var(--vh-dourado);font-weight:800;font-size:10.5px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+body.celular-paisagem #qualidadeCelular{margin-left:auto;font-weight:700;white-space:nowrap}
+body.celular-paisagem.chat-aberto:not(.sem-conversa) #abinhaDireita{display:flex!important;z-index:41}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
@@ -15480,7 +15522,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <button class="itemMenu" id="menuConfiguracoes" onclick="mostrarTela('configuracoes')"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Configurações</span></button>
 <div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House<br><span id="qualidadeMenu" title="Qualidade do número">Qualidade: ⚪ carregando</span></div>
 </nav>
-<div id="coluna"><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
+<div id="coluna"><div id="faixaOperadorCelular"><span class="marcaMini">VH</span><span><b>Vivaz House</b> · Operador <b>${req.operador}</b></span><span id="qualidadeCelular" title="Qualidade do número">Qualidade: ⚪ carregando</span></div><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
 <input id="busca" type="search" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
@@ -15799,12 +15841,12 @@ function reposicionarAbinhas(){
 try{
 const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
 if(e){let x=0;if(!document.body.classList.contains('esquerda-fechada')){const m=document.getElementById('menuPlataforma');if(m){const r=m.getBoundingClientRect();if(r.width>0)x=Math.max(0,Math.round(r.right))}}e.style.left=x+'px'}
-if(d){let x=0;if(!document.body.classList.contains('direita-fechada')){const f=document.getElementById('fichaCliente');if(f){const r=f.getBoundingClientRect();if(r.width>0)x=Math.max(0,Math.round(window.innerWidth-r.left))}}d.style.right=x+'px'}
+if(d){let x=0;const fichaVisivel=!document.body.classList.contains('direita-fechada')||document.body.classList.contains('ficha-aberta');if(fichaVisivel){const f=document.getElementById('fichaCliente');if(f){const r=f.getBoundingClientRect();if(r.width>0)x=Math.max(0,Math.round(window.innerWidth-r.left))}}d.style.right=x+'px'}
 }catch(err){}}
 function atualizarAbinhas(){
 const e=document.getElementById('abinhaEsquerda'),d=document.getElementById('abinhaDireita');
 if(e){const f=document.body.classList.contains('esquerda-fechada');e.textContent=f?'›':'‹';e.title=f?'Abrir menu Vivaz House':'Fechar menu Vivaz House';e.setAttribute('aria-label',e.title);e.setAttribute('aria-expanded',f?'false':'true')}
-if(d){const f=document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}
+if(d){const ehCelAb=(typeof ehCelularPainel==='function'&&ehCelularPainel());const f=ehCelAb?!document.body.classList.contains('ficha-aberta'):document.body.classList.contains('direita-fechada');d.textContent=f?'‹':'›';d.title=f?'Abrir ficha do cliente':'Fechar ficha do cliente';d.setAttribute('aria-label',d.title);d.setAttribute('aria-expanded',f?'false':'true')}
 reposicionarAbinhas();requestAnimationFrame(reposicionarAbinhas)}
 function aplicarAbinhas(){document.body.classList.toggle('esquerda-fechada',abinhaFechada('esquerda'));const fichaFechada=abinhaFechada('direita');document.body.classList.toggle('direita-fechada',fichaFechada);if(fichaFechada)document.body.classList.remove('ficha-aberta');atualizarAbinhas()}
 /* Um toque/clique so alterna. Handler unico por delegacao (sobrevive a
@@ -15819,6 +15861,7 @@ if(!alvo)return;
 const lado=alvo.getAttribute('data-lado');if(lado!=='esquerda'&&lado!=='direita')return;
 e.preventDefault();e.stopPropagation();
 const agora=Date.now();if(agora-ultimoToqueAbinha[lado]<400)return;ultimoToqueAbinha[lado]=agora;
+if(lado==='direita'&&typeof ehCelularPainel==='function'&&ehCelularPainel()&&typeof alternarFichaMobile==='function'){alternarFichaMobile();return}
 alternarAbinha(lado)}
 document.addEventListener('pointerup',toqueAbinha,true);
 document.addEventListener('click',toqueAbinha,true);
@@ -15848,6 +15891,7 @@ const agora=Date.now();if(agora-ultimaRestauracaoTela<700)return;ultimaRestaurac
 document.querySelectorAll('.modal').forEach(function(m){m.style.display='none'});
 ['modalPastaIdeias','modalAtalhosIdeias'].forEach(function(idM){const elM=document.getElementById(idM);if(elM)elM.style.display='none'});
 document.body.classList.remove('ficha-aberta');
+try{atualizarAbinhas()}catch(e){}
 const modalChat=document.getElementById('modalChat');
 if(modalChat&&modalChat.style.display&&modalChat.style.display!=='none'&&typeof fecharChatFunil==='function')fecharChatFunil();
 try{fecharMenu()}catch(e){}
@@ -16562,14 +16606,14 @@ let d;
 try{d=await(await fetch('/api/qualidade',{signal:ctrl?ctrl.signal:undefined})).json()}finally{if(timer)clearTimeout(timer)}
 if(d.aguardandoAte){var horaQ='';try{horaQ=new Date(d.aguardandoAte).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}catch(e2){}
 if(el)el.textContent='Qualidade do número: aguardando a Meta liberar'+(horaQ?' ('+horaQ+')':'')+'...';
-const qm3=document.getElementById('qualidadeMenu');if(qm3)qm3.textContent='Qualidade: ⚪ aguardando a Meta'+(horaQ?' ('+horaQ+')':'');
+const qm3=document.getElementById('qualidadeMenu');if(qm3)qm3.textContent='Qualidade: ⚪ aguardando a Meta'+(horaQ?' ('+horaQ+')':'');const qc3=document.getElementById('qualidadeCelular');if(qc3)qc3.textContent='Qualidade: ⚪ aguardando a Meta'+(horaQ?' ('+horaQ+')':'');
 if(!qualidadeRetry){var esperaQ=Math.min(Math.max(d.aguardandoAte-Date.now()+3000,15000),5*60*1000);
 qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},esperaQ)}return}
 if(d.erro)throw new Error(d.erro);
 const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
-const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='';if(d.atualizadoEm){const minQ=Math.round((Date.now()-d.atualizadoEm)/60000);idadeQ=minQ<1?' (conferida agora)':minQ<60?' (conferida há '+minQ+' min)':' (conferida há '+Math.floor(minQ/60)+'h'+(minQ%60?String(minQ%60).padStart(2,'0'):'')+')'}el.textContent='Qualidade do número: '+rotuloQ+idadeQ;el.style.color=d.qualidade==='GREEN'?'#137333':d.qualidade==='YELLOW'?'#b45309':d.qualidade==='RED'?'#c62828':'';const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
+const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='';if(d.atualizadoEm){const minQ=Math.round((Date.now()-d.atualizadoEm)/60000);idadeQ=minQ<1?' (conferida agora)':minQ<60?' (conferida há '+minQ+' min)':' (conferida há '+Math.floor(minQ/60)+'h'+(minQ%60?String(minQ%60).padStart(2,'0'):'')+')'}el.textContent='Qualidade do número: '+rotuloQ+idadeQ;el.style.color=d.qualidade==='GREEN'?'#137333':d.qualidade==='YELLOW'?'#b45309':d.qualidade==='RED'?'#c62828':'';const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;const qc=document.getElementById('qualidadeCelular');if(qc){qc.textContent='Qualidade: '+rotuloQ;qc.style.color=d.qualidade==='GREEN'?'#4ade80':d.qualidade==='YELLOW'?'#fbbf24':d.qualidade==='RED'?'#f87171':''}
 }catch(e){
-if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';
+if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';const qc2=document.getElementById('qualidadeCelular');if(qc2)qc2.textContent='Qualidade: ⚪ tentando de novo...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},60000);
 }}
 function alertasLigados(){try{return localStorage.getItem('alertasAguardando')!=='0'}catch(e){return true}}
@@ -17695,7 +17739,7 @@ seqAberturaConversa++;aberturaEmCursoTel='';conversaErroCarregando='';if(convers
 try{const campoVolta=document.getElementById('texto');if(atual&&campoVolta){rascunhosComposer[atual]=campoVolta.value;salvarRascunhosComposer()}}catch(e){}
 /* Voltar pra lista/outra tela nao apaga a conversa aberta: ela continua
    selecionada e salva; tocar nela (ou voltar de tela) mostra de novo. */
-document.body.classList.remove('chat-aberto');if(!atual)document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
+document.body.classList.remove('chat-aberto');document.body.classList.remove('ficha-aberta');if(!atual)document.body.classList.add('sem-conversa');try{atualizarAbinhas()}catch(e){}}
 function voltarParaLista(){
 /* Voltar do celular e o botao da tela usam a MESMA pilha: se a conversa
    entrou no historico, volta por ele (sem prender no hash). */
@@ -18148,6 +18192,7 @@ function alternarFichaMobile() {
      sozinha; abrir explicitamente grava aberta. */
   try { if (!ehCelFicha || !aberta) definirAbinha('direita', !aberta); } catch (e) {}
   if (aberta) atualizarFichaCliente(true);
+  try { atualizarAbinhas(); } catch (e) {}
 }
 let fichaCarregandoDesde = 0;
 async function carregarFicha(tel) {
