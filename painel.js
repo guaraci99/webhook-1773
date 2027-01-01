@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-etiquetas-novas-1';
+const VERSAO_PAINEL = '2027-01-01-dois-funis-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -13606,16 +13606,22 @@ body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0
 #topoFunil h1{font-size:20px;margin:0;font-weight:600}
 #topoFunil button{padding:10px 16px;border:0;border-radius:999px;background:#fff;color:#b91c1c;cursor:pointer;font-weight:700;font-family:inherit}
 #topoFunil button:hover{background:#ffe4e6}
-#funilTriangulo{max-width:780px;margin:0 auto;padding:18px 16px 6px}
+#funilTriangulo{max-width:1120px;margin:0 auto;padding:18px 16px 6px}
 #funilTriangulo h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
 #funilTriangulo .funilTotal{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
+.funisProjetos{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:16px;align-items:start}
+.funilProjeto{background:linear-gradient(180deg,#fff,#fff7f7);border:1px solid #f0d7da;border-radius:18px;padding:16px 14px 12px;box-shadow:0 10px 28px rgba(74,13,16,.10)}
+.funilProjeto h3{margin:0 0 2px;font-size:16px;color:#4a0d10;text-align:center}
+.funilProjeto .funilProjetoTotal{margin:0 0 10px;text-align:center;color:#667781;font-size:13px}
+.faixaFunil.ativa .faixa{outline:3px solid #b91c1c;outline-offset:1px;filter:brightness(1.1)}
+.faixaSemEtiqueta{max-width:560px;margin:0 auto 14px}
 .faixaFunil{display:grid;grid-template-columns:1fr 96px;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:2px 0;cursor:pointer;font-family:inherit}
 .faixaFunil .faixa{margin:0 auto;height:36px;display:flex;align-items:center;justify-content:center;padding:0 26px;color:#fff;font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;clip-path:polygon(2.5% 0,97.5% 0,100% 100%,0 100%);transition:filter .15s,transform .15s}
 .faixaFunil:hover .faixa,.faixaFunil:focus-visible .faixa{filter:brightness(1.12);transform:scale(1.015)}
 .faixaFunil .qtdFaixa{text-align:left;font-weight:800;color:#4a0d10;font-size:15px;white-space:nowrap}
 .faixaFunil .qtdFaixa small{font-weight:600;color:#8696a0;font-size:12.5px}
 .coluna.destaqueColuna{outline:3px solid #b91c1c;outline-offset:2px}
-@media(max-width:640px){#funilTriangulo{padding:14px 10px 2px}.faixaFunil{grid-template-columns:1fr 76px;gap:6px}.faixaFunil .faixa{height:32px;font-size:12px;padding:0 18px}.faixaFunil .qtdFaixa{font-size:13.5px}}
+@media(max-width:640px){#funilTriangulo{padding:14px 10px 2px}.funisProjetos{grid-template-columns:1fr}.faixaFunil{grid-template-columns:1fr 76px;gap:6px}.faixaFunil .faixa{height:32px;font-size:12px;padding:0 18px}.faixaFunil .qtdFaixa{font-size:13.5px}}
 #quadro{display:flex;gap:14px;padding:16px;overflow-x:auto;align-items:flex-start;min-height:420px}
 .coluna{background:#f0f2f5;border:1px solid #d1d7db;border-radius:12px;width:272px;flex-shrink:0;display:flex;flex-direction:column;max-height:72vh;box-shadow:0 1px 3px rgba(11,20,26,.08)}
 .coluna.sobre{outline:3px dashed #dc2626;outline-offset:-3px}
@@ -13749,25 +13755,73 @@ salvarEtiquetasLocaisFunil()}}catch(e){}}
 let arrastandoTel='',chatAtual='',assinaturaChat='',assinaturaFunil='',assinaturaTrianguloFunil='',etagListaFunil='',etagChatFunil='',seqChatFunil=0;
 let nomesFunil={},rascunhosFunil={},chatCarregandoFunil='',limitesCartoesFunil={},enviandoFunil=false,retryFunilAgora={},chatEmCursoFunil='',chatErroFunil='',cacheFechadasFunil={};
 function travarChatFunil(travado){const campo=document.getElementById('textoFunil'),btn=document.getElementById('btnEnviarFunil');const fechadaFunil=!!(chatAtual&&cacheFechadasFunil[chatAtual]&&cacheFechadasFunil[chatAtual].fechada);const travar=!!travado||fechadaFunil;if(campo){campo.disabled=travar;campo.placeholder=travado?'Carregando conversa...':fechadaFunil?'🔒 Conversa fechada. Reabre pra responder':'Digite a mensagem';campo.title=campo.placeholder}if(btn){btn.disabled=travar;btn.title=travar?campo.placeholder:''}}
-/* Faixas das etiquetas atuais (1=Mario Lopes, 2=Rua da Mooca e as
-   criadas), afunilando por posicao. Sem etiqueta vem primeiro. */
+/* Um triangulo por projeto/etiqueta (1=Mario Lopes, 2=Rua da Mooca e
+   as criadas): o nome da etiqueta e so o nome do projeto, e as faixas
+   sao as SUB-etiquetas na ordem, que sao o andamento do funil.
+   "Sem marcacao" vem no topo. Tocar numa faixa filtra a coluna do
+   kanban daquele projeto naquela sub; tocar de novo limpa o filtro. */
+let filtroSubFunil=null;
+function corFaixaProjetoFunil(hex,posicao,totalFaixas){
+const limpo=String(hex||'').replace('#','');
+if(limpo.length!==6)return hex;
+const rgb=[0,2,4].map(function(i){return parseInt(limpo.slice(i,i+2),16)});
+const t=totalFaixas>1?posicao/(totalFaixas-1):0;
+/* Claro no topo, escurecendo conforme desce as subs. */
+const alvo=t<0.5?[255,255,255]:[0,0,0];
+const forca=t<0.5?(0.5-t)*1.1:(t-0.5)*0.9;
+const mistura=rgb.map(function(v,i){return Math.round(v+(alvo[i]-v)*forca)});
+return '#'+mistura.map(function(v){const h=v.toString(16);return h.length===1?'0'+h:h}).join('')}
+function contagensSubProjetoFunil(col){
+const nomesSub=nomesSub10Funil();
+const contagens=nomesSub.map(function(){return 0});
+let semMarcacao=0;
+(col.clientes||[]).forEach(function(c){
+const sub=subEtiquetaFunil(c.telefone,col.idx);
+if(sub===undefined||sub===null||contagens[sub]===undefined)semMarcacao++;
+else contagens[sub]++});
+return {nomesSub:nomesSub,contagens:contagens,semMarcacao:semMarcacao}}
 function desenharTrianguloFunil(colunas,total){
 const el=document.getElementById('funilTriangulo');if(!el)return;
-const assinaturaTri=total+'|'+colunas.map(function(col){return col.idx+':'+col.nome+':'+(col.clientes?col.clientes.length:0)}).join(';');
+const projetos=colunas.filter(function(col){return col.idx>=0});
+const semEtiqueta=colunas.filter(function(col){return col.idx===-1})[0];
+const dadosProjetos=projetos.map(function(col){return {col:col,dados:contagensSubProjetoFunil(col)}});
+const assinaturaTri=total+'|'+(semEtiqueta&&semEtiqueta.clientes?semEtiqueta.clientes.length:0)+'|'+
+(filtroSubFunil?filtroSubFunil.idx+':'+filtroSubFunil.sub:'')+'|'+
+dadosProjetos.map(function(p){return p.col.idx+':'+p.col.nome+':'+p.col.cor+':'+p.dados.semMarcacao+':'+p.dados.contagens.join(',')+':'+p.dados.nomesSub.join(',')}).join(';');
 if(assinaturaTri===assinaturaTrianguloFunil&&el.children.length)return;
 assinaturaTrianguloFunil=assinaturaTri;
-const n=colunas.length;
-const maiorQtdFunil=Math.max(1,...colunas.map(function(col){return col.clientes?col.clientes.length:0}));
-el.innerHTML='<h2>Funil de vendas</h2><p class="funilTotal">'+total+(total===1?' pessoa':' pessoas')+' no funil — toca numa faixa pra abrir a etiqueta</p>'+
-colunas.map(function(col,i){
-const qtd=col.clientes?col.clientes.length:0;
-const largura=Math.max(44,100-i*7);
 const recorte='clip-path:polygon(0 0,100% 0,97.5% 100%,2.5% 100%);';
-const pct=total?Math.round(qtd*100/total):0;
-const textoEscuro='color:'+corTextoSobreFundo(col.cor)+';';
-return '<button type="button" class="faixaFunil" data-idx="'+col.idx+'" onclick="irParaColunaFunil('+col.idx+')" title="Abrir a etapa '+esc(col.nome)+'">'
-+'<span class="faixa" style="width:'+largura+'%;background:'+col.cor+';'+textoEscuro+recorte+'">'+esc(col.nome)+'</span>'
-+'<span class="qtdFaixa">'+qtd+' <small>• '+pct+'%</small></span></button>'}).join('')}
+let html='<h2>Funil de vendas</h2><p class="funilTotal">'+total+(total===1?' pessoa':' pessoas')+' no funil — um triângulo por projeto, as faixas são o andamento (sub-etiquetas). Toca numa faixa pra ver só quem tá nela</p>';
+if(semEtiqueta){
+const qtdSem=semEtiqueta.clientes?semEtiqueta.clientes.length:0;
+const pctSem=total?Math.round(qtdSem*100/total):0;
+html+='<button type="button" class="faixaFunil faixaSemEtiqueta" data-idx="-1" onclick="irParaColunaFunil(-1)" title="Abrir quem está sem etiqueta">'
++'<span class="faixa" style="width:100%;background:'+semEtiqueta.cor+';color:'+corTextoSobreFundo(semEtiqueta.cor)+';'+recorte+'">Sem etiqueta</span>'
++'<span class="qtdFaixa">'+qtdSem+' <small>• '+pctSem+'%</small></span></button>'}
+html+='<div class="funisProjetos">'+dadosProjetos.map(function(p){
+const col=p.col,dados=p.dados;
+const totalProjeto=col.clientes?col.clientes.length:0;
+const faixas=[{sub:'sem',nome:'Sem marcação',qtd:dados.semMarcacao}].concat(
+dados.nomesSub.map(function(nome,i){return {sub:i,nome:nome,qtd:dados.contagens[i]}}));
+const nFaixas=faixas.length;
+return '<div class="funilProjeto" data-projeto="'+col.idx+'"><h3>'+esc(col.nome)+'</h3>'
++'<p class="funilProjetoTotal">'+totalProjeto+(totalProjeto===1?' pessoa':' pessoas')+' neste projeto</p>'
++faixas.map(function(faixa,i){
+const largura=Math.round(100-i*(58/Math.max(1,nFaixas-1)));
+const cor=corFaixaProjetoFunil(col.cor,i,nFaixas);
+const pct=totalProjeto?Math.round(faixa.qtd*100/totalProjeto):0;
+const ativa=filtroSubFunil&&filtroSubFunil.idx===col.idx&&String(filtroSubFunil.sub)===String(faixa.sub);
+return '<button type="button" class="faixaFunil'+(ativa?' ativa':'')+'" data-idx="'+col.idx+'" data-sub="'+faixa.sub+'" onclick="irParaSubFunil('+col.idx+',\\''+faixa.sub+'\\')" title="'+(ativa?'Tocar de novo limpa o filtro':'Ver só quem está em '+esc(faixa.nome)+' no projeto '+esc(col.nome))+'">'
++'<span class="faixa" style="width:'+largura+'%;background:'+cor+';color:'+corTextoSobreFundo(cor)+';'+recorte+'">'+esc(faixa.nome)+'</span>'
++'<span class="qtdFaixa">'+faixa.qtd+' <small>• '+pct+'%</small></span></button>'}).join('')
++'</div>'}).join('')+'</div>';
+el.innerHTML=html}
+async function irParaSubFunil(idx,sub){
+if(filtroSubFunil&&filtroSubFunil.idx===idx&&String(filtroSubFunil.sub)===String(sub))filtroSubFunil=null;
+else filtroSubFunil={idx:idx,sub:sub==='sem'?'sem':Number(sub)};
+assinaturaFunil='';assinaturaTrianguloFunil='';
+await carregarFunil(true);
+irParaColunaFunil(idx)}
 function irParaColunaFunil(idx){
 const col=document.querySelector('.coluna[data-idx="'+idx+'"]');if(!col)return;
 document.querySelectorAll('.coluna.destaqueColuna').forEach(function(c){c.classList.remove('destaqueColuna')});
@@ -13798,7 +13852,7 @@ const ativas=lista.filter(function(c){return !arq[c.telefone]});
 const colunas=[{idx:-1,nome:'Sem etiqueta',cor:'#b0bec5'}].concat(nomes.map(function(n,i){return{idx:i,nome:n,cor:CORES_ETIQUETAS[i]}}));
 colunas.forEach(function(col){col.clientes=ativas.filter(function(c){return col.idx===-1?mapa[c.telefone]===undefined:mapa[c.telefone]===col.idx})});
 desenharTrianguloFunil(colunas,ativas.length);
-const assinatura=colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(col.idx>=0?subEtiquetaFunil(c.telefone,col.idx):'')+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';')+'|'+nomesSub10Funil().join(',');
+const assinatura=(filtroSubFunil?filtroSubFunil.idx+':'+filtroSubFunil.sub:'')+'|'+colunas.map(function(col){return col.idx+':'+col.nome+':'+col.clientes.map(function(c){return c.telefone+'|'+c.nome+'|'+(col.idx>=0?subEtiquetaFunil(c.telefone,col.idx):'')+'|'+(c.ultima?c.ultima.ts+'|'+c.ultima.texto:'')}).join(',')}).join(';')+'|'+nomesSub10Funil().join(',');
 const quadroEl=document.getElementById('quadro');
 if(!forcar&&assinatura===assinaturaFunil&&quadroEl.children.length)return;
 assinaturaFunil=assinatura;
@@ -13811,9 +13865,11 @@ if(!ancora.tel&&cartao.offsetTop+cartao.offsetHeight>cx.scrollTop){ancora.tel=ca
 ancorasCartoes[col.dataset.idx]=ancora});
 quadroEl.innerHTML=colunas.map(function(col){
 const clientes=col.clientes;
+const filtrandoColuna=!!(filtroSubFunil&&filtroSubFunil.idx===col.idx);
+const clientesVisiveis=filtrandoColuna?clientes.filter(function(c){const subC=subEtiquetaFunil(c.telefone,col.idx);return filtroSubFunil.sub==='sem'?(subC===undefined||subC===null):subC===filtroSubFunil.sub}):clientes;
 const limiteColuna=limitesCartoesFunil[col.idx]||60;
-const cartoes=clientes.slice(0,limiteColuna).map(function(c){const subCartao=col.idx>=0?subEtiquetaFunil(c.telefone,col.idx):undefined;return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div>'+(subCartao!==undefined?'<div><span class="etiqueta" style="background:'+CORES[subCartao]+';color:'+corTextoSobreFundo(CORES[subCartao])+'">↳ '+esc(nomesSub10Funil()[subCartao])+'</span></div>':'')+'<div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientes.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientes.length-limiteColuna)+' restantes)</button>':'');
-return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+(col.idx>=0?'<span role="button" title="Renomear esta etiqueta" aria-label="Renomear esta etiqueta" style="cursor:pointer;padding:2px 4px" onclick="renomearEtiquetaFunil('+col.idx+')">✏️</span>':'')+'<span class="qtd">'+clientes.length+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">Ninguém aqui</div>')+'</div></div>'}).join('');
+const cartoes=clientesVisiveis.slice(0,limiteColuna).map(function(c){const subCartao=col.idx>=0?subEtiquetaFunil(c.telefone,col.idx):undefined;return '<div class="cartao" draggable="true" tabindex="0" role="button" aria-label="Abrir conversa. Segura pra arrastar de etapa, ou usa as setas do teclado" data-tel="'+esc(c.telefone)+'" onclick="abrirCliente(this.dataset.tel)"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div>'+(subCartao!==undefined?'<div><span class="etiqueta" style="background:'+CORES[subCartao]+';color:'+corTextoSobreFundo(CORES[subCartao])+'">↳ '+esc(nomesSub10Funil()[subCartao])+'</span></div>':'')+'<div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div></div>'}).join('')+(clientesVisiveis.length>limiteColuna?'<button type="button" class="btnTentarDeNovo" style="align-self:center" onclick="mostrarMaisCartoesFunil('+col.idx+')">Mostrar mais ('+(clientesVisiveis.length-limiteColuna)+' restantes)</button>':'');
+return '<div class="coluna" data-idx="'+col.idx+'"><div class="cabecalho"><span class="bolinha" style="background:'+col.cor+'"></span>'+esc(col.nome)+(col.idx>=0?'<span role="button" title="Renomear esta etiqueta" aria-label="Renomear esta etiqueta" style="cursor:pointer;padding:2px 4px" onclick="renomearEtiquetaFunil('+col.idx+')">✏️</span>':'')+'<span class="qtd">'+(filtrandoColuna?clientesVisiveis.length+'/'+clientes.length:clientes.length)+'</span></div><div class="cartoes">'+(cartoes||'<div class="vazio">'+(filtrandoColuna?'Ninguém nessa marcação':'Ninguém aqui')+'</div>')+'</div></div>'}).join('');
 quadroEl.scrollLeft=rolagemQuadro;
 quadroEl.querySelectorAll('.coluna').forEach(function(col){const cx=col.querySelector('.cartoes'),ancora=ancorasCartoes[col.dataset.idx];
 if(!cx||!ancora)return;
