@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-funil-vermelho-1';
+const VERSAO_PAINEL = '2027-01-01-auditoria-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -94,6 +94,35 @@ app.get('/api/versao', (req, res) => res.json({ versao: VERSAO_PAINEL,
     ? 'Banco de dados indisponível no momento. O painel tenta de novo sozinho.' : '' }));
 // Corpo JSON ate ~2MB: lote grande do webhook da Meta nao pode cair no
 // limite padrao de 100kb do Express (perdia mensagens/status do lote).
+// Auditoria 01/01: webhook le corpo CRU e confere HMAC ANTES de
+// parsear JSON (sem credencial nao forca parse de 2MB), com teto por IP.
+const pedidosWebhookPorIp = new Map();
+app.use('/webhook', (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  const agoraWh = Date.now();
+  const ipWh = String(req.ip || req.socket.remoteAddress || '');
+  const recentesWh = (pedidosWebhookPorIp.get(ipWh) || []).filter(t => agoraWh - t < 60000);
+  if (recentesWh.length >= 900) return res.sendStatus(429);
+  recentesWh.push(agoraWh); pedidosWebhookPorIp.set(ipWh, recentesWh);
+  if (pedidosWebhookPorIp.size > 5000) pedidosWebhookPorIp.clear();
+  express.raw({ type: '*/*', limit: '2mb' })(req, res, err => {
+    if (err) return res.sendStatus(err.type === 'entity.too.large' ? 413 : 400);
+    req.rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!process.env.APP_SECRET) { req.body = {}; req._body = true; return next(); }
+    const assinaturaWh = String(req.headers['x-hub-signature-256'] || '');
+    const esperadaWh = 'sha256=' + require('crypto').createHmac('sha256', process.env.APP_SECRET)
+      .update(req.rawBody).digest('hex');
+    if (!igualSeguro(assinaturaWh, esperadaWh)) {
+      console.log('webhook recusado: assinatura invalida (nada foi processado)');
+      return res.sendStatus(403);
+    }
+    req._webhookAssinaturaOk = true;
+    try { req.body = JSON.parse(req.rawBody.toString('utf8') || '{}'); }
+    catch (e) { return res.sendStatus(400); }
+    req._body = true;
+    next();
+  });
+});
 app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 // CSRF basico: acao (POST/PUT/PATCH/DELETE) vinda de outro site e
@@ -206,7 +235,20 @@ function decisaoWebhookAntiga(chave, tsMsg, idMsg) {
 // Lote A: teto generico pra caches em memoria (descarta o mais antigo).
 function podarMapa(mapa, teto) {
   if (!mapa || typeof mapa.size !== 'number') return;
-  while (mapa.size > teto) mapa.delete(mapa.keys().next().value);
+  let voltas = 0;
+  while (mapa.size > teto && voltas++ < mapa.size + teto) {
+    const chave = mapa.keys().next().value;
+    const valor = mapa.get(chave);
+    const emAndamento = valor && typeof valor === 'object' &&
+      (valor.promessa instanceof Promise || valor instanceof Promise) &&
+      !valor.__concluida;
+    if (emAndamento) { // gira pra tras sem apagar envio em curso
+      mapa.delete(chave); mapa.set(chave, valor);
+      if (voltas > teto) break;
+      continue;
+    }
+    mapa.delete(chave);
+  }
 }
 // Lote A (tudo4): erro cru do banco (ingles, host, SQL) NUNCA sai numa
 // resposta. Mensagem ja em portugues (validacao nossa, Meta traduzida)
@@ -401,7 +443,7 @@ app.use((req, res, next) => {
 // do webhook segue funcionando.
 let avisoSemAppSecret = false;
 app.use('/webhook', (req, res, next) => {
-  if (req.method !== 'POST') return next();
+  if (req.method !== 'POST' || req._webhookAssinaturaOk) return next();
   if (!process.env.APP_SECRET) {
     if (!avisoSemAppSecret) {
       avisoSemAppSecret = true;
@@ -885,10 +927,16 @@ if(tel)try{localStorage.setItem('pushConversaPendente',tel)}catch(err){}})}
 if(window.innerWidth>768){var campoUsuario=document.getElementById('usuario');if(campoUsuario)campoUsuario.focus()}</script>
 </body></html>`;
 }
+function voltaSeguraPainel(v) {
+  if (typeof v !== 'string') return '';
+  if (!v.startsWith('/') || v.startsWith('//') || v.startsWith('/\\')) return '';
+  if (/[\r\n\\]/.test(v)) return '';
+  return v;
+}
 app.get('/login', (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (operadorAutenticado(req)) return res.redirect(302, '/');
-  const voltaLogin = typeof req.query.volta === 'string' && req.query.volta.startsWith('/') && !req.query.volta.startsWith('//') ? req.query.volta : '';
+  const voltaLogin = voltaSeguraPainel(req.query.volta);
   res.type('html').send(paginaLogin(req.query.erro, voltaLogin));
 });
 app.post('/login', async (req, res) => {
@@ -913,7 +961,7 @@ app.post('/login', async (req, res) => {
   catch (e) { return res.redirect(302, '/login?erro=1'); }
   res.set('Set-Cookie', COOKIE_SESSAO + '=' + token +
     '; Path=/; Max-Age=' + Math.floor(DURACAO_SESSAO_MS / 1000) + '; HttpOnly; Secure; SameSite=Lax');
-  const voltaPosLogin = typeof req.query.volta === 'string' && req.query.volta.startsWith('/') && !req.query.volta.startsWith('//') ? req.query.volta : '/';
+  const voltaPosLogin = voltaSeguraPainel(req.query.volta) || '/';
   res.redirect(302, voltaPosLogin);
 });
 async function sairDoPainel(req, res) {
@@ -1741,7 +1789,9 @@ async function enviarWhats(payload) {
     erroRestaurando.codigoMeta = 'restaurando';
     throw erroRestaurando;
   }
-  await conferirListaNegra(tel);
+  const removendoReacao = payload && payload.type === 'reaction' &&
+    !(payload.reaction && payload.reaction.emoji);
+  if (!removendoReacao) await conferirListaNegra(tel);
   if (!PHONE_NUMBER_ID || !WHATSAPP_TOKEN)
     throw new Error('Falta configuração da Meta no servidor (número/token). Não enviei.');
   const r = await fetchMeta('https://graph.facebook.com/v21.0/' + PHONE_NUMBER_ID + '/messages', {
@@ -2097,17 +2147,20 @@ function analisarModelo(m) {
   // estrutura real; o ENVIO (montarComponentesModelo) segue a estrutura.
   const textoGuardado = normalizarTextoModelo(m.texto || m.text || '');
   tokensVariaveis(textoGuardado).forEach(token => {
-    if (!variaveis.some(v => v.token === token && v.tipo === 'text'))
+    if (!variaveis.some(v => v.chave === 'body:' + token))
       variaveis.push({ chave: 'body:' + token, componente: 'body', token: token,
         tipo: 'text', rotulo: 'Texto {{' + token + '}}', exemplo: '' });
   });
   let avisoModelo = '';
   if (envio.temEstrutura) {
-    const reais = new Set([]
-      .concat(envio.cabecalho ? envio.cabecalho.tokens : [])
-      .concat(envio.corpo ? envio.corpo.tokens : [])
-      .concat(envio.botoes.flatMap(b => b.tokens)));
-    const soNaPrevia = variaveis.filter(v => v.tipo === 'text' && !reais.has(v.token));
+    // Auditoria 01/01: compara POR COMPONENTE (header real {{1}} nao
+    // esconde body falso { {1}}).
+    const reaisPorComp = {
+      header: new Set(envio.cabecalho ? envio.cabecalho.tokens : []),
+      body: new Set(envio.corpo ? envio.corpo.tokens : []),
+      button: new Set(envio.botoes.flatMap(b => b.tokens)) };
+    const soNaPrevia = variaveis.filter(v => v.tipo === 'text' &&
+      !(reaisPorComp[v.componente] && reaisPorComp[v.componente].has(v.token)));
     if (soNaPrevia.length)
       avisoModelo = 'Atenção: a Meta não reconhece ' +
         soNaPrevia.map(v => '{{' + v.token + '}}').join(', ') +
@@ -2299,6 +2352,7 @@ async function consultarModelosMeta() {
     cacheModelos.tentativa = Date.now();
     await persistirCacheModelos();
     try {
+      if (!process.env.WABA_ID) throw new Error('Não consegui conferir os modelos: falta o WABA_ID no Render.');
       let url = 'https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
         '/message_templates?fields=name,language,status,category,components&limit=100';
       const todos = [];
@@ -2901,8 +2955,18 @@ const MIDIA_MODELO = {
               limite: 32 * 1024 * 1024,
               rotulo: 'documento', formatos: 'PDF, Word, Excel, PowerPoint ou TXT', limiteTexto: '32 MB' }
 };
+let uploadsGrandesAtivos = 0;
 function lerCorpoComLimite(limiteBytes, mensagemGrande) {
   return (req, res, next) => {
+    if (limiteBytes >= 16 * 1024 * 1024) {
+      if (uploadsGrandesAtivos >= 2)
+        return res.status(429).json({ erro: 'Já tem arquivo grande subindo. Espera terminar e tenta de novo.' });
+      uploadsGrandesAtivos++;
+      let liberouUpload = false;
+      const liberarUpload = () => { if (!liberouUpload) { liberouUpload = true;
+        uploadsGrandesAtivos = Math.max(0, uploadsGrandesAtivos - 1); } };
+      res.on('finish', liberarUpload); res.on('close', liberarUpload);
+    }
     express.raw({ type: '*/*', limit: limiteBytes })(req, res, err => {
       if (err) {
         const grande = err.type === 'entity.too.large' || err.status === 413;
@@ -3296,9 +3360,11 @@ app.post('/webhook', async (req, res, next) => {
       await comTravaTelefone(tel, async () => {
         await garantirDecisoesWebhook();
         if (decisaoWebhookAntiga(chaveDecisao, tsMsg, msg.id)) return;
-        await registrarDecisaoWebhookPersistente(chaveDecisao, tsMsg, msg.id);
+        // Auditoria 01/01: aplica ANTES de registrar a decisao; se o
+        // banco falhar, a reentrega da Meta reaplica (nao perde o SAIR).
         if (ehOptout) await porListaNegra(tel, texto);
         else await tirarListaNegra(tel, 'tenho interesse');
+        await registrarDecisaoWebhookPersistente(chaveDecisao, tsMsg, msg.id);
       });
     } catch (e) { console.log('erro lista negra webhook (item ignorado)', e.message); }
   }
@@ -3451,7 +3517,7 @@ async function remover(tel){
 if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(evento){
  var dadosPush=evento.data||{};
  if(dadosPush.tipo!=='abrir-conversa-push')return;
- var telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
+ var telPush=String(dadosPush.telefone||'').replace(/[^0-9]/g,'');
  location.href='/?tel='+encodeURIComponent(telPush);
 });
 carregar();setInterval(function(){if(!document.hidden)carregar()},5000);document.addEventListener('visibilitychange',function(){if(!document.hidden)carregar()});
@@ -3696,6 +3762,11 @@ const SCRIPT_SINO = `<script>
     atualizarTitulo(lista);
     var novas = [];
     lista.forEach(function(c) {
+      if (c.arquivada || (typeof cacheArquivadas !== 'undefined' && cacheArquivadas[c.telefone]) ||
+          (typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada)) {
+        contagemCliente[c.telefone] = typeof c.qtdClienteNotificavel === 'number' ? c.qtdClienteNotificavel : (c.qtdCliente || 0);
+        return;
+      }
       var qtd = typeof c.qtdClienteNotificavel === 'number' ? c.qtdClienteNotificavel
         : typeof c.qtdCliente === 'number' ? c.qtdCliente
         : (Array.isArray(c.clienteTs) ? c.clienteTs.length : (c.ultimaClienteTs ? 1 : 0));
@@ -3712,6 +3783,7 @@ const SCRIPT_SINO = `<script>
     });
     if (!baselineFeita) { baselineFeita = true; return; }
     if (!novas.length || !notificacaoLigada()) return;
+    if (window.innerWidth <= 768) return; // celular: push do sistema avisa, sem toast sobre o composer
 
     var lidas = {};
     try { if (typeof lidasConversas === 'function') lidas = lidasConversas() || {}; } catch (e) {}
@@ -4070,15 +4142,24 @@ const SCRIPT_ALERTA2MIN = `<script>
     if (horas > 0) return horas + 'h' + doisDigitos(min) + ':' + doisDigitos(s);
     return doisDigitos(min) + ':' + doisDigitos(s);
   }
+  var lidasCache2min = null, lidasCache2minTs = 0;
+  function lidas2min() {
+    if (!lidasCache2min || Date.now() - lidasCache2minTs > 1000) {
+      try { lidasCache2min = (typeof lidasConversas !== 'undefined') ? (lidasConversas() || {}) : {}; }
+      catch (e) { lidasCache2min = {}; }
+      lidasCache2minTs = Date.now();
+    }
+    return lidasCache2min;
+  }
   function aguardando2min(c) {
     /* So mensagem REAL do cliente conta: reacao/sistema/nao-suportado
        nao abre cronometro (ultimaClienteTs do servidor ja exclui). */
     return !!c.ultimaClienteTs &&
       Date.now() - c.ultimaClienteTs >= 120000 &&
       (!c.ultimoAtendimentoTs || c.ultimoAtendimentoTs < c.ultimaClienteTs) &&
-      (typeof atual === 'undefined' || atual !== c.telefone) &&
+      !(typeof conversaVisivelNaTela === 'function' ? conversaVisivelNaTela(c.telefone) : (typeof atual !== 'undefined' && atual === c.telefone)) &&
       (c.vistoAteTs || 0) < c.ultimaClienteTs &&
-      (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultimaClienteTs) &&
+      ((lidas2min()[c.telefone] || 0) < c.ultimaClienteTs) &&
       !c.arquivada &&
       !(typeof cacheArquivadas !== 'undefined' && cacheArquivadas[c.telefone]) &&
       !(typeof cacheFechadas !== 'undefined' && cacheFechadas[c.telefone] && cacheFechadas[c.telefone].fechada);
@@ -4093,7 +4174,7 @@ const SCRIPT_ALERTA2MIN = `<script>
       var c = porTel[tel];
       // Mesma definicao de aguardando do botao/badge (conversaAguardando);
       // a conversa aberta na tela nao pinta nem conta cronometro.
-      var esperando = !!c && (typeof atual === 'undefined' || atual !== tel) &&
+      var esperando = !!c && !(typeof conversaVisivelNaTela === 'function' ? conversaVisivelNaTela(tel) : (typeof atual !== 'undefined' && atual === tel)) &&
         (typeof conversaAguardando === 'function' ? conversaAguardando(c) : aguardando2min(c) ||
           (!!c.ultimaClienteTs &&
           (!c.ultimoAtendimentoTs || c.ultimoAtendimentoTs < c.ultimaClienteTs) &&
@@ -4167,10 +4248,12 @@ const SCRIPT_FECHADA = `<script>
     if (typeof listaAtual === 'undefined' || typeof cacheFechadas === 'undefined') return;
     if ((typeof atual === 'undefined' || !atual) && !Object.keys(cacheFechadas).length) return;
     var mudou = false;
+    var lidasFechada = {};
+    try { if (typeof lidasConversas !== 'undefined') lidasFechada = lidasConversas() || {}; } catch (e) {}
     listaAtual.forEach(function(c) {
       var naoLida = c.ultima && c.ultima.de === 'cliente' &&
         (c.vistoAteTs || 0) < c.ultima.ts &&
-        (typeof lidasConversas === 'undefined' || (lidasConversas()[c.telefone] || 0) < c.ultima.ts);
+        ((lidasFechada[c.telefone] || 0) < c.ultima.ts);
       if (fechada(c.telefone) && naoLida) {
         var tarefaGuardada = cacheFechadas[c.telefone].tarefa || '';
         var quandoGuardado = cacheFechadas[c.telefone].quando || null;
@@ -4857,6 +4940,10 @@ async function salvarNoBancoInterno(telefone, nome, m) {
   // Mesmo objeto nunca tenta gravar duas vezes (push repetido/retry).
   if (m._gravacaoBancoIniciada) return true; // ja gravando/gravada neste objeto
   m._gravacaoBancoIniciada = true;
+  // Auditoria 01/01: sem wamid e sem idLocal, gera chave interna pra
+  // retry ambiguo nao duplicar a linha (ON CONFLICT precisa de chave).
+  if (!m.wamid && !m.idLocal)
+    m.idLocal = 'srv_' + require('crypto').randomBytes(8).toString('hex');
   const sqlCompleto = 'INSERT INTO mensagens (telefone, nome, de, texto, tipo, midia_id, ts, operador, wamid, status, erro_status, status_ts, reacao_operador, reacao_cliente, encaminhada, localizacao, modelo_info, id_local) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) ON CONFLICT DO NOTHING RETURNING id';
   const valoresCompletos = () => [telefone, nome, m.de, m.texto, m.tipo || null, m.midiaId || null, m.ts || Date.now(), m.operador || null,
     m.wamid || null, m.status || null, m.erroStatus || null, m.statusTs || null,
@@ -5261,7 +5348,7 @@ async function carregarBancoUmaVez() {
   for (const c of conversas.values()) for (const m of c.mensagens) {
     if (m.seq) jaNaMemoria.add('seq:' + Number(m.seq));
     if (m.wamid) jaNaMemoria.add('wamid:' + m.wamid);
-    if (m.idLocal) jaNaMemoria.add('idLocal:' + m.idLocal);
+    if (m.idLocal) jaNaMemoria.add('idLocal:' + c.telefone + '|' + m.idLocal);
   }
   let ultimoId = 0, totalLinhas = 0;
   for (;;) {
@@ -5276,10 +5363,10 @@ async function carregarBancoUmaVez() {
       for (const l of r.rows) {
         if ((l.id && jaNaMemoria.has('seq:' + Number(l.id))) ||
             (l.wamid && jaNaMemoria.has('wamid:' + l.wamid)) ||
-            (l.id_local && jaNaMemoria.has('idLocal:' + l.id_local))) continue;
+            (l.id_local && jaNaMemoria.has('idLocal:' + l.telefone + '|' + l.id_local))) continue;
         if (l.id) jaNaMemoria.add('seq:' + Number(l.id));
         if (l.wamid) jaNaMemoria.add('wamid:' + l.wamid);
-        if (l.id_local) jaNaMemoria.add('idLocal:' + l.id_local);
+        if (l.id_local) jaNaMemoria.add('idLocal:' + l.telefone + '|' + l.id_local);
         const conversa = pegarConversa(l.telefone, l.nome);
         conversa.mensagens.push({
           seq: l.id ? Number(l.id) : null,
@@ -6163,6 +6250,7 @@ async function importarContatosRota(req, res) {
     const idxSub11 = acharColuna(['sub_rua_mooca', 'sub_etiqueta_rua_mooca', 'sub11']);
     const idxSub11Indice = acharColuna(['sub_rua_mooca_indice', 'sub11_indice']);
     const idxOrigem = acharColuna(['origem']);
+    const idxSubsJson = acharColuna(['subs_json']);
     if (achouNome !== -1 || achouTel !== -1) {
       primeiraDados = 1;
       idxNome = achouNome !== -1 ? achouNome : (achouTel === 0 ? 1 : 0);
@@ -6178,8 +6266,22 @@ async function importarContatosRota(req, res) {
     const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao, limite) => {
       const maximo = limite === undefined ? 9 : limite;
       const n = Number(indiceBruto);
+      const alvoPre = semAcentoSrv(nomeBruto);
+      // Auditoria 01/01: nome presente vence o indice (CSV antigo:
+      // indice 0 era Cliente Novo, hoje e Mario Lopes). Nome antigo
+      // desconhecido nao etiqueta ninguem por engano.
+      if (alvoPre) {
+        const semNumeroPre = v => semAcentoSrv(v).replace(/^\d+\s*[-–.]\s*/, '');
+        for (let i = 0; i <= maximo; i++) {
+          const nomeAtualPre = (nomes && nomes[i]) || ((padrao || 'Etiqueta') + ' ' + (i + 1));
+          if (alvoPre === semAcentoSrv(nomeAtualPre) ||
+              semNumeroPre(alvoPre) === semNumeroPre(nomeAtualPre)) return i;
+        }
+        if (!/^(etiqueta|mario lopes|rua da mooca)\s*\d{0,2}$/.test(alvoPre) &&
+            !/^[0-9]$/.test(alvoPre)) return null;
+      }
       if (String(indiceBruto || '').trim() !== '' && Number.isInteger(n) && n >= 0 && n <= maximo) return n;
-      const alvo = semAcentoSrv(nomeBruto);
+      const alvo = alvoPre;
       if (!alvo) return null;
       const semNumero = v => semAcentoSrv(v).replace(/^\d+\s*[-–.]\s*/, '');
       for (let i = 0; i <= maximo; i++) {
@@ -6281,6 +6383,19 @@ async function importarContatosRota(req, res) {
           etiquetasAtuais.sub11[tel] = idxSb11;
           etiquetaPreenchida = true; preenchidos.push('sub-etiqueta Rua da Mooca');
         } else if (idxSb11 !== null && subsAtuaisTel[1] !== idxSb11) mantidos.push('sub-etiqueta Rua da Mooca');
+        const subsJsonArq = parseSubsEtiquetas(campo(idxSubsJson));
+        for (const kSub of Object.keys(subsJsonArq)) {
+          const idxSubJson = Number(kSub);
+          if (idxSubJson < etiquetasAtuais.nomes.length && subsAtuaisTel[idxSubJson] === undefined) {
+            subsAtuaisTel[idxSubJson] = subsJsonArq[kSub];
+            if (!etiquetasAtuais.subs) etiquetasAtuais.subs = {};
+            etiquetasAtuais.subs[tel] = subsAtuaisTel;
+            planejada.subs[idxSubJson] = subsJsonArq[kSub];
+            if (idxSubJson === 0) planejada.sub10 = subsJsonArq[kSub];
+            if (idxSubJson === 1) planejada.sub11 = subsJsonArq[kSub];
+            etiquetaPreenchida = true; preenchidos.push('sub-etiquetas');
+          }
+        }
         if (etiquetaPreenchida) etiquetasPlanejadas.set(tel, planejada);
       }
       const notaMantidos = mantidos.length
@@ -6306,16 +6421,17 @@ async function importarContatosRota(req, res) {
     }
     try {
       await gravarImportacaoContatosLote(planos, [...etiquetasPlanejadas.values()]);
-      for (const e of etiquetasPlanejadas.values())
-        if (e.etiqueta !== null) await registrarHistoricoEtiqueta(e.telefone, null, e.etiqueta);
     } catch (e) {
       // Tudo-ou-nada: relatorio claro de que NADA foi importado.
       return res.status(500).json({ ok: false, importados: 0, atualizados: 0,
         duplicados: relatorio.duplicados, ignorados: relatorio.ignorados,
         totalLinhas: relatorio.totalLinhas,
-        erro: 'Nao importei nada: o banco falhou no meio e a importacao inteira foi desfeita (' +
-          e.message + '). Confere a conexao e importa o arquivo de novo.' });
+        erro: erroRespostaPt(e, 'Não importei nada: o banco falhou no meio e a importação inteira foi desfeita. Confere a conexão e importa o arquivo de novo.') });
     }
+    // Historico depois do commit: falha aqui nao desfaz a importacao
+    // nem vira "nao importei nada" (registrarHistorico ja engole erro).
+    for (const e of etiquetasPlanejadas.values())
+      if (e.etiqueta !== null) await registrarHistoricoEtiqueta(e.telefone, null, e.etiqueta, 'importacao');
     relatorio.detalhesOmitidos = Math.max(0, relatorio.totalLinhas - relatorio.detalhes.length);
     res.json(relatorio);
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui importar.') }); }
@@ -6333,7 +6449,7 @@ app.get('/api/contatos/exportar.csv', async (req, res) => {
     // CSV voltar inteiro na importacao (sub-etiqueta incluida).
     const etiquetas = await lerEtiquetasExportacao();
     const linhasCsv = [['nome', 'telefone', 'etiqueta', 'etiqueta_indice',
-      'sub_etiqueta', 'sub_etiqueta_indice', 'sub_rua_mooca', 'sub_rua_mooca_indice',
+      'sub_etiqueta', 'sub_etiqueta_indice', 'sub_rua_mooca', 'sub_rua_mooca_indice', 'subs_json',
       'interesse', 'anotacoes',
       'origem', 'tem_conversa', 'ultima_mensagem'].join(';')];
     for (const contato of listaContatosMesclada()) {
@@ -6346,10 +6462,11 @@ app.get('/api/contatos/exportar.csv', async (req, res) => {
         celulaCsvExportar(contato.telefone),
         celulaCsvExportar(idx !== undefined ? (etiquetas.nomes[idx] || ('Etiqueta ' + (idx + 1))) : ''),
         idx !== undefined ? idx : '',
-        celulaCsvExportar(idxSub !== undefined ? (etiquetas.nomesSub[idxSub] || ('Mario Lopes ' + (idxSub + 1))) : ''),
+        celulaCsvExportar(idxSub !== undefined ? (etiquetas.nomesSub[idxSub] || ('Marcação ' + (idxSub + 1))) : ''),
         idxSub !== undefined ? idxSub : '',
-        celulaCsvExportar(idxSub11 !== undefined ? (etiquetas.nomesSub[idxSub11] || ('Mario Lopes ' + (idxSub11 + 1))) : ''),
+        celulaCsvExportar(idxSub11 !== undefined ? (etiquetas.nomesSub[idxSub11] || ('Marcação ' + (idxSub11 + 1))) : ''),
         idxSub11 !== undefined ? idxSub11 : '',
+        celulaCsvExportar(JSON.stringify((etiquetas.subs && etiquetas.subs[contato.telefone]) || {})),
         celulaCsvExportar(contato.interesse),
         celulaCsvExportar(contato.anotacoes),
         celulaCsvExportar(contato.origem),
@@ -6404,8 +6521,9 @@ function nomeEtiquetaNumerado(numero, nomeBruto, padrao) {
   return (numero + ' - ' + nome).slice(0, 30);
 }
 function normalizarNomesEtiquetasServidor(nomesBrutos) {
-  const nomes = (Array.isArray(nomesBrutos) ? nomesBrutos : [])
-    .slice(0, MAX_ETIQUETAS).map(n => String(n || '').slice(0, 30));
+  const brutosNomes = Array.isArray(nomesBrutos) ? nomesBrutos.slice(0, MAX_ETIQUETAS) : [];
+  const nomes = [];
+  for (let i = 0; i < brutosNomes.length; i++) nomes.push(String(brutosNomes[i] || '').slice(0, 30));
   while (nomes.length < 2) nomes.push('');
   if (!nomes[0].trim()) nomes[0] = '1 - Mario Lopes';
   if (!nomes[1].trim()) nomes[1] = '2 - Rua da Mooca';
@@ -6479,8 +6597,16 @@ function garantirEtiquetasBanco() {
       // ---- Migracao do sistema antigo (11 etiquetas) pro novo ----
       const cliente = banco.connect ? await banco.connect() : null;
       const q = cliente || banco;
+      let migracaoJaFeita = false;
       try {
         if (cliente) await q.query('BEGIN');
+        // Auditoria 01/01: trava entre instancias + rechecagem dentro
+        // da transacao (2a migracao apagaria Mario/Rua ja renumerados).
+        if (cliente) {
+          await q.query('SELECT pg_advisory_xact_lock(177301)');
+          const rv = await q.query("SELECT valor FROM config WHERE chave = 'etiquetasSistemaVersao'");
+          if (rv.rows.length && String(rv.rows[0].valor) === '2') migracaoJaFeita = true;
+        }
         const cAntiga = await q.query(
           "SELECT chave, valor FROM config WHERE chave IN ('nomesEtiquetas','nomesSub10')");
         let nomesAntigos = [], nomesSubAntigos = [];
@@ -6491,10 +6617,20 @@ function garantirEtiquetasBanco() {
           } catch (e) {}
         }
         if (!Array.isArray(nomesAntigos)) nomesAntigos = [];
-        const nomesNovos = [
-          nomeEtiquetaNumerado(1, nomesAntigos[9], 'Mario Lopes'),
-          nomeEtiquetaNumerado(2, nomesAntigos[10], 'Rua da Mooca')
-        ];
+        // Guarda: banco ja no sistema novo mas sem o marcador (backup
+        // antigo sem config de etiquetas sobre dados novos, ou banco
+        // vazio): nao renumera nada, so grava nomes/marcador.
+        if (!migracaoJaFeita && nomesAntigos.length < 9) {
+          const rMax = await q.query('SELECT COALESCE(MAX(etiqueta), -1) AS maxe FROM etiquetas_conversas');
+          if (Number(rMax.rows[0].maxe) <= 1) migracaoJaFeita = true;
+        }
+        const nomesNovos = migracaoJaFeita && nomesAntigos.length < 9
+          ? normalizarNomesEtiquetasServidor(nomesAntigos)
+          : [
+            nomeEtiquetaNumerado(1, nomesAntigos[9], 'Mario Lopes'),
+            nomeEtiquetaNumerado(2, nomesAntigos[10], 'Rua da Mooca')
+          ];
+        if (!migracaoJaFeita) {
         // Clientes: 10->1, 11->2, 1-9 sem etiqueta visivel (guardada).
         await q.query(
           'UPDATE etiquetas_conversas SET etiqueta_antiga = etiqueta, etiqueta = NULL ' +
@@ -6527,9 +6663,10 @@ function garantirEtiquetasBanco() {
           "WHERE publico_tipo = 'etiqueta' AND publico_valor IN ('0','1','2','3','4','5','6','7','8')");
         await q.query("UPDATE campanhas SET publico_valor = '0' WHERE publico_tipo = 'etiqueta' AND publico_valor = '9'");
         await q.query("UPDATE campanhas SET publico_valor = '1' WHERE publico_tipo = 'etiqueta' AND publico_valor = '10'");
+        } // fim if (!migracaoJaFeita): renumeracao
         await salvarConfigEtiquetasBanco(q, {
           nomes: nomesNovos,
-          cores: normalizarCoresEtiquetasServidor([], nomesNovos.length),
+          cores: normalizarCoresEtiquetasServidor(migracaoJaFeita ? cfg.cores : [], nomesNovos.length),
           nomesSub: (Array.isArray(nomesSubAntigos) ? nomesSubAntigos : [])
             .slice(0, 10).map(n => String(n || '').slice(0, 30))
         });
@@ -6541,7 +6678,7 @@ function garantirEtiquetasBanco() {
       // Campanhas ja carregadas na memoria acompanham a renumeracao,
       // pra nao gravarem o numero antigo de volta depois.
       try {
-        if (typeof campanhasMem !== 'undefined') {
+        if (!migracaoJaFeita && typeof campanhasMem !== 'undefined') {
           for (const c of campanhasMem.values()) {
             if (c.publicoTipo !== 'etiqueta') continue;
             if (String(c.publicoValor) === '9') c.publicoValor = '0';
@@ -6553,7 +6690,7 @@ function garantirEtiquetasBanco() {
           }
         }
       } catch (e) {}
-      console.log('etiquetas: migracao pro sistema novo feita (1=Mario Lopes, 2=Rua da Mooca)');
+      if (!migracaoJaFeita) console.log('etiquetas: migracao pro sistema novo feita (1=Mario Lopes, 2=Rua da Mooca)');
       return true;
     })().catch(e => { promessaEtiquetasBanco = null; throw e; });
   }
@@ -6591,6 +6728,11 @@ async function etiquetaExisteServidor(idx) {
 }
 app.post('/api/etiquetas/conversa', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a etiqueta NÃO foi salva. Tenta de novo daqui a pouco.', semBanco: true });
+  const telTrava = telefoneValidadoServidor((req.body || {}).telefone);
+  if (telTrava) return comTravaEstado('etiqueta:' + telTrava, () => rotaEtiquetaConversa(req, res));
+  return rotaEtiquetaConversa(req, res);
+});
+async function rotaEtiquetaConversa(req, res) {
   try { const t = telefoneValidadoServidor(req.body.telefone); if (!t) throw new Error('telefone invalido');
     const bruto = req.body.etiqueta;
     await garantirEtiquetasBanco();
@@ -6599,11 +6741,29 @@ app.post('/api/etiquetas/conversa', async (req, res) => {
       return res.status(400).json({ erro: 'Etiqueta inválida. Escolhe uma das etiquetas da lista; nada foi apagado.' });
     const rAntes = await banco.query('SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [t]);
     const etiquetaAntes = rAntes.rows.length ? indiceValido(rAntes.rows[0].etiqueta) : null;
-    await banco.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, indiceValido(bruto)]);
-    await registrarHistoricoEtiqueta(t, etiquetaAntes, indiceValido(bruto));
+    const etiquetaNova = indiceValido(bruto);
+    // Auditoria 01/01: etiqueta + historico na mesma transacao.
+    await garantirHistoricoEtiquetas();
+    const clienteTx = banco.connect ? await banco.connect() : null;
+    const qTx = clienteTx || banco;
+    try {
+      if (clienteTx) await qTx.query('BEGIN');
+      await qTx.query('INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2', [t, etiquetaNova]);
+      if (etiquetaAntes !== etiquetaNova)
+        await qTx.query('INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ($1,$2,$3,$4)',
+          [t, etiquetaAntes, etiquetaNova, Date.now()]);
+      if (clienteTx) await qTx.query('COMMIT');
+    } catch (eTx) {
+      if (clienteTx) { try { await qTx.query('ROLLBACK'); } catch (e2) {} }
+      throw eTx;
+    } finally { if (clienteTx && clienteTx.release) clienteTx.release(); }
     res.json({ ok: true }); } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
-});
-async function salvarSubEtiquetaServidor(telefone, idxEtiqueta, subBruta) {
+}
+function salvarSubEtiquetaServidor(telefone, idxEtiqueta, subBruta) {
+  return comTravaEstado('etiqueta:' + telefone,
+    () => salvarSubEtiquetaServidorInterno(telefone, idxEtiqueta, subBruta));
+}
+async function salvarSubEtiquetaServidorInterno(telefone, idxEtiqueta, subBruta) {
   const r = await banco.query('SELECT subs, sub10, sub11 FROM etiquetas_conversas WHERE telefone = $1', [telefone]);
   const subs = r.rows.length ? parseSubsEtiquetas(r.rows[0].subs) : {};
   if (r.rows.length) {
@@ -6649,17 +6809,19 @@ function garantirHistoricoEtiquetas() {
     promessaHistoricoEtiquetas = (async () => {
       await banco.query('CREATE TABLE IF NOT EXISTS etiquetas_historico (id BIGSERIAL PRIMARY KEY, telefone TEXT, de INT, para INT, ts BIGINT)');
       await banco.query('CREATE INDEX IF NOT EXISTS etiquetas_historico_ts_idx ON etiquetas_historico (ts)');
+      await banco.query('ALTER TABLE etiquetas_historico ADD COLUMN IF NOT EXISTS origem TEXT');
+      await banco.query('CREATE INDEX IF NOT EXISTS etiquetas_historico_tel_ts_idx ON etiquetas_historico (telefone, ts)');
       return true;
     })().catch(e => { promessaHistoricoEtiquetas = null; throw e; });
   }
   return promessaHistoricoEtiquetas;
 }
-async function registrarHistoricoEtiqueta(telefone, de, para) {
+async function registrarHistoricoEtiqueta(telefone, de, para, origem) {
   if (!banco || de === para) return;
   try {
     await garantirHistoricoEtiquetas();
-    await banco.query('INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ($1,$2,$3,$4)',
-      [telefone, de, para, Date.now()]);
+    await banco.query('INSERT INTO etiquetas_historico (telefone, de, para, ts, origem) VALUES ($1,$2,$3,$4,$5)',
+      [telefone, de, para, Date.now(), origem || 'painel']);
   } catch (e) { console.error('historico de etiqueta nao gravado:', e.message); }
 }
 // Dia no fuso de Sao Paulo (UTC-3, sem horario de verao desde 2019).
@@ -6684,7 +6846,8 @@ app.get('/api/etiquetas/historico', async (req, res) => {
   try {
     await garantirEtiquetasBanco();
     await garantirHistoricoEtiquetas();
-    const totalEtiquetasGrafico = (await lerConfigEtiquetasBanco()).nomes.length;
+    const cfgGrafico = await lerConfigEtiquetasBanco();
+    const totalEtiquetasGrafico = cfgGrafico.nomes.length;
     const hoje = diaSaoPauloGrafico(Date.now());
     let fim = diaValidoGrafico(req.query.fim) ? req.query.fim : hoje;
     if (fim > hoje) fim = hoje;
@@ -6704,10 +6867,20 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     // Estado atual das etiquetas + mudancas do periodo pra tras:
     // desfazendo as trocas dia a dia, sai a contagem de cada dia.
     const rAtual = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
+    // Auditoria 01/01: mesma base do triangulo/kanban — so conversa
+    // existente e nao arquivada, telefone normalizado sem duplicar.
+    const arquivadasGrafico = await mapaArquivadasRelatorio(false).catch(() => ({}));
+    const telsAtivosGrafico = new Set();
+    for (const telConv of conversas.keys()) {
+      const telNorm = String(telConv).replace(/\D/g, '');
+      if (/^\d{10,15}$/.test(telNorm) && !arquivadasGrafico[telNorm]) telsAtivosGrafico.add(telNorm);
+    }
     const estado = new Map();
     for (const l of rAtual.rows) {
+      const telNorm = String(l.telefone || '').replace(/\D/g, '');
       const idx = indiceValido(l.etiqueta);
-      if (idx !== null && idx < totalEtiquetasGrafico) estado.set(String(l.telefone), idx);
+      if (telsAtivosGrafico.has(telNorm) && idx !== null && idx < totalEtiquetasGrafico)
+        estado.set(telNorm, idx);
     }
     const rHist = await banco.query(
       'SELECT telefone, de, para, ts FROM etiquetas_historico WHERE ts >= $1 ORDER BY ts DESC, id DESC',
@@ -6723,7 +6896,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     // Leads novos por dia: primeira mensagem registrada da conversa.
     const entradasPorDia = {};
     let entradasAnterior = 0;
-    for (const c of conversas.values()) {
+    for (const [telConvResumo, c] of conversas.entries()) {
       let primeira = null;
       for (const m of c.mensagens) {
         const ts = Number(m.ts) || 0;
@@ -6736,16 +6909,25 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     }
     const evolucoesAnterior = new Array(totalEtiquetasGrafico).fill(0);
     const rHistAnterior = await banco.query(
-      'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
+      'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
       [inicioAnteriorTs, inicioTs]);
+    const evolucoesAnteriorVistas = new Set();
     for (const m of rHistAnterior.rows) {
       const para = indiceValido(m.para);
-      if (para !== null && para < totalEtiquetasGrafico) evolucoesAnterior[para]++;
+      const telNorm = String(m.telefone || '').replace(/\D/g, '');
+      const chaveEvo = telNorm + '|' + para;
+      if (telsAtivosGrafico.has(telNorm) && para !== null &&
+          para < totalEtiquetasGrafico && !evolucoesAnteriorVistas.has(chaveEvo)) {
+        evolucoesAnteriorVistas.add(chaveEvo); evolucoesAnterior[para]++;
+      }
     }
     const evolucoes = new Array(totalEtiquetasGrafico).fill(0);
     const dias = new Array(totalDias);
     let ptr = 0;
-    const mudancas = rHist.rows;
+    const mudancas = rHist.rows.map(m => Object.assign({}, m,
+      { telefone: String(m.telefone || '').replace(/\D/g, '') }))
+      .filter(m => telsAtivosGrafico.has(m.telefone));
+    const evolucoesVistas = new Set();
     // Desfaz trocas posteriores ao periodo (estado no fim do periodo).
     while (ptr < mudancas.length && Number(mudancas[ptr].ts) >= fimTsExclusivo) {
       const m = mudancas[ptr++];
@@ -6766,34 +6948,40 @@ app.get('/api/etiquetas/historico', async (req, res) => {
       while (ptr < mudancas.length && Number(mudancas[ptr].ts) >= diaTs) {
         const m = mudancas[ptr++];
         const para = indiceValido(m.para);
-        if (para !== null && para < totalEtiquetasGrafico) evolucoes[para]++;
+        const chaveEvo = m.telefone + '|' + para;
+        if (para !== null && para < totalEtiquetasGrafico && !evolucoesVistas.has(chaveEvo)) {
+          evolucoesVistas.add(chaveEvo); evolucoes[para]++;
+        }
         const de = indiceValido(m.de);
         if (de === null || de >= totalEtiquetasGrafico) estado.delete(String(m.telefone));
         else estado.set(String(m.telefone), de);
       }
     }
-    res.json({ ok: true, inicio: inicio, fim: fim, dias: dias,
+    res.json({ ok: true, inicio: inicio, fim: fim, dias: dias, nomes: cfgGrafico.nomes,
       evolucoes: evolucoes,
       entradasTotal: dias.reduce((soma, d) => soma + d.entradas, 0),
       comparacao: { inicioAnterior: inicioAnterior, fimAnterior: fimAnterior,
         entradasAnterior: entradasAnterior,
         evolucoesAnterior: evolucoesAnterior,
-        evolucoesAnteriorTotal: evolucoesAnterior.reduce((s, v) => s + v, 0) },
+        evolucoesAnteriorTotal: evolucoesAnterior.reduce((s, v) => s + v, 0),
+        semBaseAnterior: !historicoDesde || inicioAnterior < primeiroDiaHistorico },
       historicoDesde: historicoDesde });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o gráfico de etiquetas.') }); }
 });
 function normNomeEtiquetaServidor(v) {
   // Sem o numero da frente: "3 - Viverde" e "viverde" sao o mesmo nome.
   return String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .trim().toLowerCase().replace(/^\d+\s*[-–.]\s*/, '');
+    .trim().toLowerCase().replace(/^\d+\s*[-–.]\s*/, '')
+    .replace(/\s+/g, ' ').replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
 }
-app.post('/api/etiquetas/nomes', async (req, res) => {
+app.post('/api/etiquetas/nomes', (req, res) => comTravaEstado('etiquetas-config', () => rotaNomesEtiquetas(req, res)));
+async function rotaNomesEtiquetas(req, res) {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: os nomes das etiquetas NÃO foram salvos. Tenta de novo daqui a pouco.', semBanco: true });
   try {
     await garantirEtiquetasBanco();
     const cfg = await lerConfigEtiquetasBanco();
     const nomesBrutos = (Array.isArray(req.body.nomes) ? req.body.nomes : [])
-      .slice(0, MAX_ETIQUETAS).map(n => String(n).slice(0, 30));
+      .slice(0, MAX_ETIQUETAS).map(n => String(n || '').slice(0, 30));
     // Pagina antiga mandando menos nomes nao apaga etiqueta criada
     // depois: o que nao veio continua como esta.
     const nomes = cfg.nomes.slice();
@@ -6808,15 +6996,19 @@ app.post('/api/etiquetas/nomes', async (req, res) => {
     }
     const coresBrutas = Array.isArray(req.body.cores) ? req.body.cores : cfg.cores;
     const nomesSub = (Array.isArray(req.body.nomesSub) && req.body.nomesSub.length
-      ? req.body.nomesSub : cfg.nomesSub).slice(0, 10).map(n => String(n).slice(0, 30));
+      ? req.body.nomesSub : cfg.nomesSub).slice(0, 10).map(n => String(n || '').slice(0, 30));
     const cfgNova = { nomes: nomesFinais,
       cores: normalizarCoresEtiquetasServidor(coresBrutas, nomesFinais.length),
       nomesSub };
     await salvarConfigEtiquetasBanco(null, cfgNova);
     res.json({ ok: true, nomes: cfgNova.nomes, cores: cfgNova.cores, nomesSub });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os nomes das etiquetas.') }); }
-});
-app.post('/api/etiquetas/adicionar', async (req, res) => {
+}
+app.post('/api/etiquetas/adicionar', (req, res) => comTravaEstado('etiquetas-config', () => rotaAdicionarEtiqueta(req, res)));
+async function rotaAdicionarEtiqueta(req, res) {
+  const digitadoPre = String((req.body && req.body.nome) || '').trim().slice(0, 30);
+  if (!digitadoPre || !digitadoPre.replace(/^\d+\s*[-–.]\s*/, '').trim())
+    return res.status(400).json({ erro: 'Nome vazio: escreve um nome pra etiqueta nova.' });
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: a etiqueta NÃO foi criada. Tenta de novo daqui a pouco.', semBanco: true });
   try {
     await garantirEtiquetasBanco();
@@ -6825,9 +7017,9 @@ app.post('/api/etiquetas/adicionar', async (req, res) => {
       return res.status(400).json({ erro: 'Chegou no limite de ' + MAX_ETIQUETAS + ' etiquetas.' });
     const indice = cfg.nomes.length;
     const digitado = String((req.body && req.body.nome) || '').trim().slice(0, 30);
-    const nome = digitado
-      ? nomeEtiquetaNumerado(indice + 1, digitado, 'Nova etiqueta')
-      : (indice + 1) + ' - Nova etiqueta';
+    if (!digitado || !digitado.replace(/^\d+\s*[-–.]\s*/, '').trim())
+      return res.status(400).json({ erro: 'Nome vazio: escreve um nome pra etiqueta nova.' });
+    const nome = nomeEtiquetaNumerado(indice + 1, digitado, 'Nova etiqueta');
     if (cfg.nomes.some(n => normNomeEtiquetaServidor(n) === normNomeEtiquetaServidor(nome)))
       return res.status(400).json({ erro: 'Já tem uma etiqueta com esse nome. Escolhe outro.' });
     const corDigitada = String((req.body && req.body.cor) || '');
@@ -6841,7 +7033,7 @@ app.post('/api/etiquetas/adicionar', async (req, res) => {
     res.json({ ok: true, indice, nome, cor: cfg.cores[indice],
       nomes: cfg.nomes, cores: cfg.cores, nomesSub: cfg.nomesSub });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui criar a etiqueta.') }); }
-});
+}
 async function rotaRenomearEtiqueta(req, res, idxFixo) {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: o nome da etiqueta NÃO foi salvo. Tenta de novo daqui a pouco.', semBanco: true });
   try {
@@ -6861,9 +7053,9 @@ async function rotaRenomearEtiqueta(req, res, idxFixo) {
     res.json({ ok: true, indice: idx, nome, nomes: cfg.nomes, cores: cfg.cores });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui renomear a etiqueta.') }); }
 }
-app.post('/api/etiquetas/renomear', (req, res) => rotaRenomearEtiqueta(req, res, null));
+app.post('/api/etiquetas/renomear', (req, res) => comTravaEstado('etiquetas-config', () => rotaRenomearEtiqueta(req, res, null)));
 // Rota antiga do lapis da Rua da Mooca: agora ela e a etiqueta 2.
-app.post('/api/etiquetas/renomear-rua-mooca', (req, res) => rotaRenomearEtiqueta(req, res, 1));
+app.post('/api/etiquetas/renomear-rua-mooca', (req, res) => comTravaEstado('etiquetas-config', () => rotaRenomearEtiqueta(req, res, 1)));
 app.post('/api/etiquetas/importar', async (req, res) => {
   if (!banco) return res.status(503).json({ erro: 'Sem banco de dados agora: as etiquetas NÃO foram importadas. Tenta de novo daqui a pouco.', semBanco: true });
   try {
@@ -6899,7 +7091,7 @@ app.post('/api/etiquetas/importar', async (req, res) => {
     }
     const linhasEtiquetas = [...validos.entries()];
     const nomesSub = (Array.isArray(req.body.nomesSub) ? req.body.nomesSub : [])
-      .slice(0, 10).map(n => String(n).slice(0, 30));
+      .slice(0, 10).map(n => String(n || '').slice(0, 30));
     const clienteEtiquetas = await banco.connect();
     try {
       await clienteEtiquetas.query('BEGIN');
@@ -6950,7 +7142,9 @@ app.post('/api/etiquetas/importar', async (req, res) => {
           lugaresHist.push('($' + (j * 4 + 1) + ',$' + (j * 4 + 2) + ',$' + (j * 4 + 3) + ',$' + (j * 4 + 4) + ')');
           valoresHist.push(...linha);
         });
-        await clienteEtiquetas.query('INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ' + lugaresHist.join(','), valoresHist);
+        await clienteEtiquetas.query('ALTER TABLE etiquetas_historico ADD COLUMN IF NOT EXISTS origem TEXT');
+        await clienteEtiquetas.query('INSERT INTO etiquetas_historico (telefone, de, para, ts, origem) VALUES ' +
+          loteHist.map((_, j) => '($' + (j * 4 + 1) + ',$' + (j * 4 + 2) + ',$' + (j * 4 + 3) + ',$' + (j * 4 + 4) + ",'importacao')").join(','), valoresHist);
       }
       if (nomesSub.length && !cfg.nomesSub.length)
         await clienteEtiquetas.query("INSERT INTO config (chave, valor) VALUES ('nomesSub10',$1) ON CONFLICT (chave) DO NOTHING", [JSON.stringify(nomesSub)]);
@@ -8044,6 +8238,13 @@ async function salvarDestinatariosSeguroLote(lista) {
   if (!banco) { for (const d of pendentes) { d.registroPendente = false; d.erroRegistro = null; } return true; }
   try {
     if (!campanhasCarregando) await garantirCampanhas();
+    // Auditoria 01/01: lote passa pela MESMA serializacao por
+    // destinatario do salvamento individual, relendo o estado atual
+    // do objeto na hora de gravar (foto velha nao regride o banco).
+    await Promise.all(pendentes.map(d =>
+      serializarSalvarCampanha('dest:' + d.id, () => salvarDestinatarioCampanhaInterno(d))));
+    for (const d of pendentes) { d.registroPendente = false; d.erroRegistro = null; }
+    return true;
     for (let i = 0; i < pendentes.length; i += 400) {
       const lote = pendentes.slice(i, i + 400);
       const valores = [], lugares = [];
@@ -8115,16 +8316,12 @@ async function mapaEtiquetasCampanha() {
   try {
     await garantirEtiquetasBanco();
     const r = await banco.query('SELECT telefone, etiqueta FROM etiquetas_conversas');
-    for (const l of r.rows) if (l.etiqueta !== null && l.etiqueta !== undefined) mapa[l.telefone] = Number(l.etiqueta);
-    const c = await banco.query("SELECT valor FROM config WHERE chave = 'nomesEtiquetas'");
-    if (c.rows.length) {
-      try { nomes.push(...normalizarNomesEtiquetasServidor(JSON.parse(c.rows[0].valor))); }
-      catch (e) {
-        console.log('campanhas: nomes de etiquetas ilegiveis no banco', e.message);
-        return { mapa: mapa, nomes: nomes,
-          aviso: 'Os nomes das etiquetas estão ilegíveis no banco; conferi o público pelo número da etiqueta. Confere os nomes na tela de etiquetas.' };
-      }
+    for (const l of r.rows) {
+      const telMapa = String(l.telefone || '').replace(/\D/g, '');
+      const idxMapa = indiceValido(l.etiqueta);
+      if (/^\d{10,15}$/.test(telMapa) && idxMapa !== null) mapa[telMapa] = idxMapa;
     }
+    nomes.push(...(await lerConfigEtiquetasBanco()).nomes);
   } catch (e) {
     console.log('campanhas: erro lendo etiquetas', e.message);
     const erro = new Error('Não consegui ler as etiquetas do banco agora, então não montei o público da campanha pra não mostrar ninguém por engano. Tenta de novo daqui a pouco.');
@@ -8153,10 +8350,10 @@ async function resolverPublicoCampanha(tipo, valor) {
   let filtrados = contatos, descricao = 'Todos os contatos do painel';
   let avisoEtiquetas = '';
   if (tipo === 'etiqueta') {
-    const idx = Number(valor);
+    const idx = indiceValido(valor);
     const { mapa, nomes, aviso } = await mapaEtiquetasCampanha();
     avisoEtiquetas = aviso || '';
-    if (!Number.isInteger(idx) || idx < 0 || idx >= nomes.length) { descricao = 'Etiqueta antiga removida (sem público)'; filtrados = []; }
+    if (idx === null || idx >= nomes.length) { descricao = 'Etiqueta antiga removida (sem público)'; filtrados = []; }
     else { descricao = 'Etiqueta "' + nomes[idx] + '"'; filtrados = contatos.filter(c => mapa[c.telefone] === idx); }
   } else if (tipo === 'interesse') {
     const busca = semAcentoMinusculo(valor);
@@ -8247,9 +8444,13 @@ const ERROS_CONTA_CAMPANHA = [131042, 131031, 190, 368,
   // (131005), registro do numero (131045/133010), generico (135000).
   132005, 132012, 131009, 132000, 131008, 132007,
   131052, 131053, 100, 131051, 131005, 131045, 133010, 135000];
-function erroSistemicoCampanha(e) {
+function erroSistemicoCampanha(e, campanha) {
   const codigo = Number(e && e.codigoMeta) || 0;
   if (ERROS_CONTA_CAMPANHA.includes(codigo)) return true;
+  // Auditoria 01/01: palpite por regex so pausa na primeira falha da
+  // campanha; depois vira falha individual (nao trava no mesmo cliente).
+  if (campanha && campanha.destinatarios &&
+      campanha.destinatarios.some(d => d.status === 'falha')) return false;
   // Fora da lista conhecida, mas com cara de modelo/midia/parametro:
   // pausa igual (primeira falha) em vez de falhar pra todo mundo.
   const detalhe = String((e && e.detalheMeta) || (e && e.message) || '');
@@ -8409,7 +8610,7 @@ async function enviarCampanhaInterno(c) {
         console.log('campanha pausada por envio incerto:', c.id, d.telefone);
         return;
       }
-      if (erroSistemicoCampanha(e)) {
+      if (erroSistemicoCampanha(e, c)) {
         // Erro sistemico/conta: pausa a campanha e devolve o
         // destinatario pra fila, sem marcar falha pra todos. Se o
         // operador CANCELOU no meio, nao ressuscita: vira cancelado.
@@ -8654,14 +8855,18 @@ async function registrarRespostaCampanha(telefone, texto, tsMsg, idMsg) {
       await garantirDecisoesWebhook();
       const chaveOptout = 'campanha:' + tel;
       if (decisaoWebhookAntiga(chaveOptout, tsMsg, idMsg)) return;
-      await registrarDecisaoWebhookPersistente(chaveOptout, tsMsg, idMsg);
+      // Auditoria 01/01: aplica antes de registrar a decisao.
       if (ehOptout) {
+        let falhouAplicar = false;
         try { await registrarOptoutCampanha(tel, texto, 'resposta do cliente'); }
-        catch (e) { console.log('campanhas: opt-out vale em memoria, banco falhou', e.message); }
+        catch (e) { falhouAplicar = true; console.log('campanhas: opt-out vale em memoria, banco falhou', e.message); }
         if (!decisaoWebhookAntiga('lista:' + tel, tsMsg, idMsg)) {
-          await registrarDecisaoWebhookPersistente('lista:' + tel, tsMsg, idMsg);
-          try { await porListaNegra(tel, 'opt-out: ' + texto); } catch (e) {}
+          try { await porListaNegra(tel, 'opt-out: ' + texto);
+            await registrarDecisaoWebhookPersistente('lista:' + tel, tsMsg, idMsg);
+          } catch (e) { falhouAplicar = true; }
         }
+        if (!falhouAplicar)
+          await registrarDecisaoWebhookPersistente(chaveOptout, tsMsg, idMsg);
       } else {
         // Interesse claro MAIS NOVO que o SAIR tira do descadastro
         // (decisao mais nova vence). "Oi" qualquer continua nao tirando.
@@ -8672,7 +8877,9 @@ async function registrarRespostaCampanha(telefone, texto, tsMsg, idMsg) {
             catch (e) { tirou = false; console.log('campanhas: interesse nao confirmou saida do descadastro no banco', e.message); }
           }
           if (tirou) optoutMem.delete(tel);
+          if (!tirou) return; // reentrega tenta de novo
         }
+        await registrarDecisaoWebhookPersistente(chaveOptout, tsMsg, idMsg);
       }
     });
   }
@@ -9835,6 +10042,7 @@ app.get('/api/relatorios/exportar.csv', async (req, res) => {
     linha([]);
     linha(['base', 'conversas', 'mensagens', 'sem_banco']);
     linha(['base', rel.base.conversas, rel.base.mensagens, rel.base.semBanco ? 'sim' : 'nao']);
+    for (const avisoRel of (rel.avisos || [])) linha(['aviso', celulaCsvExportar(avisoRel)]);
     linha([]);
     linha(['resumo', 'metrica', 'valor']);
     const metrica = (nome, valor) => linha(['resumo', celulaCsvExportar(nome), numeroCsvRelatorio(valor)]);
@@ -9949,8 +10157,25 @@ app.get('/webhook', (req, res) => {
   if (ok) return res.status(200).send(req.query['hub.challenge']);
   res.sendStatus(403);
 });
-app.post('/webhook', (req, res) => {
+app.post('/webhook', async (req, res) => {
   res.sendStatus(200);
+  // Auditoria 01/01: dedupe tambem no banco (reentrega antiga apos
+  // restart/poda da memoria nao duplica bolha/push nem reabre fechada).
+  try {
+    if (banco) {
+      const idsWebhook = [];
+      for (const value of valoresWebhook(req))
+        for (const msg of listaWebhook(value.messages))
+          if (msg && msg.type !== 'reaction' && msg.id &&
+              !mensagensPorWamid.has(String(msg.id).slice(0, 200)))
+            idsWebhook.push(String(msg.id).slice(0, 200));
+      if (idsWebhook.length) {
+        const rVistos = await banco.query(
+          'SELECT wamid FROM mensagens WHERE wamid = ANY($1)', [idsWebhook]);
+        for (const l of rVistos.rows) if (l.wamid) wamidsJaVistosRestauracao.add(String(l.wamid));
+      }
+    }
+  } catch (e) { console.log('webhook: dedupe no banco falhou, segue com memoria', e.message); }
   // Lote A: try/catch POR MENSAGEM: uma malformada nao derruba o resto
   // do lote. No fim, avisa o robo que o registro final (e o opt-out de
   // campanha, que roda antes daqui na cadeia) terminou: so entao o
@@ -10057,7 +10282,7 @@ app.post('/webhook', (req, res) => {
       conversa.mensagens.push({ de: 'cliente', texto: String(texto || '').slice(0, 8192), tipo: msg.type, midiaId, localizacao, ts: tsCliente, wamid: msg.id || null });
       // Push so pra mensagem de verdade: aviso de sistema, tipo nao
       // suportado e opt-out (SAIR/para de mandar...) nao apitam.
-      const ehAvisoSistema = ['system', 'unsupported', 'unknown'].includes(msg.type);
+      const ehAvisoSistema = ['system', 'unsupported', 'unknown', 'request_welcome'].includes(msg.type);
       if (!ehAvisoSistema && !ehOptoutCampanha(texto))
         acompanharFundo(notificarPushCliente({ id: msg.id, telefone: telCliente,
           nome: (contato && contato.profile && contato.profile.name) || conversa.nome, texto, tipo: msg.type }));
@@ -13049,7 +13274,7 @@ function linkBaixarMidia(m){
   var data='';
   try{var partesData={};new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d).forEach(function(p){partesData[p.type]=p.value});data=partesData.year+'-'+partesData.month+'-'+partesData.day}catch(e){data=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
   var nomes={image:'foto-cliente-'+data,video:'video-cliente-'+data,audio:'audio-cliente-'+data,sticker:'figurinha-'+data};
-  var nome=nomes[m.tipo]||String(m.texto||'documento').replace(/^📄\s*/,'').trim()||'documento';
+  var nome=nomes[m.tipo]||String(m.texto||'documento').replace(/^📄 */,'').trim()||'documento';
   return '<a class="baixarMidia" href="/api/midia/'+encodeURIComponent(m.midiaId)+'?baixar=1&nome='+encodeURIComponent(nome)+'" download>⬇ Baixar</a>';
 }
 function conteudoModeloBalao(m){
@@ -13331,7 +13556,7 @@ async function abrirEncaminharReal(){
     if(c.telefone===encaminharAlvo.origem)return false; // nao encaminha pra propria origem
     if(c.arquivada)return false;
     try{if(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone])return false}catch(e){}
-    try{if(typeof cacheFechadas!=='undefined'&&cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)c.__fechadaEnc=true}catch(e){}
+    try{c.__fechadaEnc=!!(typeof cacheFechadas!=='undefined'&&cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)}catch(e){c.__fechadaEnc=false}
     try{if(typeof cacheFechadasFunil!=='undefined'&&cacheFechadasFunil[c.telefone]&&cacheFechadasFunil[c.telefone].fechada)c.__fechadaEnc=true}catch(e){}
     return true});
   const modal=document.createElement('div');modal.id='modalEncaminhar';
@@ -13716,16 +13941,16 @@ function subEtiquetaFunil(tel,idx){if(idx===undefined)idx=cacheMapaFunil[tel];if
 function definirSubFunil(tel,idx,v){if(!cacheSubsFunil[tel])cacheSubsFunil[tel]={};if(v===undefined||v===null)delete cacheSubsFunil[tel][idx];else cacheSubsFunil[tel][idx]=v;if(idx===0){if(v===undefined||v===null)delete cacheSubFunil[tel];else cacheSubFunil[tel]=v}if(idx===1){if(v===undefined||v===null)delete cacheSub11Funil[tel];else cacheSub11Funil[tel]=v}}
 function salvarEtiquetasLocaisFunil(){try{localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomesFunil));localStorage.setItem('coresEtiquetas',JSON.stringify(cacheCoresFunil));localStorage.setItem('sub10Conversas',JSON.stringify(cacheSubFunil));localStorage.setItem('sub11Conversas',JSON.stringify(cacheSub11Funil));localStorage.setItem('subsEtiquetas',JSON.stringify(cacheSubsFunil));localStorage.setItem('nomesSub10',JSON.stringify(cacheNomesSubFunil));localStorage.setItem('etiquetasSistemaVersao','2')}catch(e){}}
 (function migrarEtiquetasLocaisFunil(){try{if(localStorage.getItem('etiquetasSistemaVersao')==='2'){sincronizarCoresEtiquetasFunil();return}
-const antigo=cacheNomesFunil.length>=9||cacheNomesFunil[9]||cacheNomesFunil[10];
+const antigo=cacheNomesFunil.length>=9||cacheNomesFunil[9]||cacheNomesFunil[10]||Object.values(cacheMapaFunil).some(function(v){return Number(v)===9||Number(v)===10});
 if(antigo){const semNumero=function(n,padrao){const t=String(n||'').replace(/^[0-9]+[ ]*[-.][ ]*/,'').trim();return t||padrao};
 cacheNomesFunil=['1 - '+semNumero(cacheNomesFunil[9],'Mario Lopes'),'2 - '+semNumero(cacheNomesFunil[10],'Rua da Mooca')];
-const mapaNovo={};Object.keys(cacheMapaFunil).forEach(function(tel){if(cacheMapaFunil[tel]===9)mapaNovo[tel]=0;else if(cacheMapaFunil[tel]===10)mapaNovo[tel]=1});
+const mapaNovo={};Object.keys(cacheMapaFunil).forEach(function(tel){if(Number(cacheMapaFunil[tel])===9)mapaNovo[tel]=0;else if(Number(cacheMapaFunil[tel])===10)mapaNovo[tel]=1});
 cacheMapaFunil=mapaNovo;cacheSubsFunil={};
 Object.keys(cacheSubFunil).forEach(function(tel){if(!cacheSubsFunil[tel])cacheSubsFunil[tel]={};cacheSubsFunil[tel][0]=cacheSubFunil[tel]});
 Object.keys(cacheSub11Funil).forEach(function(tel){if(!cacheSubsFunil[tel])cacheSubsFunil[tel]={};cacheSubsFunil[tel][1]=cacheSub11Funil[tel]});
 cacheCoresFunil=PALETA_ETIQUETAS.slice(0,2)}
 sincronizarCoresEtiquetasFunil();salvarEtiquetasLocaisFunil()}catch(e){}})();
-function nomesSub10Funil(){return CORES.map(function(_,i){return cacheNomesSubFunil[i]||('Mario Lopes '+(i+1))})}
+function nomesSub10Funil(){return CORES.map(function(_,i){return cacheNomesSubFunil[i]||('Marcação '+(i+1))})}
 let cacheArquivadasFunil=lerLocal('arquivadasConversas','{}');
 function arquivadasConversas(){return cacheArquivadasFunil}
 let ultimaSyncArquivadasFunil=0,ultimaSyncEtiquetasFunil=0;
@@ -13745,7 +13970,7 @@ const agora=Date.now();
 if(!forcar&&agora-ultimaSyncEtiquetasFunil<30000)return;
 ultimaSyncEtiquetasFunil=agora;
 try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-if(Object.keys(d.mapa||{}).length||(d.nomes||[]).length||Object.keys(d.sub||{}).length||Object.keys(d.sub11||{}).length||Object.keys(d.subs||{}).length||(d.nomesSub||[]).length){
+if(Object.keys(d.mapa||{}).length||Object.keys(d.sub||{}).length||Object.keys(d.sub11||{}).length||Object.keys(d.subs||{}).length||(d.nomes||[]).length>2){
 const antesEtiquetas=JSON.stringify(cacheMapaFunil)+'|'+JSON.stringify(cacheNomesFunil)+'|'+JSON.stringify(cacheCoresFunil)+'|'+JSON.stringify(cacheSubsFunil)+'|'+JSON.stringify(cacheNomesSubFunil);
 cacheMapaFunil=d.mapa||{};if((d.nomes||[]).length)cacheNomesFunil=d.nomes;if((d.cores||[]).length)cacheCoresFunil=d.cores;
 cacheSubFunil=d.sub||{};cacheSub11Funil=d.sub11||{};cacheSubsFunil=d.subs||{};if((d.nomesSub||[]).length)cacheNomesSubFunil=d.nomesSub;
@@ -13875,10 +14100,19 @@ const alvo=ancora.tel?cx.querySelector('.cartao[data-tel="'+ancora.tel+'"]'):nul
 cx.scrollTop=alvo?Math.max(0,alvo.offsetTop+ancora.delta):ancora.scrollTop});
 if(focoCartaoTel&&document.activeElement===document.body){const cartaoFoco=quadroEl.querySelector('.cartao[data-tel="'+String(focoCartaoTel).replace(/"/g,'')+'"]');if(cartaoFoco)cartaoFoco.focus({preventScroll:true})}
 function moverCartaoFunil(tel,idx){
+const anteriorMover=cacheMapaFunil[tel];
+if((anteriorMover===undefined?-1:anteriorMover)===idx)return;
+if(idx===-1&&!confirm('Tirar a etiqueta desse cliente? Ele vai pra coluna Sem etiqueta.'))return;
 if(idx===-1)delete cacheMapaFunil[tel];else cacheMapaFunil[tel]=idx;
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
-fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})}).catch(function(){});
-assinaturaFunil='';carregarFunil(true)}
+assinaturaFunil='';carregarFunil(true);
+fetch('/api/etiquetas/conversa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,etiqueta:idx===-1?null:idx})})
+.then(function(r){return r.json().catch(function(){return{}}).then(function(d){if(!r.ok||d.erro)throw new Error(d.erro||'erro')})})
+.catch(function(e){
+if(anteriorMover===undefined)delete cacheMapaFunil[tel];else cacheMapaFunil[tel]=anteriorMover;
+localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil));
+assinaturaFunil='';carregarFunil(true);
+alert('Não consegui mover o cartão: '+e.message+'. Ele voltou pra coluna de antes.')})}
 document.querySelectorAll('.cartao').forEach(function(el){el.addEventListener('dragstart',function(){arrastandoTel=el.dataset.tel;el.classList.add('arrastando')});
 el.addEventListener('dragend',function(){el.classList.remove('arrastando');arrastandoTel=''});
 /* Toque: segurar o cartao (~350ms) pega pra arrastar; soltar sobre a
@@ -13911,7 +14145,7 @@ const telSolto=arrastandoTel;arrastandoTel='';
 window.__ignorarCliqueCartaoFunil=Date.now();
 if(colunaAlvo&&telSolto)moverCartaoFunil(telSolto,Number(colunaAlvo.dataset.idx))};
 el.addEventListener('pointerup',soltarToqueCartao);
-el.addEventListener('pointercancel',soltarToqueCartao);
+el.addEventListener('pointercancel',function(){clearTimeout(timerToqueCartao);timerToqueCartao=null;inicioToqueCartao=null;arrastandoToque=false;arrastandoTel='';el.classList.remove('arrastando');el.style.touchAction='';document.querySelectorAll('.coluna.sobre').forEach(function(col){col.classList.remove('sobre')})});
 el.addEventListener('click',function(e){
 if(window.__ignorarCliqueCartaoFunil&&Date.now()-window.__ignorarCliqueCartaoFunil<500){e.preventDefault();e.stopPropagation()}},true);
 /* Teclado: setas esquerda/direita movem o cartao focado de etapa. */
@@ -13928,6 +14162,7 @@ col.addEventListener('drop',function(e){e.preventDefault();col.classList.remove(
 const idx=Number(col.dataset.idx),tel=arrastandoTel;arrastandoTel='';
 moverCartaoFunil(tel,idx)})});}
 async function adicionarEtiquetaFunil(){const digitado=prompt('Nome da nova etiqueta (ela já nasce com todas as sub-etiquetas):','');if(digitado===null)return;
+if(!digitado.trim()){alert('Nome vazio: nenhuma etiqueta foi criada.');return}
 try{const r=await fetch('/api/etiquetas/adicionar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nome:digitado.trim()})});const d=await r.json().catch(function(){return{}});
 if(!r.ok||d.erro)throw new Error(d.erro||'não consegui criar');
 cacheNomesFunil=d.nomes||cacheNomesFunil;cacheCoresFunil=d.cores||cacheCoresFunil;sincronizarCoresEtiquetasFunil();salvarEtiquetasLocaisFunil();
@@ -14090,7 +14325,7 @@ catch(e){alert(e.message);if(chatAtual===tel)carregarChatFunil()}
 finally{delete retryFunilAgora[id]}}
 if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(evento){
 var dadosPush=evento.data||{};if(dadosPush.tipo!=='abrir-conversa-push')return;
-var telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
+var telPush=String(dadosPush.telefone||'').replace(/[^0-9]/g,'');
 if(telPush&&nomesFunil[telPush]!==undefined){abrirCliente(telPush);return}
 location.href='/?tel='+encodeURIComponent(telPush)});
 async function carregarFechadasFunil(){try{const d=await(await fetch('/api/fechadas',{cache:'no-store'})).json();if(d&&d.mapa)cacheFechadasFunil=d.mapa}catch(e){}}
@@ -14114,6 +14349,7 @@ document.querySelectorAll('.btnPeriodoGrafico').forEach(function(b){b.classList.
 carregarGraficoEtiquetas()}
 function aplicarDatasGrafico(){const i=document.getElementById('graficoInicio').value,f=document.getElementById('graficoFim').value;
 if(!i||!f){alert('Escolhe a data de início e a data de fim.');return}
+if(i>f){alert('A data de início está depois da data de fim. Confere as datas.');return}
 periodoGraficoEtiquetas={inicio:i,fim:f};
 document.querySelectorAll('.btnPeriodoGrafico').forEach(function(b){b.classList.remove('ativo')});
 carregarGraficoEtiquetas()}
@@ -14125,8 +14361,9 @@ if(pontos.length===1)return'M'+pontos[0][0].toFixed(1)+' '+pontos[0][1].toFixed(
 let d='M'+pontos[0][0].toFixed(1)+' '+pontos[0][1].toFixed(1);
 for(let i=0;i<pontos.length-1;i++){
 const p0=pontos[Math.max(0,i-1)],p1=pontos[i],p2=pontos[i+1],p3=pontos[Math.min(pontos.length-1,i+2)];
-const c1x=p1[0]+(p2[0]-p0[0])/6,c1y=p1[1]+(p2[1]-p0[1])/6;
-const c2x=p2[0]-(p3[0]-p1[0])/6,c2y=p2[1]-(p3[1]-p1[1])/6;
+const minY=Math.min(p1[1],p2[1]),maxY=Math.max(p1[1],p2[1]);
+const c1x=p1[0]+(p2[0]-p0[0])/6,c1y=Math.max(minY,Math.min(maxY,p1[1]+(p2[1]-p0[1])/6));
+const c2x=p2[0]-(p3[0]-p1[0])/6,c2y=Math.max(minY,Math.min(maxY,p2[1]-(p3[1]-p1[1])/6));
 d+=' C'+c1x.toFixed(1)+' '+c1y.toFixed(1)+', '+c2x.toFixed(1)+' '+c2y.toFixed(1)+', '+p2[0].toFixed(1)+' '+p2[1].toFixed(1)}
 return d}
 /* Chip de comparacao com o periodo anterior: setinha + percentual.
@@ -14143,7 +14380,7 @@ function desenharGraficoEtiquetas(){
 const d=dadosGraficoEtiquetas,caixa=document.getElementById('graficoEtiquetasCorpo');
 if(!d||!caixa)return;
 if(d.semBanco){caixa.innerHTML='<p class="graficoAviso">⚠️ '+esc(d.aviso||'Sem banco de dados agora.')+'</p>';return}
-const nomes=nomesEtiquetas(),dias=d.dias||[];
+const nomes=(d.nomes&&d.nomes.length)?d.nomes:nomesEtiquetas(),dias=d.dias||[];
 let maximo=1;
 dias.forEach(function(dia){if(dia.contagens)dia.contagens.forEach(function(v,i){if(!linhasOcultasGrafico[i]&&v>maximo)maximo=v})});
 const L=720,A=300,ml=46,mr=14,mt=14,mb=36,larg=L-ml-mr,alt=A-mt-mb;
@@ -14153,9 +14390,10 @@ window.__geoGrafico={ml:ml,larg:larg,dias:dias.length};
 let svg='<svg id="svgGraficoEtiquetas" viewBox="0 0 '+L+' '+A+'" role="img" aria-label="Gráfico de linhas das etiquetas">';
 svg+='<defs>'+nomes.map(function(nome,idx){const cor=corLinhaGrafico(idx);
 return'<linearGradient id="areaGrafico'+idx+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="'+cor+'" stop-opacity="0.28"/><stop offset="100%" stop-color="'+cor+'" stop-opacity="0.02"/></linearGradient>'}).join('')+'</defs>';
-for(let g=0;g<=4;g++){const v=Math.round(maximo*g/4),gy=y(v);
+const valoresGrade=[...new Set([0,1,2,3,4].map(function(g){return Math.round(maximo*g/4)}))];
+valoresGrade.forEach(function(v){const g=v===0?0:1,gy=y(v);
 svg+='<line x1="'+ml+'" y1="'+gy+'" x2="'+(L-mr)+'" y2="'+gy+'" stroke="#f3e2e4" stroke-width="1" stroke-dasharray="'+(g===0?'':'4 4')+'"/>'
-+'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" font-weight="600" fill="#a08a8e">'+v+'</text>'}
++'<text x="'+(ml-6)+'" y="'+(gy+4)+'" text-anchor="end" font-size="11" font-weight="600" fill="#a08a8e">'+v+'</text>'});
 const passoRotulo=Math.max(1,Math.ceil(dias.length/8));
 dias.forEach(function(dia,i){if(i%passoRotulo!==0&&i!==dias.length-1)return;
 svg+='<text x="'+x(i)+'" y="'+(A-12)+'" text-anchor="middle" font-size="11" font-weight="600" fill="#a08a8e">'+fmtDiaGrafico(dia.data).slice(0,5)+'</text>'});
@@ -14179,13 +14417,13 @@ svg+='<rect x="'+ml+'" y="'+mt+'" width="'+larg+'" height="'+alt+'" fill="transp
 svg+='</svg>';
 const ultimo=dias.length?dias[dias.length-1]:null;
 const legenda='<div class="legendaGrafico">'+nomes.map(function(nome,idx){
-const valor=ultimo&&ultimo.contagens?ultimo.contagens[idx]:0;
+const valor=ultimo&&ultimo.contagens?ultimo.contagens[idx]:'sem dados';
 return '<button type="button" class="chipLegendaGrafico'+(linhasOcultasGrafico[idx]?' oculta':'')+'" onclick="alternarLinhaGrafico('+idx+')" title="Esconder/mostrar '+esc(nome)+'"><span class="bolinha" style="background:'+corLinhaGrafico(idx)+'"></span>'+esc(nome)+' ('+valor+')</button>'}).join('')+'</div>';
 const evoluiram=nomes.map(function(nome,idx){return {nome:nome,qtd:(d.evolucoes||[])[idx]||0}})
 .filter(function(e){return e.qtd>0})
 .map(function(e){return esc(e.nome)+' +'+e.qtd}).join(' · ');
 const evolucoesTotal=(d.evolucoes||[]).reduce(function(s,v){return s+v},0);
-const comparacaoEtiquetas=d.comparacao?'<div class="comparacoesGrafico">'
+const comparacaoEtiquetas=d.comparacao&&d.comparacao.semBaseAnterior?'<p class="graficoAviso">Sem base do período anterior pra comparar (histórico começou depois).</p>':d.comparacao?'<div class="comparacoesGrafico">'
 +chipComparacaoGrafico('Leads novos',d.entradasTotal||0,d.comparacao.entradasAnterior,'maior')
 +chipComparacaoGrafico('Evoluções',evolucoesTotal,d.comparacao.evolucoesAnteriorTotal,'maior')
 +'</div><p class="graficoAviso">Comparando com o período anterior de mesmo tamanho ('+fmtDiaGrafico(d.comparacao.inicioAnterior)+' a '+fmtDiaGrafico(d.comparacao.fimAnterior)+').</p>':'';
@@ -14272,9 +14510,9 @@ async function apiIdeias(url,opcoes){
 }
 function postIdeias(url,corpo){return apiIdeias(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)})}
 function barrasIdeias(itens){
-  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return i.valor})));
+  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return Number(i.valor)||0})));
   return itens.map(function(i){
-    var pct=Math.round(i.valor/maior*100);
+    var pct=Math.round((Number(i.valor)||0)/maior*100);
     return '<div class="barraIdeias"><span>'+esc(i.rotulo)+'</span><span class="trilho"><span class="preenchimento" style="display:block;width:'+pct+'%;background:linear-gradient(90deg,'+i.cor+','+i.cor+')"></span></span><span class="valorBarra">'+esc(i.texto!=null?i.texto:i.valor)+'</span></div>';
   }).join('');
 }
@@ -14307,17 +14545,23 @@ function pizzaIdeias(itens,rotuloCentro){
       +'<text x="'+cx+'" y="'+(cy-2)+'" text-anchor="middle" font-size="26" font-weight="800" fill="#4a0d10">'+total+'</text>'
       +'<text x="'+cx+'" y="'+(cy+18)+'" text-anchor="middle" font-size="11" fill="#8a6d71">'+esc(rotuloCentro||'total')+'</text></svg>';
   }
-  var legenda='<div class="legendaPizzaIdeias">'+itens.map(function(i){
-    var pct=total?Math.round((Number(i.valor)||0)*100/total):0;
+  var pctsPizza=itens.map(function(i){return total?(Number(i.valor)||0)*100/total:0});
+  var pctsInteiros=pctsPizza.map(function(p){return Math.floor(p)});
+  var restoPct=total?100-pctsInteiros.reduce(function(s,v){return s+v},0):0;
+  pctsPizza.map(function(p,i){return{i:i,resto:p-Math.floor(p)}})
+    .sort(function(a,b){return b.resto-a.resto})
+    .forEach(function(o){if(restoPct>0){pctsInteiros[o.i]++;restoPct--}});
+  var legenda='<div class="legendaPizzaIdeias">'+itens.map(function(i,idxPizza){
+    var pct=pctsInteiros[idxPizza]||0;
     return '<span class="item"><span class="bolinha" style="background:'+i.cor+'"></span>'+esc(i.rotulo)
       +'<span class="valor">'+(Number(i.valor)||0)+' · '+pct+'%</span></span>';
   }).join('')+'</div>';
   return '<div class="pizzaIdeias">'+svg+legenda+'</div>';
 }
 function colunasIdeias(itens){
-  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return i.valor})));
+  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return Number(i.valor)||0})));
   return '<div class="colunasIdeias">'+itens.map(function(i){
-    var altura=Math.max(2,Math.round(i.valor/maior*118));
+    var altura=Math.max(2,Math.round((Number(i.valor)||0)/maior*118));
     return '<div class="colunaIdeias"><span class="valorColuna">'+esc(i.texto!=null?i.texto:i.valor)+'</span>'
       +'<span class="barraColuna" style="height:'+altura+'px'+(i.cor?';background:linear-gradient(180deg,'+i.cor+','+i.cor+')':'')+'"></span></div>';
   }).join('')+'</div><div class="rotulosColunasIdeias">'
@@ -14354,7 +14598,7 @@ window.carregarGraficosIdeias=async function(){
   var gran=document.getElementById('ideiasGranularidade').value;
   try{
     var d=await apiIdeias('/api/ideias/resumo?dias='+dias+'&granularidade='+gran);
-    var nomes=nomesEtiquetas();
+    var nomes=(d.nomes&&d.nomes.length)?d.nomes:nomesEtiquetas();
     var html='';
     if(d.comparacao&&d.comparacao.anterior){
       var ant=d.comparacao.anterior;
@@ -14388,7 +14632,7 @@ window.carregarGraficosIdeias=async function(){
       +(d.taxaAprovacao.taxa==null?'sem dados':Math.round(d.taxaAprovacao.taxa*100)+'%')
       +'</strong> ('+d.taxaAprovacao.aprovadas+' aprovada(s) de '
       +(d.taxaAprovacao.aprovadas+d.taxaAprovacao.reprovadas)+' decidida(s))</p>';
-    html+='<h3>🚫 Motivo das reprovações</h3>'+barrasIdeias([
+    html+='<h3>🚫 Motivo das reprovações no período</h3>'+barrasIdeias([
       {rotulo:'Restrição geral',valor:d.motivos.restricao_geral,cor:'#8f1228'},
       {rotulo:'Restrição interna',valor:d.motivos.restricao_interna,cor:'#c93a4f'},
       {rotulo:'Comprometimento de renda',valor:d.motivos.comprometimento_renda,cor:'#e68d99'}]);
@@ -14401,7 +14645,7 @@ window.carregarGraficosIdeias=async function(){
       .concat(nomes.map(function(n,i){return{rotulo:'Evoluiu pra '+n,valor:d.totais.evolucoes[i],cor:CORES_ETIQUETAS[i]}})));
     if(!d.historicoDesde)html+='<p class="graficoAviso">A evolução por etiqueta conta a partir da primeira troca de etiqueta registrada no painel.</p>';
     html+='<h3>💰 Custos no período</h3><div class="gradeCustosIdeias">'
-      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.gasto)+'</div><div class="rotulo">Gasto de anúncios registrado</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+(d.custos.gasto==null?'sem dados':moedaI(d.custos.gasto))+'</div><div class="rotulo">Gasto de anúncios registrado</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porLead)+'</div><div class="rotulo">Custo por lead ('+(d.custos.leads||0)+' lead(s) captado(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porAnalise)+'</div><div class="rotulo">Custo por análise ('+d.custos.analises+' pasta(s) iniciada(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVisita)+'</div><div class="rotulo">Custo por visita (etapa antiga removida)</div></div>'
@@ -14503,44 +14747,51 @@ function atualizarBarraKanbanIdeias(){
 }
 window.trocarSub10KanbanIdeias=async function(valor){
   if(!chatAtual)return;
+  var telKanban=chatAtual;
   var idx=valor===''?null:Number(valor);
-  var idxEtiqueta=cacheMapaFunil[chatAtual];
+  var idxEtiqueta=cacheMapaFunil[telKanban];
   if(idxEtiqueta===undefined)return;
   try{
-    await postIdeias('/api/etiquetas/sub',{telefone:chatAtual,etiqueta:idxEtiqueta,sub:idx});
-    definirSubFunil(chatAtual,idxEtiqueta,idx);
+    await postIdeias('/api/etiquetas/sub',{telefone:telKanban,etiqueta:idxEtiqueta,sub:idx});
+    definirSubFunil(telKanban,idxEtiqueta,idx);
     salvarEtiquetasLocaisFunil();
     assinaturaFunil='';carregarFunil(true);atualizarBarraKanbanIdeias();
   }catch(e){alert('Não consegui trocar a sub-etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
 };
 window.trocarEtiquetaKanbanIdeias=async function(valor){
   if(!chatAtual)return;
+  var telKanban=chatAtual;
   var idx=valor===''?null:Number(valor);
   try{
-    await postIdeias('/api/etiquetas/conversa',{telefone:chatAtual,etiqueta:idx});
-    if(idx===null)delete cacheMapaFunil[chatAtual];else cacheMapaFunil[chatAtual]=idx;
+    await postIdeias('/api/etiquetas/conversa',{telefone:telKanban,etiqueta:idx});
+    if(idx===null)delete cacheMapaFunil[telKanban];else cacheMapaFunil[telKanban]=idx;
     try{localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil))}catch(e){}
     assinaturaFunil='';carregarFunil(true);atualizarBarraKanbanIdeias();
   }catch(e){alert('Não consegui trocar a etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
 };
 window.alternarPainelKanbanIdeias=async function(tipo){
   if(!chatAtual)return;
+  var telPainel=chatAtual;painel.dataset.tel=telPainel;
   if(painel.dataset.tipo===tipo&&painel.style.display==='block'){painel.style.display='none';painel.dataset.tipo='';return}
   painel.dataset.tipo=tipo;painel.style.display='block';
   painel.innerHTML='<p>Carregando...</p>';
   try{
     if(tipo==='ficha'){
-      var d=await apiIdeias('/api/ficha/'+chatAtual);
+      var d=await apiIdeias('/api/ficha/'+telPainel);
+      if(chatAtual!==telPainel||painel.dataset.tel!==telPainel)return;
+      window.__kanbanFichaBase=d.atualizadoEm||null;
       painel.innerHTML='<label class="rotuloIdeias">Nome</label><input id="kanbanFichaNome" class="campoIdeias" maxlength="120" value="'+esc(d.nome||'')+'">'
       +'<label class="rotuloIdeias">Interesse</label><input id="kanbanFichaInteresse" class="campoIdeias" maxlength="500" value="'+esc(d.interesse||'')+'">'
       +'<label class="rotuloIdeias">Anotações</label><textarea id="kanbanFichaAnotacoes" class="campoIdeias" rows="3" maxlength="5000">'+esc(d.anotacoes||'')+'</textarea>'
       +'<div id="kanbanFichaFeedback"></div><button type="button" onclick="salvarFichaKanbanIdeias()">Salvar ficha</button>';
     }else{
-      var dp=await apiIdeias('/api/pastas/'+chatAtual);
+      var dp=await apiIdeias('/api/pastas/'+telPainel);
+      if(chatAtual!==telPainel||painel.dataset.tel!==telPainel)return;
+      window.__kanbanPastaBase=(dp.pasta&&dp.pasta.atualizadoEm)||null;
       var p=dp.pasta||{};
       var docs=(p.documentos&&p.documentos.length)?p.documentos:(dp.documentosPadrao||DOCS_PADRAO).map(function(n){return{nome:n,recebido:false}});
       painel.innerHTML='<label class="rotuloIdeias">Nome do cliente</label><input id="kanbanPastaNome" class="campoIdeias" maxlength="120" value="'+esc(p.nome||'')+'">'
-      +'<label class="rotuloIdeias">WhatsApp (já preenchido)</label><input class="campoIdeias" readonly value="'+esc(chatAtual)+'">'
+      +'<label class="rotuloIdeias">WhatsApp (já preenchido)</label><input class="campoIdeias" readonly value="'+esc(telPainel)+'">'
       +'<label class="rotuloIdeias">CPF (opcional)</label><input id="kanbanPastaCpf" class="campoIdeias" maxlength="14" value="'+esc(p.cpf||'')+'">'
       +'<label class="rotuloIdeias">Renda (R$)</label><input id="kanbanPastaRenda" class="campoIdeias" inputmode="decimal" value="'+(p.renda==null?'':String(p.renda).replace('.',','))+'">'
       +'<label class="rotuloIdeias">Valor do imóvel (R$)</label><input id="kanbanPastaValor" class="campoIdeias" inputmode="decimal" value="'+(p.valorImovel==null?'':String(p.valorImovel).replace('.',','))+'">'
@@ -14562,22 +14813,25 @@ window.alternarPainelKanbanIdeias=async function(tipo){
   }catch(e){painel.innerHTML='<p>Não consegui carregar: '+esc(e.message)+'</p>'}
 };
 window.salvarFichaKanbanIdeias=async function(){
+  var telSalvar=painel.dataset.tel||chatAtual;
   var fb=document.getElementById('kanbanFichaFeedback');
   try{
-    await postIdeias('/api/ficha',{telefone:chatAtual,
+    var salvoFichaK=await postIdeias('/api/ficha',{telefone:telSalvar,baseAtualizadoEm:window.__kanbanFichaBase,
       nome:document.getElementById('kanbanFichaNome').value,
       interesse:document.getElementById('kanbanFichaInteresse').value,
       anotacoes:document.getElementById('kanbanFichaAnotacoes').value});
+    if(salvoFichaK&&salvoFichaK.ficha)window.__kanbanFichaBase=salvoFichaK.ficha.atualizadoEm||null;
     fb.textContent='✅ Ficha salva.';
   }catch(e){fb.textContent='⚠️ '+e.message}
 };
 window.salvarPastaKanbanIdeias=async function(){
+  var telSalvar=painel.dataset.tel||chatAtual;
   var fb=document.getElementById('kanbanPastaFeedback');
   var docs=[].map.call(document.querySelectorAll('.kanbanDocCheck'),function(el){
     return{nome:el.dataset.nome,recebido:el.checked};
   });
   try{
-    await postIdeias('/api/pastas',{telefone:chatAtual,
+    var salvoPastaK=await postIdeias('/api/pastas',{telefone:telSalvar,baseAtualizadoEm:window.__kanbanPastaBase,
       nome:document.getElementById('kanbanPastaNome').value,
       cpf:document.getElementById('kanbanPastaCpf').value,
       renda:document.getElementById('kanbanPastaRenda').value,
@@ -14586,6 +14840,7 @@ window.salvarPastaKanbanIdeias=async function(){
       motivo:document.getElementById('kanbanPastaMotivo').value,
       documentos:docs,
       anotacoes:document.getElementById('kanbanPastaAnotacoes').value});
+    if(salvoPastaK&&salvoPastaK.pasta)window.__kanbanPastaBase=salvoPastaK.pasta.atualizadoEm||null;
     fb.textContent='✅ Pasta salva.';carregarGraficosIdeias();
   }catch(e){fb.textContent='⚠️ '+e.message}
 };
@@ -15226,7 +15481,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 <div class="menuRodape">Operador<br><b>${req.operador}</b><br>Vivaz House<br><span id="qualidadeMenu" title="Qualidade do número">Qualidade: ⚪ carregando</span></div>
 </nav>
 <div id="coluna"><div id="linhaSinoCelular"><button type="button" id="btnSinoCelular" onclick="ativarNotificacoesCelular()" aria-label="Ativar notificações neste aparelho">🔔 Ativar notificações</button></div><div id="filtroEtiqueta">
-<input id="busca" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
+<input id="busca" type="search" placeholder="🔍 Buscar pelo nome ou número de telefone" aria-label="Buscar pelo nome ou número de telefone" oninput="buscarConversasDigitou()">
 <button id="filtroBtn" onclick="alternarListaFiltro()"></button><span id="listaFiltro" class="listaEtiquetas"></span>
 <button id="filtroSub10Btn" onclick="alternarListaFiltroSub10()" style="margin-top:8px;display:none"></button><span id="listaFiltroSub10" class="listaEtiquetas"></span>
 </div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px 10px;border-bottom:1px solid #e9edef"><button type="button" id="btnAbertas" onclick="alternarVerFechadas(false)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Abertas</button><button type="button" id="btnFechadas" onclick="alternarVerFechadas(true)" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">🔴 Fechadas</button><button type="button" id="btnSemEtiqueta" onclick="escolherFiltro('sem')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Sem etiqueta</button><button type="button" id="btnComEtiqueta" onclick="escolherFiltro('com')" aria-pressed="false" style="background:#5b6770;font-weight:bold;padding:3px 4px;font-size:11px">Com etiqueta</button></div><div id="lista"></div></div>
@@ -15591,6 +15846,8 @@ const agora=Date.now();if(agora-ultimaRestauracaoTela<700)return;ultimaRestaurac
 /* Dois toques acidentais NAO abrem menu nem ficha e NAO apagam o
    banner de erro: so fecham o que esta aberto por cima da conversa. */
 document.querySelectorAll('.modal').forEach(function(m){m.style.display='none'});
+['modalPastaIdeias','modalAtalhosIdeias'].forEach(function(idM){const elM=document.getElementById(idM);if(elM)elM.style.display='none'});
+document.body.classList.remove('ficha-aberta');
 const modalChat=document.getElementById('modalChat');
 if(modalChat&&modalChat.style.display&&modalChat.style.display!=='none'&&typeof fecharChatFunil==='function')fecharChatFunil();
 try{fecharMenu()}catch(e){}
@@ -15736,10 +15993,10 @@ function sincronizarCoresEtiquetas(){const total=nomesEtiquetas().length;CORES_E
 function subEtiquetaDe(tel,idx){if(idx===undefined)idx=cacheMapa[tel];if(idx===undefined)return undefined;const subs=cacheSubs[tel]||{};if(subs[idx]!==undefined)return subs[idx];return idx===0?cacheSub[tel]:idx===1?cacheSub11[tel]:undefined}
 function definirSubLocal(tel,idx,v){if(!cacheSubs[tel])cacheSubs[tel]={};if(v===undefined||v===null)delete cacheSubs[tel][idx];else cacheSubs[tel][idx]=v;if(idx===0){if(v===undefined||v===null)delete cacheSub[tel];else cacheSub[tel]=v}if(idx===1){if(v===undefined||v===null)delete cacheSub11[tel];else cacheSub11[tel]=v}}
 (function migrarEtiquetasLocais(){try{if(localStorage.getItem('etiquetasSistemaVersao')==='2'){sincronizarCoresEtiquetas();return}
-const antigo=cacheNomes.length>=9||cacheNomes[9]||cacheNomes[10];
+const antigo=cacheNomes.length>=9||cacheNomes[9]||cacheNomes[10]||Object.values(cacheMapa).some(function(v){return Number(v)===9||Number(v)===10});
 if(antigo){const semNumero=function(n,padrao){const t=String(n||'').replace(/^[0-9]+[ ]*[-.][ ]*/,'').trim();return t||padrao};
 cacheNomes=['1 - '+semNumero(cacheNomes[9],'Mario Lopes'),'2 - '+semNumero(cacheNomes[10],'Rua da Mooca')];
-const mapaNovo={};Object.keys(cacheMapa).forEach(function(tel){if(cacheMapa[tel]===9)mapaNovo[tel]=0;else if(cacheMapa[tel]===10)mapaNovo[tel]=1});
+const mapaNovo={};Object.keys(cacheMapa).forEach(function(tel){if(Number(cacheMapa[tel])===9)mapaNovo[tel]=0;else if(Number(cacheMapa[tel])===10)mapaNovo[tel]=1});
 cacheMapa=mapaNovo;cacheSubs={};
 Object.keys(cacheSub).forEach(function(tel){if(!cacheSubs[tel])cacheSubs[tel]={};cacheSubs[tel][0]=cacheSub[tel]});
 Object.keys(cacheSub11).forEach(function(tel){if(!cacheSubs[tel])cacheSubs[tel]={};cacheSubs[tel][1]=cacheSub11[tel]});
@@ -15748,7 +16005,7 @@ sincronizarCoresEtiquetas();
 localStorage.setItem('nomesEtiquetas',JSON.stringify(cacheNomes));localStorage.setItem('coresEtiquetas',JSON.stringify(cacheCores));
 localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapa));localStorage.setItem('subsEtiquetas',JSON.stringify(cacheSubs));
 localStorage.setItem('etiquetasSistemaVersao','2')}catch(e){}})();
-function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Mario Lopes '+(i+1))})}
+function nomesSub10(){return CORES.map(function(_,i){return cacheNomesSub[i]||('Marcação '+(i+1))})}
 function lidasConversas(){return lerLocal('lidasConversas','{}')}
 let cacheArquivadas=lerLocal('arquivadasConversas','{}');
 function arquivadasConversas(){return cacheArquivadas}
@@ -16053,7 +16310,9 @@ function acceptMidiaModelo(tipo){return tipo==='image'?'image/jpeg,image/png':ti
 function rotuloMidiaModelo(tipo){return tipo==='image'?'📷 Escolher foto':tipo==='video'?'🎥 Escolher vídeo':'📄 Escolher documento'}
 function limiteMidiaModelo(tipo){return tipo==='image'?5*1024*1024:tipo==='video'?16*1024*1024:32*1024*1024}
 function camposVariaveisHtml(m,prefixo,disparo){const vars=variaveisDoModelo(m);
-const valoresAntes=coletarValoresModelo(prefixo);
+const mesmoModeloValores=window.__modeloValoresPrefixo&&window.__modeloValoresPrefixo[prefixo]===m.nome;
+const valoresAntes=mesmoModeloValores?coletarValoresModelo(prefixo):{};
+window.__modeloValoresPrefixo=window.__modeloValoresPrefixo||{};window.__modeloValoresPrefixo[prefixo]=m.nome;
 const nomeAutoAntes=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-auto-nome]');
 const nomeEditadoAntes=!!(nomeAutoAntes&&nomeAutoAntes.dataset.editado==='1');
 const estadoMidia=midiaModeloEscolhida[prefixo];
@@ -16308,7 +16567,7 @@ if(!qualidadeRetry){var esperaQ=Math.min(Math.max(d.aguardandoAte-Date.now()+300
 qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},esperaQ)}return}
 if(d.erro)throw new Error(d.erro);
 const mapa={GREEN:'🟢 Alta',YELLOW:'🟡 Média, cuidado',RED:'🔴 Baixa, muita denúncia',UNKNOWN:'⚪ Ainda sem nota'};
-const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='';if(d.atualizadoEm){const minQ=Math.round((Date.now()-d.atualizadoEm)/60000);idadeQ=minQ<1?' (conferida agora)':minQ<60?' (conferida há '+minQ+' min)':' (conferida há '+Math.floor(minQ/60)+'h'+(minQ%60?String(minQ%60).padStart(2,'0'):'')+')'}el.textContent='Qualidade do número: '+rotuloQ+idadeQ;const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
+const rotuloQ=mapa[d.qualidade]||('⚪ '+(d.qualidade||'sem nota'));let idadeQ='';if(d.atualizadoEm){const minQ=Math.round((Date.now()-d.atualizadoEm)/60000);idadeQ=minQ<1?' (conferida agora)':minQ<60?' (conferida há '+minQ+' min)':' (conferida há '+Math.floor(minQ/60)+'h'+(minQ%60?String(minQ%60).padStart(2,'0'):'')+')'}el.textContent='Qualidade do número: '+rotuloQ+idadeQ;el.style.color=d.qualidade==='GREEN'?'#137333':d.qualidade==='YELLOW'?'#b45309':d.qualidade==='RED'?'#c62828':'';const qm=document.getElementById('qualidadeMenu');if(qm)qm.textContent='Qualidade: '+rotuloQ;
 }catch(e){
 if(el)el.textContent='Qualidade do número: não consegui buscar, tentando de novo...';const qm2=document.getElementById('qualidadeMenu');if(qm2)qm2.textContent='Qualidade: ⚪ tentando de novo...';
 if(!qualidadeRetry)qualidadeRetry=setTimeout(function(){qualidadeRetry=null;carregarQualidade()},60000);
@@ -16366,20 +16625,32 @@ for(let i=0;i<6;i++)o.frequency.setValueAtTime(i%2?700:1200,t0+i*0.4);
 o.start(t0);o.stop(t0+2.45);
 return true;
 }catch(e){return false}}
+function conversaVisivelNaTela(tel){
+return tel===atual&&(!document.body.dataset.tela||document.body.dataset.tela==='atendimento')&&
+((typeof ehCelularPainel==='function'&&ehCelularPainel())?document.body.classList.contains('chat-aberto'):true)}
 function verificarSirene(){
 /* Mesma definicao de aguardando do botao/badge; conversa aberta na
    tela nao toca. Cruza 2 min: toca. Continua aguardando: repete a
    cada 1 min. Abriu/respondeu: para (sai do aguardando). */
 if(!alertasLigados())return;
-const atrasada=listaAtual.find(function(c){return c.telefone!==atual&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000});
+const atrasadasSirene=listaAtual.filter(function(c){return !conversaVisivelNaTela(c.telefone)&&conversaAguardando(c)&&Date.now()-c.ultimaClienteTs>=2*60*1000}).sort(function(a,b){return a.ultimaClienteTs-b.ultimaClienteTs});
+const atrasada=atrasadasSirene[0];
 if(!atrasada)return;
 /* Aviso visual nao depende do audio liberado: sai ao cruzar os 2 min
    e repete no maximo de minuto em minuto, igual a sirene. */
 if(Date.now()-ultimaNotifSirene>=60*1000){ultimaNotifSirene=Date.now();
-notificarAlerta('🚨 Conversa sem resposta há 2 minutos',(atrasada.nome||atrasada.telefone)+' está aguardando resposta.',atrasada.telefone)}
+notificarAlerta('🚨 Conversa sem resposta há 2 minutos',(atrasada.nome||atrasada.telefone)+' está aguardando resposta.'+(atrasadasSirene.length>1?' E mais '+(atrasadasSirene.length-1)+' aguardando.':''),atrasada.telefone)}
 if(Date.now()-ultimaSirene>=60*1000&&tocarSirene())ultimaSirene=Date.now()}
 setInterval(verificarSirene,5000);/* tambem com a aba em segundo plano */
-(function(){const caixa=document.getElementById('alertasLigados');if(caixa)caixa.checked=alertasLigados()})();
+(function(){const caixa=document.getElementById('alertasLigados');if(caixa)caixa.checked=alertasLigados();
+const linhaSino=document.getElementById('linhaSinoCelular');
+if(linhaSino&&!document.getElementById('btnAlertasCelular')){
+const bAlt=document.createElement('button');bAlt.type='button';bAlt.id='btnAlertasCelular';
+const pintarAlt=function(){bAlt.textContent=alertasLigados()?'🚨 Alertas: ligados':'🔕 Alertas: desligados';bAlt.setAttribute('aria-pressed',alertasLigados()?'true':'false')};
+bAlt.onclick=function(){try{localStorage.setItem('alertasAguardando',alertasLigados()?'0':'1')}catch(e){}
+const cx=document.getElementById('alertasLigados');if(cx)cx.checked=alertasLigados();pintarAlt();
+avisoEmbaixo(alertasLigados()?'Alertas ligados: sirene de 2 minutos e alarme de 4 horas.':'Alertas desligados: sem sirene nem alarme. Cronômetro e fundo vermelho continuam.')};
+pintarAlt();linhaSino.appendChild(bAlt)}})();
 const alarmes4h={},alarmes4hNotif={};
 function verificarAlarme4h(){
 /* Faltam 4h pra fechar a janela de 24h (ultima msg do cliente ha 20h)
@@ -16402,9 +16673,12 @@ if(alarmes4h[chave]&&agora-alarmes4h[chave]<60*60*1000)continue;
 if(tocarSirene()){alarmes4h[chave]=agora;break}
 }}
 async function carregarEtiquetasBanco(){try{const d=await(await fetch('/api/etiquetas')).json();if(d.semBanco||d.erro)return;
-const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!Object.keys(d.sub11||{}).length&&!Object.keys(d.subs||{}).length&&!(d.nomes||[]).length&&!(d.nomesSub||[]).length;
-const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||Object.keys(cacheSub11).length||Object.keys(cacheSubs).length||cacheNomes.length||cacheNomesSub.length;
-if(vazio&&localTem)await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,sub11:cacheSub11,subs:cacheSubs,nomes:cacheNomes,cores:cacheCores,nomesSub:cacheNomesSub})});
+const nomesPadraoBanco=(d.nomes||[]).length<=2&&(d.nomes||[]).every(function(n,i){return String(n).indexOf(i===0?'Mario Lopes':'Rua da Mooca')!==-1});
+const vazio=!Object.keys(d.mapa||{}).length&&!Object.keys(d.sub||{}).length&&!Object.keys(d.sub11||{}).length&&!Object.keys(d.subs||{}).length&&nomesPadraoBanco;
+const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||Object.keys(cacheSub11).length||Object.keys(cacheSubs).length||cacheNomes.length>2||cacheNomesSub.length;
+let jaImportouLocal=false;try{jaImportouLocal=localStorage.getItem('etiquetasImportadasBanco')==='1'}catch(e){}
+if(vazio&&localTem&&!jaImportouLocal){const ri=await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,sub11:cacheSub11,subs:cacheSubs,nomes:cacheNomes,cores:cacheCores,nomesSub:cacheNomesSub})});
+if(ri.ok){try{localStorage.setItem('etiquetasImportadasBanco','1')}catch(e){}}}
 else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};cacheSub11=d.sub11||{};cacheSubs=d.subs||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.cores||[]).length)cacheCores=d.cores;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;sincronizarCoresEtiquetas();backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bf=document.getElementById('btnArquivarFicha');if(bf){bf.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}const sv2=document.getElementById('fichaSituacaoValor');if(sv2&&atual)sv2.textContent=((cacheFechadas[atual]&&cacheFechadas[atual].fechada)?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
@@ -16434,15 +16708,16 @@ function alternarVerArquivadas(){const agora=Date.now();if(agora-ultimoToqueVerA
 function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
 function atualizarPrazos(){
 document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
-document.querySelectorAll('.cronometro,.cronometroEspera').forEach(function(el){const seg=Math.max(0,Math.floor((Date.now()-Number(el.dataset.ts))/1000));const h=Math.floor(seg/3600),m=Math.floor(seg%3600/60),ss=seg%60;el.textContent='⏱ aguardando '+(h?h+'h'+String(m).padStart(2,'0'):String(m).padStart(2,'0'))+':'+String(ss).padStart(2,'0')});
+document.querySelectorAll('.cronometro').forEach(function(el){const seg=Math.max(0,Math.floor((Date.now()-Number(el.dataset.ts))/1000));const h=Math.floor(seg/3600),m=Math.floor(seg%3600/60),ss=seg%60;el.textContent='⏱ aguardando '+(h?h+'h'+String(m).padStart(2,'0'):String(m).padStart(2,'0'))+':'+String(ss).padStart(2,'0')});
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
 /* Lapis do lado de cada etiqueta pra renomear (sem abrir o filtro):
    o span para o clique antes de chegar no botao da opcao. */
-function lapisRenomearEtiqueta(i){return '<span role="button" title="Renomear esta etiqueta" aria-label="Renomear esta etiqueta" style="margin-left:auto;padding:2px 6px;cursor:pointer;flex-shrink:0" onclick="event.stopPropagation();renomearEtiqueta('+i+')">✏️</span>'}
+function lapisRenomearEtiqueta(i){return '<span role="button" tabindex="0" title="Renomear esta etiqueta" aria-label="Renomear esta etiqueta" style="margin-left:auto;padding:2px 6px;cursor:pointer;flex-shrink:0" onclick="event.stopPropagation();renomearEtiqueta('+i+')" onkeydown="if(event.key===\\'Enter\\'||event.key===\\' \\'){event.preventDefault();event.stopPropagation();renomearEtiqueta('+i+')}">✏️</span>'}
 function opcoesEtiquetas(funcao,primeira){const nomes=nomesEtiquetas();return primeira+nomes.map(function(n,i){return '<button class="opcaoEtiqueta" onclick="'+funcao+'('+i+')">'+bolinha(CORES_ETIQUETAS[i])+esc(n)+lapisRenomearEtiqueta(i)+'</button>'}).join('')+'<button class="opcaoEtiqueta" onclick="adicionarEtiqueta()">➕ Adicionar etiqueta</button>'}
 async function adicionarEtiqueta(){const digitado=prompt('Nome da nova etiqueta (ela já nasce com todas as sub-etiquetas):','');if(digitado===null)return;
+if(!digitado.trim()){alert('Nome vazio: nenhuma etiqueta foi criada.');return}
 try{const r=await fetch('/api/etiquetas/adicionar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nome:digitado.trim()})});const d=await r.json().catch(function(){return{}});
 if(!r.ok||d.erro)throw new Error(d.erro||'não consegui criar');
 cacheNomes=d.nomes||cacheNomes;cacheCores=d.cores||cacheCores;sincronizarCoresEtiquetas();backupEtiquetasLocal();
@@ -16471,7 +16746,7 @@ let cacheContagensFiltro=null,chaveContagensFiltro='',versaoContagensFiltro=0;
 function invalidarContagensFiltro(){versaoContagensFiltro++;cacheContagensFiltro=null}
 function contagensFiltro(){
 const campoBusca=document.getElementById('busca');
-const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.replace(/\D/g,'');
+const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.replace(/[^0-9]/g,'');
 const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,filtroBotaoLista,filtroAguardando,filtroValor,filtroSubValor].join('|');
 if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
 const arq=arquivadasConversas();
@@ -16548,7 +16823,7 @@ function montarSelectConversa(){const btn=document.getElementById('etiquetaConve
 btn.innerHTML=idx!==undefined?bolinha(CORES_ETIQUETAS[idx])+'<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta">▾</span>':bolinha('#ccc')+'<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta">▾</span>';btn.title=idx!==undefined?'Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)':'Escolher etiqueta';btn.setAttribute('aria-label',btn.title);
 btn.style.display=atual?'':'none';if(!atual)document.getElementById('listaEtiquetasConversa').classList.remove('aberta');
 const chipTopo=document.getElementById('etiquetaTopo');
-if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chipTopo.style.background=CORES_ETIQUETAS[idx];chipTopo.style.color=corTextoSobreFundo(CORES_ETIQUETAS[idx]);chipTopo.innerHTML='<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)';chipTopo.setAttribute('aria-label',chipTopo.title)}else{chipTopo.style.display='none';document.getElementById('listaEtiquetasTopo').classList.remove('aberta')}}
+if(chipTopo){if(atual&&idx!==undefined){chipTopo.style.display='inline-flex';chipTopo.style.background=CORES_ETIQUETAS[idx];chipTopo.style.color=corTextoSobreFundo(CORES_ETIQUETAS[idx]);chipTopo.innerHTML='<span class="nomeEtiquetaChip">'+esc(nomesEtiquetas()[idx])+'</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Etiqueta: '+nomesEtiquetas()[idx]+' (toca pra trocar)';chipTopo.setAttribute('aria-label',chipTopo.title)}else if(atual){chipTopo.style.display='inline-flex';chipTopo.style.background='#e9edef';chipTopo.style.color='#54656f';chipTopo.innerHTML='<span class="nomeEtiquetaChip">Etiqueta</span><span class="setinhaEtiqueta" style="color:inherit;opacity:.75">▾</span>';chipTopo.title='Escolher etiqueta';chipTopo.setAttribute('aria-label',chipTopo.title)}else{chipTopo.style.display='none';document.getElementById('listaEtiquetasTopo').classList.remove('aberta')}}
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasConversa'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Todas Etiquetas</button>'));
 redesenharPreservandoFoco(document.getElementById('listaEtiquetasTopo'),opcoesEtiquetas('escolherEtiqueta','<button class="opcaoEtiqueta" onclick="escolherEtiqueta(\\'\\')">'+bolinha('#ccc')+'Sem etiqueta</button>'));
 montarSelectSub10()}
@@ -16583,7 +16858,7 @@ function fecharEtiquetas(){document.getElementById('modalEtiquetas').style.displ
 async function salvarEtiquetas(){
 const nomesAntes=cacheNomes,nomesSubAntes=cacheNomesSub;
 cacheNomes=nomesEtiquetas().map(function(nomeAtual,i){const campo=document.getElementById('camposEtiquetas'+i);return (campo?campo.value.trim():'')||nomeAtual});
-cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Mario Lopes '+(i+1))});
+cacheNomesSub=CORES.map(function(_,i){return document.getElementById('camposSub10'+i).value.trim()||('Marcação '+(i+1))});
 backupEtiquetasLocal();
 const ok=await postEtiquetas('/api/etiquetas/nomes',{nomes:cacheNomes,nomesSub:cacheNomesSub},function(){
 cacheNomes=nomesAntes;cacheNomesSub=nomesSubAntes;backupEtiquetasLocal();montarFiltro();montarSelectConversa()});
@@ -16605,7 +16880,7 @@ const ctrl=('AbortController' in window)?new AbortController():null;
 const timer=ctrl?setTimeout(function(){ctrl.abort()},15000):null;
 let lista;
 try{const r=await fetch('/api/conversas',{cache:'no-store',signal:ctrl?ctrl.signal:undefined,headers:etagListaConversas?{'If-None-Match':etagListaConversas}:{}});
-if(r.status===304){const avisoVelha304=document.getElementById('avisoListaVelha');if(avisoVelha304)avisoVelha304.remove();desenharLista(listaAtual);atualizarBotoesFechadas();atualizarBadgeMenu();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();atualizarPrazos();return}
+if(r.status===304){const avisoVelha304=document.getElementById('avisoListaVelha');if(avisoVelha304)avisoVelha304.remove();atualizarBotoesFechadas();atualizarBadgeMenu();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();atualizarPrazos();return}
 etagListaConversas=r.headers.get('etag')||'';
 lista=await r.json();
 if(r.status===401){location.href='/login';return}
@@ -16633,7 +16908,7 @@ if(filtroBotaoLista==='abertas'&&cacheFechadas[c.telefone]&&cacheFechadas[c.tele
 if(filtroBotaoLista==='fechadas'&&!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada))return false;
 if(filtroBotaoLista==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroBotaoLista==='com'&&cacheMapa[c.telefone]===undefined)return false;
-if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum&&c.telefone.indexOf(buscaNum)!==-1))return false;
+if(busca&&semAcento(c.nome).indexOf(busca)===-1&&!(buscaNum.length>=4&&c.telefone.indexOf(buscaNum)!==-1))return false;
 if(filtroValor==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
 if(filtroValor==='com'&&cacheMapa[c.telefone]===undefined)return false;
 if(filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com'&&cacheMapa[c.telefone]!==Number(filtroValor))return false;
@@ -16651,7 +16926,7 @@ totalFiltrada=filtrada.length;
 try{montarFiltro();atualizarBotoesFechadas()}catch(e){}
 const visiveis=filtrada.slice(0,limiteLista);
 const caixaMsgsAssinatura=document.getElementById('msgs');const abertaNoFimAssinatura=atual&&caixaMsgsAssinatura&&(caixaMsgsAssinatura.scrollHeight-caixaMsgsAssinatura.scrollTop-caixaMsgsAssinatura.clientHeight<120)?1:0;
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+abertaNoFimAssinatura+'|'+(document.hidden?1:0)+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -16667,7 +16942,7 @@ const conversaAbertaVisivelNoFim=c.telefone===atual&&!document.hidden&&(!documen
 const qtdNaoLidas=conversaAbertaVisivelNoFim?0:((typeof c.naoLidas==='number'&&(lidas[c.telefone]||0)<=(c.vistoAteTs||0))?c.naoLidas:(Array.isArray(c.clienteTs)?c.clienteTs.filter(function(ts){return ts>vistoAteItem}).length:(c.ultimaClienteTs&&c.ultimaClienteTs>vistoAteItem?1:0)));
 const naoLida=qtdNaoLidas>0;
 const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date.now()-c.ultimaClienteTs>2*60*1000;
-const esperandoItem=c.telefone!==atual&&conversaAguardando(c);
+const esperandoItem=!conversaVisivelNaTela(c.telefone)&&conversaAguardando(c);
 let relogios='';if(c.ultimaClienteTs){relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>';
 if(esperandoItem)relogios+='<div class="cronometroEspera" data-ts="'+c.ultimaClienteTs+'"></div>'}
 return '<div class="item'+(esperandoItem?' alerta2min':'')+'" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
@@ -16747,7 +17022,7 @@ if(travado){el.dataset.travaCarregando='1';el.disabled=true}else liberarBotaoCom
 const campo=document.getElementById('texto');
 if(campo)campo.placeholder=travado?'Carregando conversa...':placeholderComposerTravado()}
 async function abrir(tel,marcar){
-tel=String(tel||'').replace(/\D/g,'');if(!tel)return;
+tel=String(tel||'').replace(/[^0-9]/g,'');if(!tel)return;
 const restaurarSessao=marcar==='restaurar';
 if(aberturaEmCursoTel===tel){
   // Rede lenta: o polling de 3s NAO relanca nem descarta a resposta
@@ -16779,7 +17054,7 @@ const nomeCerto=(itemLista&&itemLista.nome)||tel;
 document.getElementById('titulo').textContent=nomeCerto;
 document.getElementById('subtituloTopo').textContent=tel;
 const fotoCerta=document.getElementById('fotoTopo');
-if(fotoCerta){const partes=String(nomeCerto).trim().split(/\s+/);
+if(fotoCerta){const partes=String(nomeCerto).trim().split(/ +/);
 fotoCerta.textContent=(partes[0].charAt(0)+(partes.length>1?partes[partes.length-1].charAt(0):'')).toUpperCase();
 let soma=0;for(const ch of String(nomeCerto))soma+=ch.charCodeAt(0);
 fotoCerta.style.background=CORES[soma%CORES.length];fotoCerta.style.color=corTextoSobreFundo(CORES[soma%CORES.length]);fotoCerta.style.display='flex'}
@@ -16845,7 +17120,7 @@ if(historicoCarregado.tel===tel&&c.mensagens.length){
 }
 historicoCarregado={tel:tel,mensagens:c.mensagens,temMais:!!c.temMais,total:c.totalMensagens||c.mensagens.length,proximoCursor:c.proximoCursor||c.cursorAnterior||null};
 document.getElementById('titulo').textContent=c.nome||c.telefone;document.getElementById('subtituloTopo').textContent=c.telefone;
-const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/\s+/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.color=corTextoSobreFundo(CORES[somaNome%CORES.length]);foto.style.display='flex';
+const foto=document.getElementById('fotoTopo');const partesNome=String(c.nome||'?').trim().split(/ +/);foto.textContent=(partesNome[0].charAt(0)+(partesNome.length>1?partesNome[partesNome.length-1].charAt(0):'')).toUpperCase();let somaNome=0;for(const ch of String(c.nome||c.telefone))somaNome+=ch.charCodeAt(0);foto.style.background=CORES[somaNome%CORES.length];foto.style.color=corTextoSobreFundo(CORES[somaNome%CORES.length]);foto.style.display='flex';
 atualizarBtnArquivar();atualizarBtnFechar();
 const caixaMsgsVista=document.getElementById('msgs');
 const estavaNoFimVista=caixaMsgsVista?(caixaMsgsVista.scrollHeight-caixaMsgsVista.scrollTop-caixaMsgsVista.clientHeight<120):true;
@@ -16858,10 +17133,11 @@ const ultimaClienteAberta=c.mensagens.filter(function(m){return m.de==='cliente'
 if(podeMarcarVista&&ultimaClienteAberta)marcarConversaVista(tel,ultimaClienteAberta.ts);
 const a=tel+':'+c.mensagens.length+':'+(c.mensagens[c.mensagens.length-1]?.ts||0)+':'+c.mensagens.map(function(m){return chaveBalao(m)+(m.status||'')+(m.erroStatus?'!':'')+(m.reacaoOperador||'')+(m.reacaoCliente||'')}).join(',');
 const bMsgs=document.getElementById('msgs'),trocaConversa=!anterioresAbertura.length&&assinaturaAtual.split(':')[0]!==tel,estavaNoFim=bMsgs.scrollHeight-bMsgs.scrollTop-bMsgs.clientHeight<120,novasCliente=trocaConversa?0:novasClienteDesde(anterioresAbertura,c.mensagens),aberturaDireta=(marcar!==false),foiProFim=trocaConversa||aberturaDireta||estavaNoFim;
-if(a!==assinaturaAtual){const rolagem=bMsgs.scrollTop,ancoraMsgs=foiProFim?null:capturarAncoraRolagem(bMsgs);
+const midiaTocandoAgora=[...bMsgs.querySelectorAll('audio,video')].some(function(m){return !m.paused&&!m.ended});
+if(a!==assinaturaAtual&&!midiaTocandoAgora){const rolagem=bMsgs.scrollTop,ancoraMsgs=foiProFim?null:capturarAncoraRolagem(bMsgs);
 assinaturaAtual=a;redesenharPreservandoFoco(bMsgs,(c.temMais?'<button type="button" class="btnTentarDeNovo" style="align-self:center;margin:8px auto" onclick="carregarAnterioresConversa()">⬆ Carregar mensagens anteriores ('+c.mensagens.length+' de '+(c.totalMensagens||c.mensagens.length)+')</button>':'')+c.mensagens.map(function(m){return '<div class="balao '+classeBalao(m)+((m.reacaoOperador||m.reacaoCliente)?' comReacao':'')+'"'+atributosBalao(m)+'>'+conteudoBalao(m)+'</div>'}).join(''));
 if(foiProFim)descerProFim(bMsgs);else restaurarAncoraRolagem(bMsgs,ancoraMsgs,rolagem)}
-else if(foiProFim)descerProFim(bMsgs);
+else if(foiProFim&&!midiaTocandoAgora)descerProFim(bMsgs);
 try{reaplicarBolhasOtistas(tel,c.mensagens);if(foiProFim)descerProFim(bMsgs)}catch(e){}
 sincronizarSetaDescer('msgs','btnDescerFim',c.mensagens.length,{trocaConversa:trocaConversa,foiProFim:foiProFim,novas:novasCliente});
 const assinaturaSelect=tel+'|'+cacheMapa[tel]+'|'+JSON.stringify(cacheSubs[tel]||{})+'|'+nomesEtiquetas().join(',')+'|'+nomesSub10().join(',');
@@ -16918,7 +17194,7 @@ try{localStorage.setItem('emojisRecentes',JSON.stringify(recentes))}catch(e){}
 atualizarComposer()}
 function iniciarComposer(){const campo=document.getElementById('texto');if(!campo)return;
 campo.addEventListener('input',function(){atualizarComposer();if(typeof atual!=='undefined'&&atual){rascunhosComposer[atual]=campo.value;salvarRascunhosComposer()}});
-campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();enviar()}});
+campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!(typeof ehCelularPainel==='function'&&ehCelularPainel())){e.preventDefault();enviar()}});
 document.addEventListener('click',function(e){if(!e.target.closest('#painelEmojis,#btnEmoji'))fecharEmojis()});
 document.addEventListener('keydown',function(e){
 if(e.key!=='Escape')return;
@@ -17099,7 +17375,7 @@ function avisoEmbaixo(msg){
     avisoEmbaixoTimer=setTimeout(function(){if(el.parentNode)el.remove()},360)},duracao);
 }
 let modeloEnviandoAgora=false;
-async function enviarModelo(){const telefone=String(((typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim())||'').replace(/\D/g,'');
+async function enviarModelo(){const telefone=String(((typeof atual!=='undefined'&&atual)?atual:document.getElementById('telefone').value.trim())||'').replace(/[^0-9]/g,'');
 if(modeloEnviandoAgora)return;
 if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra enviar o modelo.');
 if(!telefone||telefone.length<10||telefone.length>15)return avisoEmbaixo('Abre uma conversa primeiro.');
@@ -17212,6 +17488,7 @@ else if(window.OpusMediaRecorder)gravador=new OpusMediaRecorder(fluxoMic,{mimeTy
 else{fluxoMic.getTracks().forEach(function(t){t.stop()});fluxoMic=null;return alert(window.__opusFalhou?'A biblioteca de gravação de áudio não carregou. Recarrega a página ou anexa o áudio pelo botão +.':'Seu navegador não gravou no formato do WhatsApp. Tenta no Chrome ou no Firefox, ou anexa o áudio pelo botão +.')}}
 catch(e){fluxoMic.getTracks().forEach(function(t){t.stop()});fluxoMic=null;return alert('Erro ao começar a gravar: '+e.message)}
 gravador.ondataavailable=function(e){if(e.data&&e.data.size)pedacos.push(e.data)};
+gravador.onerror=function(){clearInterval(relogio);btn.classList.remove('gravando');mostrarCancelarGravacao(false);document.getElementById('tempoGravacao').textContent='';encerrandoGravacao=false;cancelandoGravacao=false;pedacos=[];try{if(fluxoMic)fluxoMic.getTracks().forEach(function(t){t.stop()})}catch(e){}fluxoMic=null;gravador=null;atualizarComposer();avisoEmbaixo('A gravação falhou no aparelho. Nada foi enviado: tenta de novo.')}
 gravador.onstop=async function(){encerrandoGravacao=true;clearInterval(relogio);btn.classList.remove('gravando');mostrarCancelarGravacao(false);pintarComposer('enviandoAudio');document.getElementById('tempoGravacao').textContent='...';
 fluxoMic.getTracks().forEach(function(t){t.stop()});
 const blob=new Blob(pedacos,{type:'audio/ogg'});pedacos=[];
@@ -17342,7 +17619,7 @@ if(telaSalva&&telaSalva!=='atendimento'&&typeof mostrarTela==='function')setTime
 if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',function(evento){
 const dadosPush=evento.data||{};
 if(dadosPush.tipo!=='abrir-conversa-push')return;
-let telPush=String(dadosPush.telefone||'').replace(/\D/g,'');
+let telPush=String(dadosPush.telefone||'').replace(/[^0-9]/g,'');
 if(!telPush&&dadosPush.url){try{telPush=new URLSearchParams(String(dadosPush.url).split('?')[1]||'').get('tel')||''}catch(e){}}
 if(typeof mostrarTela==='function')mostrarTela('atendimento');
 if(telPush)abrir(telPush)});
@@ -17662,7 +17939,7 @@ window.addEventListener('load',function(){
    Ficha usa apenas dados ja existentes (listaAtual, etiquetas, fechadas).
    Cuidado: rotulos evitam os textos que os scripts injetados capturam
    (menu4/menuTopo), para nao duplicar nem sumir com botoes. */
-const TELAS_PLATAFORMA = ['atendimento','campanhas','contatos','funil','relatorios','configuracoes'];
+const TELAS_PLATAFORMA = ['atendimento','campanhas','contatos','funil','relatorios','anuncios','configuracoes'];
 function ehCelularPaisagem() {
   try { return window.matchMedia('(max-height: 500px) and (max-width: 1024px) and (pointer: coarse)').matches; }
   catch (e) { return window.innerHeight <= 500 && window.innerWidth > 768 && window.innerWidth <= 1024; }
@@ -17861,14 +18138,15 @@ function alternarFichaMobile() {
   }
   /* Aberta de verdade = overlay do celular OU abinha da direita aberta
      (tablet/desktop). Fechar pela ficha nao pode reabrir por engano. */
+  var ehCelFicha = (typeof ehCelularPainel === 'function') ? ehCelularPainel() : window.innerWidth <= 768;
   var estavaAberta = document.body.classList.contains('ficha-aberta') ||
-    !document.body.classList.contains('direita-fechada');
+    (!ehCelFicha && !document.body.classList.contains('direita-fechada'));
   var aberta = !estavaAberta;
   document.body.classList.toggle('ficha-aberta', aberta);
   /* Sincroniza o overlay do celular com a preferencia manual: fechar no
      botao Fechar grava fechada, pra proxima conversa nao mostrar a ficha
      sozinha; abrir explicitamente grava aberta. */
-  try { definirAbinha('direita', !aberta); } catch (e) {}
+  try { if (!ehCelFicha || !aberta) definirAbinha('direita', !aberta); } catch (e) {}
   if (aberta) atualizarFichaCliente(true);
 }
 let fichaCarregandoDesde = 0;
@@ -17913,7 +18191,10 @@ async function salvarFichaCliente() {
     telefone: tel,
     nome: c.nome ? c.nome.value.trim() : '',
     interesse: c.interesse ? c.interesse.value : '',
-    anotacoes: c.anotacoes ? c.anotacoes.value : ''
+    anotacoes: c.anotacoes ? c.anotacoes.value : '',
+    baseAtualizadoEm: (rascunhosFicha[tel] && rascunhosFicha[tel].baseAtualizadoEm != null)
+      ? rascunhosFicha[tel].baseAtualizadoEm
+      : (fichaDados.atualizadoEm || null)
   };
   const invalido = corpo.nome.length > 120 ? 'Nome muito longo (máximo 120 letras).'
     : corpo.interesse.length > 500 ? 'Interesse muito longo (máximo 500 letras).'
@@ -18499,6 +18780,7 @@ async function renderizarRelatorios() {
     const resumo = d.resumo, base = d.base;
     const textoPeriodo = document.getElementById('relatorioPeriodoTexto');
     if (textoPeriodo) textoPeriodo.textContent =
+      ((d.avisos && d.avisos.length) ? '⚠️ ' + d.avisos.join(' ') + ' ' : '') +
       d.periodo.rotulo + ' · de ' + fmtDataRelatorio(d.periodo.inicio) +
       ' até agora (horário de Brasília). Base: ' + base.conversas + ' conversa(s), ' +
       base.mensagens + ' mensagem(ns) registrada(s)' +
@@ -19737,7 +20019,15 @@ window.abrirLinkIdeias=function(url,nome){
   if(!url){alert('O link de '+nome+' ainda não foi colado. Vai em Configurações, cartão Atalhos externos, cola o endereço e salva.');return}
   window.open(url,'_blank','noopener');
 };
-window.abrirGerenciadorIdeias=async function(){await carregarAtalhosIdeias();abrirLinkIdeias(atalhosIdeias.gerenciador,'Gerenciador de anúncios')};
+window.abrirGerenciadorIdeias=function(){
+  var janela=window.open('about:blank','_blank');
+  carregarAtalhosIdeias().then(function(){
+    var url=atalhosIdeias.gerenciador;
+    if(!url){if(janela)janela.close();alert('O link do Gerenciador de anúncios ainda não foi colado. Vai em Configurações, cartão Atalhos externos, cola o endereço e salva.');return}
+    if(janela){try{janela.opener=null}catch(e){} janela.location.href=url}
+    else window.open(url,'_blank','noopener');
+  });
+};
 window.fecharAtalhosIdeias=function(){modalAtalhos.style.display='none'};
 window.abrirAtalhosIdeias=async function(){
   await carregarAtalhosIdeias();
@@ -19764,6 +20054,7 @@ window.carregarAnunciosIdeias=async function(){
   }catch(e){caixa.innerHTML='<p>Não consegui carregar: '+escI(e.message)+'</p>'}
 };
 window.salvarGastoIdeias=async function(){
+  if(window.__salvandoGasto)return;window.__salvandoGasto=true;
   var fb=document.getElementById('gastoFeedback');
   try{
     await postIdeias('/api/anuncios/gastos',{
@@ -19774,12 +20065,15 @@ window.salvarGastoIdeias=async function(){
     document.getElementById('gastoValor').value='';document.getElementById('gastoDescricao').value='';
     fb.textContent='✅ Gasto registrado.';fb.className='fichaFeedback';
     carregarAnunciosIdeias();
-  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}finally{window.__salvandoGasto=false}
 };
 window.excluirGastoIdeias=async function(id){
+  if(window.__excluindoGasto)return;
   if(!confirm('Excluir esse registro de gasto?'))return;
+  window.__excluindoGasto=true;
   try{await postIdeias('/api/anuncios/gastos/excluir',{id:id});carregarAnunciosIdeias()}
   catch(e){alert('Não consegui excluir: '+e.message)}
+  finally{window.__excluindoGasto=false}
 };
 
 /* Cartao de links em Configuracoes */
@@ -19802,6 +20096,7 @@ window.carregarAtalhosConfigIdeias=async function(){
   Object.keys(mapa).forEach(function(id){var el=document.getElementById(id);if(el&&document.activeElement!==el)el.value=atalhosIdeias[mapa[id]]||''});
 };
 window.salvarAtalhosIdeias=async function(){
+  if(window.__salvandoAtalhos)return;window.__salvandoAtalhos=true;
   var fb=document.getElementById('atalhosFeedback');
   try{
     var d=await postIdeias('/api/atalhos',{
@@ -19812,7 +20107,7 @@ window.salvarAtalhosIdeias=async function(){
       gerenciador:document.getElementById('atalhoGerenciador').value});
     atalhosIdeias=Object.assign({creditoFacil:'https://pre.vivazcreditofacil.com.br/#/7105'},d.atalhos);atualizarLinkCreditoFacilFicha();
     fb.textContent='✅ Atalhos salvos.';fb.className='fichaFeedback';
-  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}finally{window.__salvandoAtalhos=false}
 };
 
 /* Pasta Credito Facil: botao na ficha + modal */
@@ -19864,7 +20159,7 @@ window.mudouStatusPastaIdeias=function(){
 };
 window.fecharPastaIdeias=function(){modalPasta.style.display='none'};
 window.abrirPastaIdeias=async function(tel){
-  pastaTelAtual=tel;
+  pastaTelAtual=tel;window.__pastaBaseAtualizadoEm=null;
   var c=(typeof listaAtual!=='undefined'?listaAtual:[]).find(function(x){return x.telefone===tel});
   document.getElementById('pastaTelefone').value=tel;
   document.getElementById('pastaSubIdeias').textContent='Pasta do cliente '+(c&&c.nome?c.nome:tel)+' — telefone já preenchido, completa o resto e salva.';
@@ -19872,7 +20167,8 @@ window.abrirPastaIdeias=async function(tel){
   modalPasta.style.display='flex';
   try{
     var d=await apiIdeias('/api/pastas/'+tel);
-    var p=d.pasta||{};
+    if(pastaTelAtual!==tel)return;
+    var p=d.pasta||{};window.__pastaBaseAtualizadoEm=p.atualizadoEm||null;
     var docs=(p.documentos&&p.documentos.length)?p.documentos:(d.documentosPadrao||DOCS_PADRAO).map(function(n){return{nome:n,recebido:false}});
     document.getElementById('pastaNome').value=p.nome||(c&&c.nome&&c.nome!==tel?c.nome:'');
     document.getElementById('pastaCpf').value=p.cpf||'';
@@ -19893,12 +20189,14 @@ window.abrirPastaIdeias=async function(tel){
   }
 };
 window.salvarPastaIdeias=async function(){
+  if(window.__salvandoPasta)return;window.__salvandoPasta=true;
+  var telSalvarPasta=pastaTelAtual;
   var fb=document.getElementById('pastaFeedback');
   var docs=[].map.call(document.querySelectorAll('.docPastaCheck'),function(el){
     return{nome:el.dataset.nome,recebido:el.checked};
   });
   try{
-    await postIdeias('/api/pastas',{telefone:pastaTelAtual,
+    var salvoPasta=await postIdeias('/api/pastas',{telefone:telSalvarPasta,baseAtualizadoEm:window.__pastaBaseAtualizadoEm,
       nome:document.getElementById('pastaNome').value,
       cpf:document.getElementById('pastaCpf').value,
       renda:document.getElementById('pastaRenda').value,
@@ -19907,8 +20205,9 @@ window.salvarPastaIdeias=async function(){
       motivo:document.getElementById('pastaMotivo').value,
       documentos:docs,
       anotacoes:document.getElementById('pastaAnotacoes').value});
+    if(salvoPasta&&salvoPasta.pasta)window.__pastaBaseAtualizadoEm=salvoPasta.pasta.atualizadoEm||null;
     fb.textContent='✅ Pasta salva.';fb.className='fichaFeedback';
-  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}finally{window.__salvandoPasta=false}
 };
 
 /* Carrega dados ao abrir as telas novas */
@@ -19957,9 +20256,13 @@ function garantirTabelasIdeias() {
 function numeroDinheiroIdeias(v) {
   if (v === null || v === undefined || v === '') return null;
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
-  let s = String(v).replace(/[^0-9.,]/g, '');
-  if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  let s = String(v).trim().replace(/^R\$\s*/i, '');
+  if (!/^[0-9.,]+$/.test(s)) return null;
+  if (s.includes(',') && s.includes('.')) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+    else s = s.replace(/,/g, '');
+  } else if (s.includes(',')) s = s.replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = Number(s);
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
@@ -20017,12 +20320,15 @@ app.get('/api/pastas', async (req, res) => {
   try { res.json({ ok: true, semBanco: !banco, pastas: await listarPastasIdeias() }); }
   catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar as pastas.') }); }
 });
-app.post('/api/pastas', async (req, res) => {
+app.post('/api/pastas', (req, res) => comTravaEstado('pasta:' + String((req.body || {}).telefone || ''), () => salvarPastaRota(req, res)));
+async function salvarPastaRota(req, res) {
   const operador = operadorDoPedido(req);
   if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
   const corpo = req.body || {};
   const tel = telefoneValidadoServidor(corpo.telefone);
   if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  if (corpo.status !== undefined && corpo.status !== '' && !STATUS_PASTA.includes(corpo.status))
+    return res.status(400).json({ erro: 'Status da pasta inválido. Escolhe iniciada, em análise, aprovada ou reprovada.' });
   const status = STATUS_PASTA.includes(corpo.status) ? corpo.status : 'iniciada';
   const motivo = status === 'reprovada' && MOTIVOS_REPROVACAO.includes(corpo.motivo)
     ? corpo.motivo : '';
@@ -20041,6 +20347,9 @@ app.post('/api/pastas', async (req, res) => {
     recebido: !!(d && d.recebido) })).filter(d => d.nome);
   try {
     const anterior = await lerPastaIdeias(tel);
+    if (corpo.baseAtualizadoEm != null && anterior && anterior.atualizadoEm &&
+        Number(corpo.baseAtualizadoEm) !== anterior.atualizadoEm)
+      return res.status(409).json({ erro: 'Essa pasta foi alterada em outro aparelho agora há pouco. Recarrega a pasta antes de salvar pra não apagar o que foi feito lá.', pasta: anterior });
     const agora = Date.now();
     const linha = { telefone: tel, nome: nome, cpf: cpf, renda: renda,
       valor_imovel: valorImovel, status: status, motivo: motivo,
@@ -20060,7 +20369,7 @@ app.post('/api/pastas', async (req, res) => {
     }
     res.json({ ok: true, semBanco: !banco, pasta: pastaPublica(linha) });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a pasta.') }); }
-});
+}
 function gastoPublico(l) {
   return { id: Number(l.id), periodoInicio: l.periodo_inicio,
     periodoFim: l.periodo_fim, valor: Number(l.valor) || 0,
@@ -20094,6 +20403,12 @@ app.post('/api/anuncios/gastos', async (req, res) => {
     return res.status(400).json({ erro: 'Valor inválido. Escreve o gasto, ex.: 150,00.' });
   const descricao = String(corpo.descricao || '').trim().slice(0, 200);
   try {
+    const gastosRecentes = await listarGastosIdeias();
+    const duplicadoGasto = gastosRecentes.find(g => g.periodoInicio === inicio &&
+      g.periodoFim === fim && Math.abs(g.valor - valor) < 0.005 &&
+      g.descricao === descricao && g.criadoEm && Date.now() - g.criadoEm < 60000);
+    if (duplicadoGasto)
+      return res.json({ ok: true, semBanco: !banco, gasto: duplicadoGasto, duplicado: true });
     let linha;
     if (!banco) {
       linha = { id: proximoGastoMemoria++, periodo_inicio: inicio,
@@ -20124,11 +20439,12 @@ app.post('/api/anuncios/gastos/excluir', async (req, res) => {
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui excluir o gasto.') }); }
 });
 function linkAtalhoValido(v) {
-  const s = String(v || '').trim().slice(0, 500);
+  const s = String(v || '').trim();
   if (!s) return '';
+  if (s.length > 500) return null;
   try {
     const u = new URL(s);
-    return (u.protocol === 'https:' || u.protocol === 'http:') ? s : null;
+    return (u.protocol === 'https:' && !u.username && !u.password) ? s : null;
   } catch (e) { return null; }
 }
 async function lerAtalhosIdeias() {
@@ -20209,10 +20525,12 @@ app.get('/api/ideias/resumo', async (req, res) => {
     const inicioAnterior = somarDiasGrafico(fimAnterior, -(totalDiasResumo - 1));
     const inicioAnteriorTs = inicioDiaSaoPauloGrafico(inicioAnterior);
     let totalEtiquetasResumo = 2;
-    if (banco) { await garantirEtiquetasBanco(); totalEtiquetasResumo = (await lerConfigEtiquetasBanco()).nomes.length; }
+    let nomesResumo = ['1 - Mario Lopes', '2 - Rua da Mooca'];
+    if (banco) { await garantirEtiquetasBanco(); nomesResumo = (await lerConfigEtiquetasBanco()).nomes; totalEtiquetasResumo = nomesResumo.length; }
     const anterior = { captados: 0, evolucoes: new Array(totalEtiquetasResumo).fill(0),
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     const primeirasTs = [];
+    const primeiraPorTelefone = new Map();
     const baldes = new Map();
     const balde = dia => {
       const chave = chaveBaldeIdeias(dia, granularidade);
@@ -20222,41 +20540,62 @@ app.get('/api/ideias/resumo', async (req, res) => {
       return baldes.get(chave);
     };
     // Garante baldes vazios no caminho (dia/semana/mes), sem inventar dado.
-    if (granularidade === 'dia' || granularidade === 'semana') {
-      for (let d = inicio; d <= fim; d = somarDiasGrafico(d, granularidade === 'dia' ? 1 : 7)) balde(d);
-      balde(fim);
-    }
+    for (let d = inicio; d <= fim; d = somarDiasGrafico(d, 1)) balde(d);
     for (const c of conversas.values()) {
       let primeira = null;
       for (const m of c.mensagens) {
         const ts = Number(m.ts) || 0;
         if (ts > 0 && (primeira === null || ts < primeira)) primeira = ts;
       }
-      if (primeira !== null) primeirasTs.push(primeira);
+      if (primeira !== null) { primeirasTs.push(primeira);
+        primeiraPorTelefone.set(String(telConvResumo).replace(/\D/g, ''), primeira); }
       if (primeira !== null && primeira >= inicioTs && primeira < fimTs)
         balde(diaSaoPauloGrafico(primeira)).captados++;
       if (primeira !== null && primeira >= inicioAnteriorTs && primeira < inicioTs)
         anterior.captados++;
     }
     let historicoDesde = null;
+    var evoCaptadosResumo = new Array(totalEtiquetasResumo).fill(0);
     if (banco) {
       await garantirHistoricoEtiquetas();
       const rHist = await banco.query(
-        'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
+        'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
         [inicioTs, fimTs]);
+      // Auditoria 01/01: evolucao conta PESSOA distinta por etiqueta
+      // (ida-e-volta nao infla); conversao so quem foi captado no periodo.
+      const evoVistasResumo = new Set();
+      var evoTotalVistasResumo = new Set();
+      const evoCaptadosVistas = new Set();
       for (const m of rHist.rows) {
         const para = indiceValido(m.para);
-        if (para !== null && para < totalEtiquetasResumo) balde(diaSaoPauloGrafico(Number(m.ts))).evolucoes[para]++;
+        const telEvo = String(m.telefone || '').replace(/\D/g, '');
+        if (para === null || para >= totalEtiquetasResumo) continue;
+        const chaveBalde = chaveBaldeIdeias(diaSaoPauloGrafico(Number(m.ts)), granularidade) + '|' + telEvo + '|' + para;
+        if (!evoVistasResumo.has(chaveBalde)) {
+          evoVistasResumo.add(chaveBalde);
+          balde(diaSaoPauloGrafico(Number(m.ts))).evolucoes[para]++;
+        }
+        evoTotalVistasResumo.add(telEvo + '|' + para);
+        const primeiraTel = primeiraPorTelefone.get(telEvo);
+        const chaveCap = telEvo + '|' + para;
+        if (primeiraTel !== undefined && primeiraTel >= inicioTs && primeiraTel < fimTs &&
+            !evoCaptadosVistas.has(chaveCap)) {
+          evoCaptadosVistas.add(chaveCap); evoCaptadosResumo[para]++;
+        }
       }
       const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
       historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
         ? Number(rDesde.rows[0].desde) : null;
       const rHistAnterior = await banco.query(
-        'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
+        'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
         [inicioAnteriorTs, inicioTs]);
+      const evoAnteriorVistas = new Set();
       for (const m of rHistAnterior.rows) {
         const para = indiceValido(m.para);
-        if (para !== null && para < totalEtiquetasResumo) anterior.evolucoes[para]++;
+        const chaveEvoAnt = String(m.telefone || '').replace(/\D/g, '') + '|' + para;
+        if (para !== null && para < totalEtiquetasResumo && !evoAnteriorVistas.has(chaveEvoAnt)) {
+          evoAnteriorVistas.add(chaveEvoAnt); anterior.evolucoes[para]++;
+        }
       }
     }
     // Tempo medio em cada etiqueta: so intervalos FECHADOS (entrou numa
@@ -20266,18 +20605,18 @@ app.get('/api/ideias/resumo', async (req, res) => {
       () => ({ amostras: 0, mediaMs: null }));
     if (banco) {
       const rTudo = await banco.query(
-        'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts < $1 ORDER BY telefone, ts, id',
+        'SELECT telefone, para, ts, origem FROM etiquetas_historico WHERE ts < $1 ORDER BY telefone, ts, id',
         [fimTs]);
       const somasTempo = new Array(totalEtiquetasResumo).fill(0);
-      let telAtual = null, idxAtual = null, desdeAtual = null;
+      let telAtual = null, idxAtual = null, desdeAtual = null, origemAtual = null;
       for (const m of rTudo.rows) {
         const tel = String(m.telefone), ts = Number(m.ts);
         if (tel === telAtual && idxAtual !== null && desdeAtual !== null &&
-            ts >= inicioTs && ts < fimTs && ts > desdeAtual && idxAtual < totalEtiquetasResumo) {
+            ts >= inicioTs && ts < fimTs && ts > desdeAtual && origemAtual !== 'importacao' && idxAtual < totalEtiquetasResumo) {
           somasTempo[idxAtual] += ts - desdeAtual;
           tempoMedioEtiquetas[idxAtual].amostras++;
         }
-        telAtual = tel; idxAtual = indiceValido(m.para); desdeAtual = ts;
+        telAtual = tel; idxAtual = indiceValido(m.para); desdeAtual = ts; origemAtual = m.origem || null;
       }
       tempoMedioEtiquetas.forEach((t, i) => {
         t.mediaMs = t.amostras ? Math.round(somasTempo[i] / t.amostras) : null;
@@ -20286,10 +20625,14 @@ app.get('/api/ideias/resumo', async (req, res) => {
     const pastas = await listarPastasIdeias();
     const motivos = { restricao_geral: 0, restricao_interna: 0,
       comprometimento_renda: 0 };
+    const motivosAgora = { restricao_geral: 0, restricao_interna: 0,
+      comprometimento_renda: 0 };
     const pastasStatus = { iniciada: 0, em_analise: 0, aprovada: 0, reprovada: 0 };
     for (const p of pastas) {
       pastasStatus[p.status] = (pastasStatus[p.status] || 0) + 1;
-      if (p.status === 'reprovada' && motivos[p.motivo] !== undefined) motivos[p.motivo]++;
+      if (p.status === 'reprovada' && motivosAgora[p.motivo] !== undefined) motivosAgora[p.motivo]++;
+      if (p.status === 'reprovada' && p.statusEm && p.statusEm >= inicioTs && p.statusEm < fimTs &&
+          motivos[p.motivo] !== undefined) motivos[p.motivo]++;
       if (p.criadoEm && p.criadoEm >= inicioTs && p.criadoEm < fimTs)
         balde(diaSaoPauloGrafico(p.criadoEm)).pastasIniciadas++;
       if (p.statusEm && p.statusEm >= inicioTs && p.statusEm < fimTs) {
@@ -20328,11 +20671,20 @@ app.get('/api/ideias/resumo', async (req, res) => {
     }
     const gastos = await listarGastosIdeias();
     for (const g of gastos) {
-      // Gasto conta no periodo em que comeca (registro manual, sem rateio).
-      if (g.periodoInicio >= inicio && g.periodoInicio <= fim)
-        balde(g.periodoInicio).gasto += g.valor;
-      if (g.periodoInicio >= inicioAnterior && g.periodoInicio <= fimAnterior)
-        anterior.gasto += g.valor;
+      // Auditoria 01/01: gasto rateado por dia de sobreposicao com o
+      // periodo (gasto dez-jan nao some de janeiro nem pesa todo em dez).
+      const diasGasto = Math.max(1, Math.round((inicioDiaSaoPauloGrafico(g.periodoFim) -
+        inicioDiaSaoPauloGrafico(g.periodoInicio)) / 86400000) + 1);
+      const porDiaGasto = g.valor / diasGasto;
+      const iniSobre = g.periodoInicio > inicio ? g.periodoInicio : inicio;
+      const fimSobre = g.periodoFim < fim ? g.periodoFim : fim;
+      for (let d = iniSobre; d <= fimSobre; d = somarDiasGrafico(d, 1))
+        balde(d).gasto += porDiaGasto;
+      const iniSobreAnt = g.periodoInicio > inicioAnterior ? g.periodoInicio : inicioAnterior;
+      const fimSobreAnt = g.periodoFim < fimAnterior ? g.periodoFim : fimAnterior;
+      if (iniSobreAnt <= fimSobreAnt)
+        anterior.gasto += porDiaGasto * (Math.round((inicioDiaSaoPauloGrafico(fimSobreAnt) -
+          inicioDiaSaoPauloGrafico(iniSobreAnt)) / 86400000) + 1);
     }
     const serie = [...baldes.values()].sort((a, b) =>
       a.periodo < b.periodo ? -1 : a.periodo > b.periodo ? 1 : 0);
@@ -20340,18 +20692,22 @@ app.get('/api/ideias/resumo', async (req, res) => {
       pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
     for (const b of serie) {
       totais.captados += b.captados;
-      b.evolucoes.forEach((v, i) => { totais.evolucoes[i] += v; });
       totais.pastasIniciadas += b.pastasIniciadas;
       totais.pastasAprovadas += b.pastasAprovadas;
       totais.pastasReprovadas += b.pastasReprovadas;
       totais.gasto += b.gasto;
     }
+    if (typeof evoTotalVistasResumo !== 'undefined')
+      for (const chaveEvoTotal of evoTotalVistasResumo) {
+        const idxEvoTotal = Number(chaveEvoTotal.split('|')[1]);
+        if (idxEvoTotal >= 0 && idxEvoTotal < totalEtiquetasResumo) totais.evolucoes[idxEvoTotal]++;
+      }
     // As etapas antigas Visita Agendada/Comprou sairam com as
     // etiquetas 1 a 9: custo por visita/venda fica sem dados (nao
     // inventa numero a partir de etiqueta de empreendimento).
     const visitas = 0, vendas = 0;
-    const custo = qtd => qtd > 0 ? totais.gasto / qtd : null;
-    const custoAnterior = qtd => qtd > 0 ? anterior.gasto / qtd : null;
+    const custo = qtd => qtd > 0 && totais.gasto > 0 ? totais.gasto / qtd : null;
+    const custoAnterior = qtd => qtd > 0 && anterior.gasto > 0 ? anterior.gasto / qtd : null;
     // Leads por dia da semana (segunda a domingo), no periodo.
     const rotulosSemana = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
     const leadsPorDiaSemana = rotulosSemana.map((rotulo, i) =>
@@ -20364,15 +20720,15 @@ app.get('/api/ideias/resumo', async (req, res) => {
     }
     // Conversao dos captados pra cada etiqueta (sao empreendimentos
     // lado a lado, nao etapas em fila). Sem base, taxa null.
-    const conversaoEtapas = totais.evolucoes.map((avancaram, i) => {
+    const conversaoEtapas = evoCaptadosResumo.map((avancaram, i) => {
       const base = totais.captados;
       return { idx: i, base: base, avancaram: avancaram,
-        taxa: base > 0 ? avancaram / base : null };
+        taxa: base > 0 ? Math.min(1, avancaram / base) : null };
     });
     const decididas = totais.pastasAprovadas + totais.pastasReprovadas;
     res.json({ ok: true, semBanco: !banco, inicio: inicio, fim: fim,
       granularidade: granularidade, serie: serie, totais: totais,
-      motivos: motivos, pastasStatus: pastasStatus,
+      motivos: motivos, motivosAgora: motivosAgora, pastasStatus: pastasStatus, nomes: nomesResumo,
       historicoDesde: historicoDesde,
       leadsPorDiaSemana: leadsPorDiaSemana,
       conversaoEtapas: conversaoEtapas,
