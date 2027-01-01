@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-chips-iguais-1';
+const VERSAO_PAINEL = '2027-01-01-manual-nome-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -9273,6 +9273,65 @@ async function mapaEtiquetasCampanha() {
   }
   return { mapa: mapa, nomes: nomes };
 }
+
+// Publico manual da campanha (01/01): ele cola nome e numero, uma
+// pessoa por linha, em qualquer ordem ("Maria; 11 99999-9999",
+// "Maria, 11999999999", "11999999999 Maria", com/sem 55). Sem DDD
+// (so o numero de 8/9 digitos) assume DDD 11 (Sao Paulo) e a previa
+// mostra o numero montado pra ele conferir. Servidor valida de novo.
+const LIMITE_MANUAL_CAMPANHA = 2000;
+function analisarListaManualCampanha(texto) {
+  const linhasBrutas = String(texto || '').split(/\r\n|\r|\n/)
+    .map(l => l.trim()).filter(Boolean);
+  const entradas = [], invalidos = [], vistos = new Map();
+  let repetidos = 0, aviso = '';
+  let linhas = linhasBrutas;
+  if (linhas.length > LIMITE_MANUAL_CAMPANHA) {
+    aviso = 'A lista tem ' + linhas.length + ' linhas: o limite por campanha manual é ' +
+      LIMITE_MANUAL_CAMPANHA + '. As linhas depois da ' + LIMITE_MANUAL_CAMPANHA +
+      'ª ficaram de fora — faz outra campanha com o resto.';
+    linhas = linhas.slice(0, LIMITE_MANUAL_CAMPANHA);
+  }
+  for (const linha of linhas) {
+    // Cabecalho colado de planilha ("nome;telefone") nao e pessoa.
+    if (!/\d{8,}/.test(linha.replace(/\D/g, '')) &&
+        /nome/i.test(linha) && /(telefone|numero|número|celular|whatsapp)/i.test(linha))
+      continue;
+    const candidatos = linha.match(/\+?\d[\d\s().-]{6,}\d/g) || [];
+    let melhor = null;
+    for (const cand of candidatos) {
+      const digitos = cand.replace(/\D/g, '').length;
+      if (digitos >= 8 && digitos <= 13 &&
+          (!melhor || digitos > melhor.replace(/\D/g, '').length)) melhor = cand;
+    }
+    if (!melhor) {
+      invalidos.push({ linha: linha.slice(0, 80), motivo: 'não achei um número nessa linha' });
+      continue;
+    }
+    let digitos = melhor.replace(/\D/g, '');
+    if (digitos.length === 8 || digitos.length === 9) digitos = '5511' + digitos;
+    const norm = normalizarTelefoneBR(digitos);
+    if (norm.erro) {
+      invalidos.push({ linha: linha.slice(0, 80), motivo: norm.erro });
+      continue;
+    }
+    const nome = linha.replace(melhor, ' ')
+      .replace(/^[\s;,|\t"']+|[\s;,|\t"']+$/g, '')
+      .replace(/\s+/g, ' ').trim().slice(0, 120);
+    const nomeLimpo = /^\d+$/.test(nome) ? '' : nome;
+    if (vistos.has(norm.telefone)) {
+      repetidos++;
+      const ja = vistos.get(norm.telefone);
+      if (!ja.nome && nomeLimpo) ja.nome = nomeLimpo;
+      continue;
+    }
+    const entrada = { telefone: norm.telefone, nome: nomeLimpo };
+    vistos.set(norm.telefone, entrada);
+    entradas.push(entrada);
+  }
+  return { entradas: entradas, invalidos: invalidos, repetidos: repetidos,
+    totalLinhas: linhasBrutas.length, aviso: aviso };
+}
 // Resolve o publico AGORA: contatos do painel (conversas + importados),
 // filtrados, sem duplicado, sem descadastrado, sem lista negra, so com
 // telefone brasileiro valido. Usado na contagem ao vivo e na criacao.
@@ -9292,6 +9351,7 @@ async function resolverPublicoCampanha(tipo, valor) {
   const contatos = listaContatosMesclada();
   let filtrados = contatos, descricao = 'Todos os contatos do painel';
   let avisoEtiquetas = '';
+  let extrasManual = null;
   if (tipo === 'etiqueta') {
     const idx = indiceValido(valor);
     const { mapa, nomes, aviso } = await mapaEtiquetasCampanha();
@@ -9320,10 +9380,27 @@ async function resolverPublicoCampanha(tipo, valor) {
       naoEncontrados: [...queridos].filter(tel => !achados.has(tel)).length,
       invalidosPedidos: invalidosPedidos.total
     };
+  } else if (tipo === 'manual') {
+    // Numeros inseridos manualmente com nome: quem ja existe no painel
+    // mantem o nome que ja tem (o manual so preenche quem nao tem);
+    // o nome colado vai no disparo e e salvo na ficha ao criar.
+    const analise = analisarListaManualCampanha(valor);
+    descricao = 'Números inseridos manualmente';
+    filtrados = analise.entradas.map(e => {
+      const fichaM = fichasContatos.get(e.telefone);
+      const conversaM = conversas.get(e.telefone);
+      const nomeExistente = nomeUtilContato(
+        (fichaM && fichaM.nome) || cacheNomesSalvos.get(e.telefone) ||
+        (conversaM ? conversaM.nome : ''), e.telefone);
+      return { telefone: e.telefone, nome: e.nome || nomeExistente,
+        nomeManual: e.nome, nomeExistente: nomeExistente };
+    });
+    extrasManual = analise;
+    avisoEtiquetas = analise.aviso || '';
   }
   const listaNegra = await conjuntoListaNegra();
   const destinatarios = [], vistos = new Set();
-  const excluidos = { optout: 0, listaNegra: 0, invalidos: 0, naoEncontrados: 0 };
+  const excluidos = { optout: 0, listaNegra: 0, invalidos: 0, naoEncontrados: 0, repetidos: 0 };
   if (typeof excluidosSelecionados !== 'undefined') {
     excluidos.naoEncontrados = excluidosSelecionados.naoEncontrados;
     excluidos.invalidos += excluidosSelecionados.invalidosPedidos;
@@ -9336,10 +9413,18 @@ async function resolverPublicoCampanha(tipo, valor) {
     vistos.add(tel);
     if (optoutMem.has(tel)) { excluidos.optout++; continue; }
     if (listaNegra.has(tel)) { excluidos.listaNegra++; continue; }
-    destinatarios.push({ telefone: tel, nome: nomeUtilContato(contato.nome, tel) });
+    destinatarios.push({ telefone: tel, nome: nomeUtilContato(contato.nome, tel),
+      nomeManual: contato.nomeManual || '', nomeExistente: contato.nomeExistente || '' });
+  }
+  if (extrasManual) {
+    excluidos.invalidos += extrasManual.invalidos.length;
+    excluidos.repetidos = extrasManual.repetidos;
   }
   return { destinatarios: destinatarios, excluidos: excluidos,
-    totalBase: filtrados.length, descricao: descricao, aviso: avisoEtiquetas };
+    totalBase: extrasManual ? extrasManual.totalLinhas : filtrados.length,
+    descricao: descricao, aviso: avisoEtiquetas,
+    semNome: destinatarios.filter(d => !d.nome).length,
+    invalidosAmostra: extrasManual ? extrasManual.invalidos.slice(0, 10) : [] };
 }
 function resumoCampanha(c) {
   const r = { total: c.destinatarios.length, pendentes: 0, enviados: 0, entregues: 0,
@@ -9493,7 +9578,9 @@ async function enviarCampanhaInterno(c) {
       await salvarDestinatarioSeguro(d);
       continue;
     }
-    const nome = arrumarPrimeiroNome(d.nome);
+    const nomePadraoCampanha = String((c.variaveis && c.variaveis.__nomePadrao) || '').trim();
+    const nome = String(d.nome || '').trim() ? arrumarPrimeiroNome(d.nome)
+      : (nomePadraoCampanha || arrumarPrimeiroNome(d.nome));
     const valores = normalizarValoresModelo({ variaveis: c.variaveis }, info, nome, PRODUTO_PADRAO_MODELO);
     let montado;
     try { montado = montarComponentesModelo(info, valores); }
@@ -9945,15 +10032,33 @@ app.get('/api/campanhas/opcoes', async (req, res) => {
       aviso: avisoEtiquetasOpcoes || '' });
   } catch (e) { res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
+function respostaPublicoCampanha(res, tipo, publico) {
+  res.json({ tipo: tipo, descricao: publico.descricao, total: publico.destinatarios.length,
+    totalBase: publico.totalBase, excluidos: publico.excluidos,
+    amostra: publico.destinatarios.slice(0, 10)
+      .map(d => ({ telefone: d.telefone, nome: d.nome })),
+    semNome: publico.semNome || 0,
+    invalidosAmostra: publico.invalidosAmostra || [],
+    semBanco: !banco || !campanhasBancoOk, aviso: publico.aviso || '' });
+}
 app.get('/api/campanhas/publico', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   const tipo = ['todos', 'etiqueta', 'interesse'].includes(req.query.tipo) ? req.query.tipo : 'todos';
   try {
-    const publico = await resolverPublicoCampanha(tipo, req.query.valor);
-    res.json({ tipo: tipo, descricao: publico.descricao, total: publico.destinatarios.length,
-      totalBase: publico.totalBase, excluidos: publico.excluidos,
-      amostra: publico.destinatarios.slice(0, 10),
-      semBanco: !banco || !campanhasBancoOk, aviso: publico.aviso || '' });
+    respostaPublicoCampanha(res, tipo, await resolverPublicoCampanha(tipo, req.query.valor));
+  } catch (e) { res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
+});
+// Previa do publico manual: a lista colada nao cabe na URL, vai no corpo.
+app.post('/api/campanhas/publico', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  if (corpo.tipo !== 'manual')
+    return res.status(400).json({ erro: 'Prévia por aqui é só do público manual.' });
+  if (String(corpo.listaManual || '').length > 400000)
+    return res.status(400).json({ erro: 'Lista longa demais. Cola no máximo ' + LIMITE_MANUAL_CAMPANHA + ' pessoas por campanha.' });
+  try {
+    respostaPublicoCampanha(res, 'manual',
+      await resolverPublicoCampanha('manual', corpo.listaManual));
   } catch (e) { res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') }); }
 });
 app.get('/api/campanhas/optout', async (req, res) => {
@@ -10025,8 +10130,8 @@ app.post('/api/campanhas', async (req, res) => {
   if (variaveisCampanhaBrutas && typeof variaveisCampanhaBrutas === 'object' &&
       Object.values(variaveisCampanhaBrutas).some(v => String(v == null ? '' : v).length > 1000))
     return res.status(400).json({ erro: 'Uma variável do modelo ficou longa demais (máximo 1000 letras).' });
-  const tipo = ['todos', 'etiqueta', 'interesse', 'selecionados'].includes(corpo.publicoTipo) ? corpo.publicoTipo : null;
-  if (!tipo) return res.status(400).json({ erro: 'Escolhe o público da campanha (etiqueta, interesse ou todos).' });
+  const tipo = ['todos', 'etiqueta', 'interesse', 'selecionados', 'manual'].includes(corpo.publicoTipo) ? corpo.publicoTipo : null;
+  if (!tipo) return res.status(400).json({ erro: 'Escolhe o público da campanha (etiqueta, interesse, manual ou todos).' });
   // Acoes em lote: publico 'selecionados' manda os telefones marcados
   // (limite sao por chamada). O publicoValor guardado e so a impressao
   // digital da selecao (hash), nunca a lista de telefones.
@@ -10047,6 +10152,21 @@ app.post('/api/campanhas', async (req, res) => {
     return res.status(400).json({ erro: 'Escolhe a etiqueta do público.' });
   if (tipo === 'interesse' && !String(corpo.publicoValor || '').trim())
     return res.status(400).json({ erro: 'Escreve o interesse do público (ex.: Mooca, 2 dorms).' });
+  if (tipo === 'manual') {
+    if (!String(corpo.listaManual || '').trim())
+      return res.status(400).json({ erro: 'Cola a lista com nome e número, uma pessoa por linha.' });
+    if (String(corpo.listaManual).length > 400000)
+      return res.status(400).json({ erro: 'Lista longa demais. Cola no máximo ' + LIMITE_MANUAL_CAMPANHA + ' pessoas por campanha.' });
+    // Impressao digital da lista (telefone+nome), igual ao lote: o
+    // publicoValor guardado nunca e a lista de telefones.
+    const analiseHash = analisarListaManualCampanha(corpo.listaManual);
+    if (!analiseHash.entradas.length)
+      return res.status(400).json({ erro: 'Não achei nenhum número válido na lista. Confere o formato: nome e número, uma pessoa por linha.' });
+    valorPublicoEfetivo = 'manual:' + crypto.createHash('sha256')
+      .update(analiseHash.entradas.map(e => e.telefone + '|' + e.nome).sort().join(','))
+      .digest('hex').slice(0, 32);
+  }
+  const nomePadraoPedido = String(corpo.nomePadrao || '').trim().slice(0, 60);
   let agendadaPara = null;
   if (corpo.agendarPara) {
     agendadaPara = instanteSaoPaulo(corpo.agendarPara);
@@ -10145,7 +10265,7 @@ app.post('/api/campanhas', async (req, res) => {
         existente.publicoTipo === tipo &&
         String(existente.publicoValor == null ? '' : existente.publicoValor) ===
           (tipo === 'etiqueta' ? String(Number(corpo.publicoValor))
-            : tipo === 'selecionados' ? valorPublicoEfetivo
+            : (tipo === 'selecionados' || tipo === 'manual') ? valorPublicoEfetivo
             : String(corpo.publicoValor || '').trim()) &&
         (!corpo.idioma || !existente.idioma || existente.idioma === corpo.idioma);
       if (!mesmoConteudo)
@@ -10166,7 +10286,9 @@ app.post('/api/campanhas', async (req, res) => {
     if (info.status && info.status !== 'APPROVED') falhar(400, {
       erro: 'O modelo "' + modeloNome + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.' });
     const variaveis = (corpo.variaveis && typeof corpo.variaveis === 'object' && !Array.isArray(corpo.variaveis))
-      ? corpo.variaveis : {};
+      ? Object.assign({}, corpo.variaveis) : {};
+    if (nomePadraoPedido) variaveis.__nomePadrao = nomePadraoPedido;
+    else delete variaveis.__nomePadrao;
     // Mesmo teto do envio individual: variavel longa nao cria campanha
     // pra falhar destinatario por destinatario depois.
     if (Object.values(variaveis).some(v => String(v == null ? '' : v).length > 1000))
@@ -10180,7 +10302,8 @@ app.post('/api/campanhas', async (req, res) => {
     if (problemaComponentsCampanha) falhar(400, {
       erro: problemaComponentsCampanha + ' Confere as variáveis do modelo; não criei a campanha.' });
     const publico = await resolverPublicoCampanha(tipo,
-      tipo === 'selecionados' ? corpo.telefones : corpo.publicoValor);
+      tipo === 'selecionados' ? corpo.telefones
+      : tipo === 'manual' ? corpo.listaManual : corpo.publicoValor);
     if (!publico.destinatarios.length) falhar(400, {
       erro: 'Ninguém vai receber: o público "' + publico.descricao + '" está vazio depois de tirar descadastrados, lista negra e números inválidos.',
       excluidos: publico.excluidos });
@@ -10197,7 +10320,7 @@ app.post('/api/campanhas', async (req, res) => {
       modelo: modeloNome, idioma: info.idioma || String(corpo.idioma || 'pt_BR'),
       variaveis: variaveis, publicoTipo: tipo,
       publicoValor: tipo === 'etiqueta' ? String(Number(corpo.publicoValor))
-        : tipo === 'selecionados' ? valorPublicoEfetivo
+        : (tipo === 'selecionados' || tipo === 'manual') ? valorPublicoEfetivo
         : String(corpo.publicoValor || '').trim(),
       publicoDescricao: publico.descricao,
       status: agendadaPara ? 'agendada' : 'enviando',
@@ -10280,6 +10403,19 @@ app.post('/api/campanhas', async (req, res) => {
         }
       }
       falhar(400, { erro: 'Não consegui gravar a campanha no banco, então ela NÃO foi criada e nada foi enviado. Tenta de novo daqui a pouco.' });
+    }
+    if (tipo === 'manual') {
+      // Nome colado vira nome salvo/ficha de quem ainda nao tinha nome,
+      // pra conversa nascer com nome quando a pessoa responder. Nome
+      // que ja existia nao e apagado nem trocado.
+      try {
+        const planosNome = publico.destinatarios
+          .filter(d => d.nomeManual && !d.nomeExistente)
+          .map(d => montarRegistroFicha(d.telefone, { nome: d.nomeManual }, operador, 'campanha-manual'));
+        if (planosNome.length) await gravarImportacaoContatosLote(planosNome, []);
+      } catch (eNome) {
+        console.log('campanha manual: nao consegui salvar os nomes colados', eNome.message);
+      }
     }
     console.log('campanha criada por', operador + ':', campanha.id, campanha.nome,
       campanha.status, campanha.destinatarios.length, 'destinatarios');
@@ -17251,6 +17387,7 @@ body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
 <option value="etiqueta">Por etiqueta da conversa</option>
 <option value="interesse">Por interesse da ficha</option>
 <option value="todos">Todos os contatos do painel</option>
+<option value="manual">Inserir números manualmente (nome e número)</option>
 </select>
 <div id="campanhaPublicoEtiquetaCaixa">
 <label class="campanhaRotulo" for="campanhaPublicoEtiqueta">Etiqueta</label>
@@ -17261,6 +17398,13 @@ body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
 <input id="campanhaPublicoInteresse" class="campoCampanha" list="campanhaInteresses" maxlength="120" placeholder="ex.: Mooca, 2 dorms, MCMV" oninput="atualizarContagemCampanha()">
 <datalist id="campanhaInteresses"></datalist>
 </div>
+<div id="campanhaPublicoManualCaixa" style="display:none">
+<label class="campanhaRotulo" for="campanhaListaManual">Nome e número, uma pessoa por linha</label>
+<textarea id="campanhaListaManual" class="campoCampanha" rows="7" placeholder="Maria Silva; 11 99999-9999&#10;João Souza, 11988887777&#10;11977776666 Ana Lima" oninput="atualizarContagemCampanha()"></textarea>
+<p style="margin-top:6px;color:#667781;font-size:13.5px">Pode colar do Excel/WhatsApp: nome e número em qualquer ordem, com ou sem 55. Sem DDD, assumo <b>11 (São Paulo)</b> — confere na prévia abaixo. O nome de cada um entra no <b>{{nome}}</b> do modelo e fica salvo no painel.</p>
+</div>
+<label class="campanhaRotulo" for="campanhaNomePadrao">Nome padrão pra quem não tem nome</label>
+<input id="campanhaNomePadrao" class="campoCampanha" maxlength="60" placeholder="ex.: tudo bem (entra no {{nome}} de quem não tem nome salvo)">
 <div class="campanhaContagem" id="campanhaContagem">Contando o público...</div>
 <div class="campanhaRotulo">Quando enviar</div>
 <div class="campanhaQuando">
@@ -21512,6 +21656,7 @@ function mudouPublicoCampanha() {
   const tipo = document.getElementById('campanhaPublicoTipo').value;
   document.getElementById('campanhaPublicoEtiquetaCaixa').style.display = tipo === 'etiqueta' ? '' : 'none';
   document.getElementById('campanhaPublicoInteresseCaixa').style.display = tipo === 'interesse' ? '' : 'none';
+  document.getElementById('campanhaPublicoManualCaixa').style.display = tipo === 'manual' ? '' : 'none';
   atualizarContagemCampanha();
 }
 function mudouQuandoCampanha() {
@@ -21544,10 +21689,22 @@ function atualizarContagemCampanha() {
       caixa.innerHTML = 'Escreve o interesse pra ver quantos contatos entram.';
       return;
     }
+    const listaManual = tipo === 'manual'
+      ? document.getElementById('campanhaListaManual').value : '';
+    if (tipo === 'manual' && !listaManual.trim()) {
+      campanhaTotalPublico = null;
+      caixa.innerHTML = 'Cola a lista com nome e número, uma pessoa por linha, pra ver a prévia.';
+      return;
+    }
     caixa.textContent = 'Contando o público...';
     try {
-      const r = await fetchComTimeoutPainel('/api/campanhas/publico?tipo=' + encodeURIComponent(tipo) +
-        '&valor=' + encodeURIComponent(valor), { cache: 'no-store' }, 20000, 'contar o público da campanha');
+      const r = tipo === 'manual'
+        ? await fetchComTimeoutPainel('/api/campanhas/publico', { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tipo: 'manual', listaManual: listaManual }) },
+            20000, 'contar o público da campanha')
+        : await fetchComTimeoutPainel('/api/campanhas/publico?tipo=' + encodeURIComponent(tipo) +
+            '&valor=' + encodeURIComponent(valor), { cache: 'no-store' }, 20000, 'contar o público da campanha');
       const d = await r.json();
       if (minhaSeqContagem !== campanhaContagemSeq) return; // resposta velha nao sobrescreve a nova
       if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao contar');
@@ -21559,11 +21716,20 @@ function atualizarContagemCampanha() {
       if (ex.optout) fora.push(ex.optout + ' descadastrado(s)');
       if (ex.listaNegra) fora.push(ex.listaNegra + ' na lista negra');
       if (ex.invalidos) fora.push(ex.invalidos + ' com número inválido');
+      if (ex.repetidos) fora.push(ex.repetidos + ' repetido(s)');
       caixa.innerHTML = '<b>' + d.total + '</b> destinatário(s) — ' + esc(d.descricao) +
+        (d.aviso ? '<br><span style="color:#8a5a00;font-size:13.5px">⚠️ ' + esc(d.aviso) + '</span>' : '') +
         (fora.length ? '<br><span style="color:#667781;font-size:13.5px">Fora da campanha: ' + esc(fora.join(', ')) + '.</span>' : '') +
+        (d.semNome ? '<br><span style="color:#667781;font-size:13.5px">' + d.semNome +
+          ' sem nome: entra o nome padrão no {{nome}}.</span>' : '') +
         (d.amostra && d.amostra.length
           ? '<br><span style="color:#667781;font-size:13.5px">Ex.: ' +
-            esc(d.amostra.slice(0, 5).map(function(a) { return a.nome || a.telefone; }).join(', ')) + '</span>' : '');
+            esc(d.amostra.slice(0, 5).map(function(a) {
+              return (a.nome ? a.nome + ' — ' : '') + a.telefone; }).join(' · ')) + '</span>' : '') +
+        (d.invalidosAmostra && d.invalidosAmostra.length
+          ? '<br><span style="color:#b91c1c;font-size:13.5px">Não entendi: ' +
+            esc(d.invalidosAmostra.slice(0, 3).map(function(a) {
+              return '"' + a.linha + '" (' + a.motivo + ')'; }).join(' · ')) + '</span>' : '');
     } catch (e) {
       if (minhaSeqContagem !== campanhaContagemSeq) return;
       campanhaTotalPublico = null;
@@ -21621,7 +21787,7 @@ async function criarCampanha() {
   const quando = agendar ? document.getElementById('campanhaQuandoData').value : '';
   if (agendar && !quando) return mostrarErro('Escolhe a data e a hora do agendamento.');
   const ex = campanhaExcluidosPublico || {};
-  const foraTotal = (ex.optout || 0) + (ex.listaNegra || 0) + (ex.invalidos || 0);
+  const foraTotal = (ex.optout || 0) + (ex.listaNegra || 0) + (ex.invalidos || 0) + (ex.repetidos || 0);
   const confirmado = confirm(
     'Criar a campanha com o modelo "' + modeloCampanhaEscolhido + '" para ' +
     campanhaTotalPublico + ' destinatário(s)?\\n\\nPúblico: ' + campanhaDescricaoPublico +
@@ -21644,6 +21810,9 @@ async function criarCampanha() {
         variaveis: valores,
         publicoTipo: document.getElementById('campanhaPublicoTipo').value,
         publicoValor: valorPublicoCampanha(),
+        listaManual: document.getElementById('campanhaPublicoTipo').value === 'manual'
+          ? document.getElementById('campanhaListaManual').value : undefined,
+        nomePadrao: document.getElementById('campanhaNomePadrao').value.trim() || undefined,
         agendarPara: agendar ? quando : null,
         confirmadoTotal: campanhaTotalPublico,
         chaveIdempotencia: campanhaChaveIdempotencia
