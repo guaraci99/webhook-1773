@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-grafico-etiquetas-1';
+const VERSAO_PAINEL = '2027-01-01-ideias-completo-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -10616,7 +10616,8 @@ const PK_BACKUP = {
   campanhas_optout: 'telefone', push_subs: 'endpoint',
   robo_processadas: 'id', campanhas: 'id',
   campanha_destinatarios: 'id', mensagens: 'id',
-  biblioteca_audio: 'arquivo', etiquetas_historico: 'id'
+  biblioteca_audio: 'arquivo', etiquetas_historico: 'id',
+  pastas_credito: 'telefone', anuncios_gastos: 'id'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
 // mascarados no backup, entao restaurar push_subs/push_config so
@@ -10643,7 +10644,7 @@ async function restaurarBackup(backup) {
     for (const nome of ['push_config', 'push_subs', 'biblioteca_audio'])
       if (!permitidas.has(nome)) { permitidas.add(nome); criadas.push(nome); }
     const tipoInferido = (nome, coluna, linhas) => {
-      if ((nome === 'mensagens' || nome === 'etiquetas_historico') && coluna === 'id') return 'BIGSERIAL PRIMARY KEY';
+      if ((nome === 'mensagens' || nome === 'etiquetas_historico' || nome === 'anuncios_gastos') && coluna === 'id') return 'BIGSERIAL PRIMARY KEY';
       if (PK_BACKUP[nome] === coluna) {
         for (const l of linhas) {
           const v = l && l[coluna];
@@ -13699,7 +13700,209 @@ linha.setAttribute('x1',gx);linha.setAttribute('x2',gx);linha.style.display=''}}
 function esconderDetalheGrafico(){
 const tip=document.getElementById('tooltipGrafico');if(tip)tip.style.display='none';
 const linha=document.getElementById('linhaGuiaGrafico');if(linha)linha.style.display='none'}
-carregarFechadasFunil();carregarFunil();carregarGraficoEtiquetas();setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
+carregarFechadasFunil();carregarFunil();carregarGraficoEtiquetas();
+</script><style>
+#graficosIdeias{max-width:880px;margin:14px auto 24px;padding:16px;background:#fff;border:1px solid #d1d7db;border-radius:12px;box-shadow:0 1px 3px rgba(11,20,26,.08)}
+#graficosIdeias h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}
+#graficosIdeias .graficoSub{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}
+#graficosIdeias h3{margin:20px 0 8px;font-size:15px;color:#4a0d10}
+#graficosIdeias select{padding:8px 12px;border:1px solid #d1d7db;border-radius:999px;font-family:inherit;font-size:13.5px;background:#fff;color:#111b21}
+.barraIdeias{display:grid;grid-template-columns:150px 1fr 92px;gap:8px;align-items:center;margin:5px 0;font-size:13px}
+.barraIdeias .trilho{background:#f0f2f5;border-radius:999px;height:16px;overflow:hidden}
+.barraIdeias .preenchimento{height:100%;border-radius:999px;min-width:0}
+.barraIdeias .valorBarra{font-weight:800;color:#4a0d10;text-align:right;white-space:nowrap}
+.gradeCustosIdeias{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:8px}
+.cartaoCustoIdeias{background:#faf3f3;border-radius:12px;padding:14px}
+.cartaoCustoIdeias .valor{font-size:21px;font-weight:800;color:#4a0d10}
+.cartaoCustoIdeias .rotulo{font-size:12.5px;color:#667781;line-height:1.4}
+#barraKanbanIdeias{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;background:#fff;border-bottom:1px solid #e9edef}
+#barraKanbanIdeias select{flex:1;min-width:150px;padding:9px 10px;border:1px solid #d1d7db;border-radius:999px;font-family:inherit;font-size:13.5px;background:#fff}
+#barraKanbanIdeias button{padding:9px 14px;border:0;border-radius:999px;background:#6e0d1e;color:#fff;cursor:pointer;font-weight:700;font-family:inherit;font-size:13.5px}
+#painelKanbanIdeias{display:none;padding:14px 16px;background:#fff;border-bottom:1px solid #e9edef;overflow-y:auto;max-height:46vh}
+#painelKanbanIdeias .campoIdeias{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;font-size:14px;margin:4px 0 9px;background:#fff}
+#painelKanbanIdeias .rotuloIdeias{display:block;font-size:12.5px;font-weight:700;color:#54656f;margin-top:7px}
+#painelKanbanIdeias .docPasta{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #f0f2f5;font-size:13.5px}
+#painelKanbanIdeias button{padding:10px 16px;border:0;border-radius:999px;background:#b91c1c;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
+@media(max-width:640px){#graficosIdeias{margin:10px;padding:12px 8px}.barraIdeias{grid-template-columns:104px 1fr 74px}}
+</style>
+<script>
+/* ===== IDEIAS no Funil: graficos novos + kanban com etiqueta/ficha/pasta ===== */
+(function(){
+var DOCS_PADRAO=['RG/CNH','CPF','Comprovante de residência','Holerites/renda','Carteira de trabalho','Extrato bancário','Certidão de estado civil','Imposto de renda'];
+function moedaI(v){return v==null?'sem dados':'R$ '+(Number(v)||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
+async function apiIdeias(url,opcoes){
+  var r=await fetch(url,Object.assign({cache:'no-store'},opcoes||{}));
+  var d=await r.json().catch(function(){return{}});
+  if(!r.ok||d.erro)throw new Error(d.erro||'erro');
+  return d;
+}
+function postIdeias(url,corpo){return apiIdeias(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)})}
+function barrasIdeias(itens){
+  var maior=Math.max(1,Math.max.apply(null,itens.map(function(i){return i.valor})));
+  return itens.map(function(i){
+    var pct=Math.round(i.valor/maior*100);
+    return '<div class="barraIdeias"><span>'+esc(i.rotulo)+'</span><span class="trilho"><span class="preenchimento" style="display:block;width:'+pct+'%;background:'+i.cor+'"></span></span><span class="valorBarra">'+esc(i.texto!=null?i.texto:i.valor)+'</span></div>';
+  }).join('');
+}
+
+/* Secao de graficos embaixo do kanban */
+var secao=document.createElement('section');
+secao.id='graficosIdeias';
+secao.innerHTML='<h2>📊 Pastas, conversão e custos</h2>'
++'<p class="graficoSub">Só dado registrado no painel: pasta cadastrada, etiqueta trocada, lead que entrou e gasto de anúncio anotado na tela Anúncios.</p>'
++'<div class="graficoControles"><label>Período <select id="ideiasDias" onchange="carregarGraficosIdeias()">'
++'<option value="30">30 dias</option><option value="90" selected>90 dias</option><option value="180">180 dias</option><option value="365">1 ano</option></select></label>'
++'<label>Agrupar por <select id="ideiasGranularidade" onchange="carregarGraficosIdeias()">'
++'<option value="dia">Dia</option><option value="semana">Semana</option><option value="mes">Mês</option><option value="bimestre">Bimestre</option><option value="trimestre">Trimestre</option><option value="semestre">Semestre</option><option value="ano">Ano</option></select></label></div>'
++'<div id="graficosIdeiasCorpo"><p class="graficoAviso">Carregando gráficos...</p></div>';
+document.body.appendChild(secao);
+
+window.carregarGraficosIdeias=async function(){
+  var caixa=document.getElementById('graficosIdeiasCorpo');if(!caixa)return;
+  var dias=document.getElementById('ideiasDias').value;
+  var gran=document.getElementById('ideiasGranularidade').value;
+  try{
+    var d=await apiIdeias('/api/ideias/resumo?dias='+dias+'&granularidade='+gran);
+    var nomes=nomesEtiquetas();
+    var html='';
+    html+='<h3>📁 Pastas no período</h3>'+barrasIdeias([
+      {rotulo:'Iniciadas',valor:d.totais.pastasIniciadas,cor:'#d95f71'},
+      {rotulo:'Aprovadas',valor:d.totais.pastasAprovadas,cor:'#16a34a'},
+      {rotulo:'Reprovadas',valor:d.totais.pastasReprovadas,cor:'#b91c1c'}]);
+    html+='<p class="graficoResumo">Agora: '+d.pastasStatus.iniciada+' iniciada(s), '+d.pastasStatus.em_analise+' em análise, '+d.pastasStatus.aprovada+' aprovada(s), '+d.pastasStatus.reprovada+' reprovada(s).</p>';
+    html+='<h3>🚫 Motivo das reprovações</h3>'+barrasIdeias([
+      {rotulo:'Restrição geral',valor:d.motivos.restricao_geral,cor:'#8f1228'},
+      {rotulo:'Restrição interna',valor:d.motivos.restricao_interna,cor:'#c93a4f'},
+      {rotulo:'Comprometimento de renda',valor:d.motivos.comprometimento_renda,cor:'#e68d99'}]);
+    html+='<h3>🎯 Conversão no período</h3>'+barrasIdeias(
+      [{rotulo:'Captados (entraram)',valor:d.totais.captados,cor:'#546e7a'}]
+      .concat(nomes.map(function(n,i){return{rotulo:'Evoluiu pra '+n,valor:d.totais.evolucoes[i],cor:CORES_ETIQUETAS[i]}})));
+    if(!d.historicoDesde)html+='<p class="graficoAviso">A evolução por etiqueta conta a partir da primeira troca de etiqueta registrada no painel.</p>';
+    html+='<h3>💰 Custos no período</h3><div class="gradeCustosIdeias">'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.gasto)+'</div><div class="rotulo">Gasto de anúncios registrado</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porAnalise)+'</div><div class="rotulo">Custo por análise ('+d.custos.analises+' pasta(s) iniciada(s))</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVisita)+'</div><div class="rotulo">Custo por visita ('+d.custos.visitas+' visita(s) agendada(s))</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVenda)+'</div><div class="rotulo">Custo por venda ('+d.custos.vendas+' comprou)</div></div></div>';
+    html+='<h3>📅 Por '+({dia:'dia',semana:'semana',mes:'mês',bimestre:'bimestre',trimestre:'trimestre',semestre:'semestre',ano:'ano'}[d.granularidade]||'período')+'</h3>';
+    var ultimos=d.serie.slice(-14);
+    if(!ultimos.length)html+='<p class="graficoAviso">Sem dados no período.</p>';
+    else html+=barrasIdeias(ultimos.map(function(b){
+      return{rotulo:b.periodo,valor:b.captados,cor:'#b01e35',
+        texto:b.captados+' captado(s)'};
+    }))+'<p class="graficoResumo">Mostrando os últimos '+ultimos.length+' período(s) de captados. Pastas iniciadas no total do período: '+d.totais.pastasIniciadas+' · gasto: '+moedaI(d.totais.gasto)+'.</p>';
+    caixa.innerHTML=html;
+  }catch(e){caixa.innerHTML='<p class="graficoAviso">Não consegui carregar os gráficos: '+esc(e.message)+'</p>'}
+};
+
+/* Kanban completo: barra no modal da conversa */
+var caixaChat=document.getElementById('caixaChat');
+var barra=document.createElement('div');
+barra.id='barraKanbanIdeias';
+barra.innerHTML='<select id="etiquetaKanbanIdeias" aria-label="Etiqueta do cliente" onchange="trocarEtiquetaKanbanIdeias(this.value)"></select>'
++'<button type="button" onclick="alternarPainelKanbanIdeias(\\'ficha\\')">👤 Ficha</button>'
++'<button type="button" onclick="alternarPainelKanbanIdeias(\\'pasta\\')">📁 Pasta</button>';
+var painel=document.createElement('div');
+painel.id='painelKanbanIdeias';
+if(caixaChat){
+  var topo=document.getElementById('topoChat');
+  if(topo&&topo.nextSibling){caixaChat.insertBefore(barra,topo.nextSibling);caixaChat.insertBefore(painel,barra.nextSibling)}
+  else{caixaChat.appendChild(barra);caixaChat.appendChild(painel)}
+}
+function atualizarBarraKanbanIdeias(){
+  var sel=document.getElementById('etiquetaKanbanIdeias');if(!sel||!chatAtual)return;
+  var atualIdx=cacheMapaFunil[chatAtual];
+  var html='<option value=""'+(atualIdx===undefined?' selected':'')+'>Sem etiqueta</option>';
+  nomesEtiquetas().forEach(function(n,i){
+    html+='<option value="'+i+'"'+(atualIdx===i?' selected':'')+'>'+esc(n)+'</option>';
+  });
+  sel.innerHTML=html;
+}
+window.trocarEtiquetaKanbanIdeias=async function(valor){
+  if(!chatAtual)return;
+  var idx=valor===''?null:Number(valor);
+  try{
+    await postIdeias('/api/etiquetas/conversa',{telefone:chatAtual,etiqueta:idx});
+    if(idx===null)delete cacheMapaFunil[chatAtual];else cacheMapaFunil[chatAtual]=idx;
+    try{localStorage.setItem('etiquetasConversas',JSON.stringify(cacheMapaFunil))}catch(e){}
+    assinaturaFunil='';carregarFunil(true);
+  }catch(e){alert('Não consegui trocar a etiqueta: '+e.message);atualizarBarraKanbanIdeias()}
+};
+window.alternarPainelKanbanIdeias=async function(tipo){
+  if(!chatAtual)return;
+  if(painel.dataset.tipo===tipo&&painel.style.display==='block'){painel.style.display='none';painel.dataset.tipo='';return}
+  painel.dataset.tipo=tipo;painel.style.display='block';
+  painel.innerHTML='<p>Carregando...</p>';
+  try{
+    if(tipo==='ficha'){
+      var d=await apiIdeias('/api/ficha/'+chatAtual);
+      painel.innerHTML='<label class="rotuloIdeias">Nome</label><input id="kanbanFichaNome" class="campoIdeias" maxlength="120" value="'+esc(d.nome||'')+'">'
+      +'<label class="rotuloIdeias">Interesse</label><input id="kanbanFichaInteresse" class="campoIdeias" maxlength="500" value="'+esc(d.interesse||'')+'">'
+      +'<label class="rotuloIdeias">Anotações</label><textarea id="kanbanFichaAnotacoes" class="campoIdeias" rows="3" maxlength="5000">'+esc(d.anotacoes||'')+'</textarea>'
+      +'<div id="kanbanFichaFeedback"></div><button type="button" onclick="salvarFichaKanbanIdeias()">Salvar ficha</button>';
+    }else{
+      var dp=await apiIdeias('/api/pastas/'+chatAtual);
+      var p=dp.pasta||{};
+      var docs=(p.documentos&&p.documentos.length)?p.documentos:(dp.documentosPadrao||DOCS_PADRAO).map(function(n){return{nome:n,recebido:false}});
+      painel.innerHTML='<label class="rotuloIdeias">Nome do cliente</label><input id="kanbanPastaNome" class="campoIdeias" maxlength="120" value="'+esc(p.nome||'')+'">'
+      +'<label class="rotuloIdeias">WhatsApp (já preenchido)</label><input class="campoIdeias" readonly value="'+esc(chatAtual)+'">'
+      +'<label class="rotuloIdeias">CPF (opcional)</label><input id="kanbanPastaCpf" class="campoIdeias" maxlength="14" value="'+esc(p.cpf||'')+'">'
+      +'<label class="rotuloIdeias">Renda (R$)</label><input id="kanbanPastaRenda" class="campoIdeias" inputmode="decimal" value="'+(p.renda==null?'':String(p.renda).replace('.',','))+'">'
+      +'<label class="rotuloIdeias">Valor do imóvel (R$)</label><input id="kanbanPastaValor" class="campoIdeias" inputmode="decimal" value="'+(p.valorImovel==null?'':String(p.valorImovel).replace('.',','))+'">'
+      +'<label class="rotuloIdeias">Status da pasta</label><select id="kanbanPastaStatus" class="campoIdeias" onchange="document.getElementById(\\'kanbanCaixaMotivo\\').style.display=this.value===\\'reprovada\\'?\\'block\\':\\'none\\'">'
+      +['iniciada','em_analise','aprovada','reprovada'].map(function(s){
+          var rot={iniciada:'Iniciada',em_analise:'Em análise',aprovada:'Aprovada',reprovada:'Reprovada'}[s];
+          return '<option value="'+s+'"'+((p.status||'iniciada')===s?' selected':'')+'>'+rot+'</option>';
+        }).join('')+'</select>'
+      +'<div id="kanbanCaixaMotivo" style="display:'+(p.status==='reprovada'?'block':'none')+'"><label class="rotuloIdeias">Motivo da reprovação</label><select id="kanbanPastaMotivo" class="campoIdeias">'
+      +'<option value="">Escolhe o motivo</option>'
+      +[['restricao_geral','Restrição geral'],['restricao_interna','Restrição interna'],['comprometimento_renda','Comprometimento de renda']].map(function(m){
+          return '<option value="'+m[0]+'"'+(p.motivo===m[0]?' selected':'')+'>'+m[1]+'</option>';
+        }).join('')+'</select></div>'
+      +'<label class="rotuloIdeias">Documentos</label>'
+      +docs.map(function(doc){return '<label class="docPasta"><input type="checkbox" class="kanbanDocCheck" data-nome="'+esc(doc.nome)+'"'+(doc.recebido?' checked':'')+'> '+esc(doc.nome)+'</label>'}).join('')
+      +'<label class="rotuloIdeias">Anotações</label><textarea id="kanbanPastaAnotacoes" class="campoIdeias" rows="3" maxlength="5000">'+esc(p.anotacoes||'')+'</textarea>'
+      +'<div id="kanbanPastaFeedback"></div><button type="button" onclick="salvarPastaKanbanIdeias()">Salvar pasta</button>';
+    }
+  }catch(e){painel.innerHTML='<p>Não consegui carregar: '+esc(e.message)+'</p>'}
+};
+window.salvarFichaKanbanIdeias=async function(){
+  var fb=document.getElementById('kanbanFichaFeedback');
+  try{
+    await postIdeias('/api/ficha',{telefone:chatAtual,
+      nome:document.getElementById('kanbanFichaNome').value,
+      interesse:document.getElementById('kanbanFichaInteresse').value,
+      anotacoes:document.getElementById('kanbanFichaAnotacoes').value});
+    fb.textContent='✅ Ficha salva.';
+  }catch(e){fb.textContent='⚠️ '+e.message}
+};
+window.salvarPastaKanbanIdeias=async function(){
+  var fb=document.getElementById('kanbanPastaFeedback');
+  var docs=[].map.call(document.querySelectorAll('.kanbanDocCheck'),function(el){
+    return{nome:el.dataset.nome,recebido:el.checked};
+  });
+  try{
+    await postIdeias('/api/pastas',{telefone:chatAtual,
+      nome:document.getElementById('kanbanPastaNome').value,
+      cpf:document.getElementById('kanbanPastaCpf').value,
+      renda:document.getElementById('kanbanPastaRenda').value,
+      valorImovel:document.getElementById('kanbanPastaValor').value,
+      status:document.getElementById('kanbanPastaStatus').value,
+      motivo:document.getElementById('kanbanPastaMotivo').value,
+      documentos:docs,
+      anotacoes:document.getElementById('kanbanPastaAnotacoes').value});
+    fb.textContent='✅ Pasta salva.';carregarGraficosIdeias();
+  }catch(e){fb.textContent='⚠️ '+e.message}
+};
+var abrirClienteOriginalIdeias=abrirCliente;
+abrirCliente=function(t){
+  abrirClienteOriginalIdeias(t);
+  painel.style.display='none';painel.dataset.tipo='';
+  atualizarBarraKanbanIdeias();
+};
+carregarGraficosIdeias();
+})();
+</script>
+<script>setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
 </script></body></html>`));
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vivaz House — Painel WhatsApp</title><link rel="manifest" href="/manifest.webmanifest?v=${VERSAO_PAINEL}"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Painel Guaraci"><link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}"><style>
 *{box-sizing:border-box}
@@ -18681,7 +18884,606 @@ setInterval(function() {
   }, 3000);
 })();
 
-</script></body></html>`));
+</script><style>
+body[data-tela="anuncios"] #telaAnuncios{display:block}
+#menuAtalhosIdeias{width:100%}
+.campoIdeias{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;font-size:14.5px;margin:4px 0 10px;background:#fff}
+.rotuloIdeias{display:block;font-size:13px;font-weight:700;color:#54656f;margin-top:8px}
+.gradeIdeias{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+.linhaGasto{display:flex;gap:10px;align-items:center;justify-content:space-between;border-bottom:1px solid #e9edef;padding:10px 2px;font-size:14px}
+#modalPastaIdeias,#modalAtalhosIdeias{display:none;position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:60;align-items:center;justify-content:center;padding:14px}
+.caixaIdeias{background:#fff;border-radius:14px;width:min(620px,96vw);max-height:94vh;max-height:94dvh;overflow-y:auto;padding:20px;box-shadow:0 12px 40px rgba(11,20,26,.3)}
+.caixaIdeias h2{margin:0 0 4px;color:#4a0d10;font-size:19px}
+.caixaIdeias .subIdeias{color:#667781;font-size:13.5px;margin:0 0 12px;line-height:1.5}
+.docPasta{display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #f0f2f5;font-size:14px}
+.btnAtalhoIdeias{display:block;width:100%;text-align:left;margin:0 0 10px;padding:14px 16px;border:1px solid #e9edef;border-radius:12px;background:#f8f9fa;font-weight:700;color:#4a0d10;cursor:pointer;font-family:inherit;font-size:15px}
+.btnAtalhoIdeias small{display:block;font-weight:400;color:#667781;margin-top:2px;font-size:12.5px;overflow-wrap:anywhere}
+#btnPastaFicha{width:100%;margin-top:10px}
+</style>
+<script>
+/* ===== IDEIAS: anuncios, atalhos, pasta credito facil ===== */
+(function(){
+var DOCS_PADRAO=['RG/CNH','CPF','Comprovante de residência','Holerites/renda','Carteira de trabalho','Extrato bancário','Certidão de estado civil','Imposto de renda'];
+var atalhosIdeias={sellIt:'',facilita:'',simulaSonho:'',gerenciador:'https://www.facebook.com/adsmanager/'};
+var pastaTelAtual='';
+function escI(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+function moedaI(v){return 'R$ '+(Number(v)||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function dataBrI(d){var p=String(d||'').split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:String(d||'')}
+async function apiIdeias(url,opcoes){
+  var r=await fetch(url,Object.assign({cache:'no-store'},opcoes||{}));
+  var d=await r.json().catch(function(){return{}});
+  if(r.status===401){location.href='/login';throw new Error('sem login')}
+  if(!r.ok||d.erro)throw new Error(d.erro||'erro');
+  return d;
+}
+function postIdeias(url,corpo){return apiIdeias(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)})}
+
+/* Menu + tela Anuncios + botao Atalhos */
+if(TELAS_PLATAFORMA.indexOf('anuncios')===-1)TELAS_PLATAFORMA.push('anuncios');
+var menu=document.getElementById('menuPlataforma');
+var btnAnuncios=document.createElement('button');
+btnAnuncios.className='itemMenu';btnAnuncios.id='menuAnuncios';
+btnAnuncios.innerHTML='<span>📣 Anúncios</span>';
+btnAnuncios.onclick=function(){mostrarTela('anuncios')};
+var btnAtalhos=document.createElement('button');
+btnAtalhos.className='itemMenu';btnAtalhos.id='menuAtalhosIdeias';
+btnAtalhos.innerHTML='<span>🔗 Atalhos</span>';
+btnAtalhos.onclick=function(){abrirAtalhosIdeias()};
+var menuConfig=document.getElementById('menuConfiguracoes');
+if(menu&&menuConfig){menu.insertBefore(btnAnuncios,menuConfig);menu.insertBefore(btnAtalhos,menuConfig)}
+
+var tela=document.createElement('section');
+tela.className='telaPlataforma';tela.id='telaAnuncios';
+tela.innerHTML='<div class="telaCabecalho"><h1>Anúncios</h1><p>Gerenciador de Anúncios da Meta e o registro do gasto, pra acompanhar custo por análise, visita e venda nos gráficos do Funil.</p></div>'
++'<div class="cartaoTela"><h2>Gerenciador de Anúncios</h2><p>Abre o Gerenciador de Anúncios da Meta numa aba nova, já na sua conta.</p>'
++'<button class="botaoTela" onclick="abrirGerenciadorIdeias()">📣 Abrir Gerenciador de Anúncios</button>'
++'<button class="botaoTela secundario" onclick="abrirAtalhosIdeias()">🔗 Atalhos: Sell It, Facilita, Simula Sonho</button></div>'
++'<div class="cartaoTela"><h2>Registrar gasto de anúncios</h2><p>Anota quanto gastou no período. Esse valor alimenta os gráficos de custo no Funil.</p>'
++'<div class="gradeIdeias"><div><label class="rotuloIdeias">De</label><input type="date" id="gastoInicio" class="campoIdeias"></div>'
++'<div><label class="rotuloIdeias">Até</label><input type="date" id="gastoFim" class="campoIdeias"></div>'
++'<div><label class="rotuloIdeias">Valor gasto (R$)</label><input id="gastoValor" class="campoIdeias" inputmode="decimal" placeholder="Ex.: 150,00"></div></div>'
++'<label class="rotuloIdeias">Descrição (opcional)</label><input id="gastoDescricao" class="campoIdeias" maxlength="200" placeholder="Ex.: campanha Mooca 1 e 2 dorms">'
++'<button class="botaoTela" onclick="salvarGastoIdeias()">Salvar gasto</button><div id="gastoFeedback" class="fichaFeedback"></div></div>'
++'<div class="cartaoTela"><h2>Gastos registrados</h2><div id="listaGastosIdeias"><p>Carregando...</p></div></div>';
+document.body.appendChild(tela);
+
+var modalAtalhos=document.createElement('div');
+modalAtalhos.id='modalAtalhosIdeias';
+modalAtalhos.innerHTML='<div class="caixaIdeias"><h2>🔗 Atalhos</h2><p class="subIdeias">Abre numa aba nova. Link vazio você cola em Configurações, no cartão Atalhos externos.</p><div id="listaAtalhosIdeias"></div><button class="botaoTela secundario" onclick="fecharAtalhosIdeias()">Fechar</button></div>';
+document.body.appendChild(modalAtalhos);
+modalAtalhos.addEventListener('click',function(e){if(e.target===this)fecharAtalhosIdeias()});
+
+window.abrirLinkIdeias=function(url,nome){
+  if(!url){alert('O link de '+nome+' ainda não foi colado. Vai em Configurações, cartão Atalhos externos, cola o endereço e salva.');return}
+  window.open(url,'_blank','noopener');
+};
+window.abrirGerenciadorIdeias=async function(){await carregarAtalhosIdeias();abrirLinkIdeias(atalhosIdeias.gerenciador,'Gerenciador de anúncios')};
+window.fecharAtalhosIdeias=function(){modalAtalhos.style.display='none'};
+window.abrirAtalhosIdeias=async function(){
+  await carregarAtalhosIdeias();
+  var itens=[['Sell It',atalhosIdeias.sellIt],['Facilita',atalhosIdeias.facilita],['Simula Sonho',atalhosIdeias.simulaSonho],['Gerenciador de anúncios',atalhosIdeias.gerenciador]];
+  document.getElementById('listaAtalhosIdeias').innerHTML=itens.map(function(it){
+    return '<button type="button" class="btnAtalhoIdeias" data-url="'+escI(it[1])+'" data-nome="'+escI(it[0])+'" onclick="abrirLinkIdeias(this.dataset.url,this.dataset.nome)">'+escI(it[0])+'<small>'+(it[1]?escI(it[1]):'link ainda não colado — Configurações, Atalhos externos')+'</small></button>';
+  }).join('');
+  modalAtalhos.style.display='flex';
+};
+async function carregarAtalhosIdeias(){
+  try{var d=await apiIdeias('/api/atalhos');if(d.atalhos)atalhosIdeias=d.atalhos}catch(e){}
+  return atalhosIdeias;
+}
+window.carregarAnunciosIdeias=async function(){
+  await carregarAtalhosIdeias();
+  var caixa=document.getElementById('listaGastosIdeias');if(!caixa)return;
+  try{
+    var d=await apiIdeias('/api/anuncios/gastos');
+    if(!d.gastos.length){caixa.innerHTML='<p>Nenhum gasto registrado ainda.</p>';return}
+    caixa.innerHTML='<p><b>Total registrado: '+moedaI(d.total)+'</b>'+(d.semBanco?' (sem banco agora: fica só nesta sessão do servidor)':'')+'</p>'
+      +d.gastos.map(function(g){
+        return '<div class="linhaGasto"><span><b>'+moedaI(g.valor)+'</b> · '+dataBrI(g.periodoInicio)+' a '+dataBrI(g.periodoFim)+(g.descricao?' · '+escI(g.descricao):'')+'</span><button type="button" class="botaoTela secundario" style="margin:0" onclick="excluirGastoIdeias('+g.id+')">Excluir</button></div>';
+      }).join('');
+  }catch(e){caixa.innerHTML='<p>Não consegui carregar: '+escI(e.message)+'</p>'}
+};
+window.salvarGastoIdeias=async function(){
+  var fb=document.getElementById('gastoFeedback');
+  try{
+    await postIdeias('/api/anuncios/gastos',{
+      periodoInicio:document.getElementById('gastoInicio').value,
+      periodoFim:document.getElementById('gastoFim').value,
+      valor:document.getElementById('gastoValor').value,
+      descricao:document.getElementById('gastoDescricao').value});
+    document.getElementById('gastoValor').value='';document.getElementById('gastoDescricao').value='';
+    fb.textContent='✅ Gasto registrado.';fb.className='fichaFeedback';
+    carregarAnunciosIdeias();
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+};
+window.excluirGastoIdeias=async function(id){
+  if(!confirm('Excluir esse registro de gasto?'))return;
+  try{await postIdeias('/api/anuncios/gastos/excluir',{id:id});carregarAnunciosIdeias()}
+  catch(e){alert('Não consegui excluir: '+e.message)}
+};
+
+/* Cartao de links em Configuracoes */
+var telaConfig=document.getElementById('telaConfiguracoes');
+if(telaConfig){
+  var cartao=document.createElement('div');
+  cartao.className='cartaoTela';
+  cartao.innerHTML='<h2>🔗 Atalhos externos</h2><p>Cola aqui os endereços do Sell It, Facilita e Simula Sonho. O botão Atalhos no menu e a tela Anúncios usam esses links.</p>'
+  +'<label class="rotuloIdeias">Sell It</label><input id="atalhoSellIt" class="campoIdeias" placeholder="https://...">'
+  +'<label class="rotuloIdeias">Facilita</label><input id="atalhoFacilita" class="campoIdeias" placeholder="https://...">'
+  +'<label class="rotuloIdeias">Simula Sonho</label><input id="atalhoSimulaSonho" class="campoIdeias" placeholder="https://...">'
+  +'<label class="rotuloIdeias">Gerenciador de anúncios</label><input id="atalhoGerenciador" class="campoIdeias" placeholder="https://www.facebook.com/adsmanager/">'
+  +'<button class="botaoTela" onclick="salvarAtalhosIdeias()">Salvar atalhos</button><div id="atalhosFeedback" class="fichaFeedback"></div>';
+  telaConfig.appendChild(cartao);
+}
+window.carregarAtalhosConfigIdeias=async function(){
+  await carregarAtalhosIdeias();
+  var mapa={atalhoSellIt:'sellIt',atalhoFacilita:'facilita',atalhoSimulaSonho:'simulaSonho',atalhoGerenciador:'gerenciador'};
+  Object.keys(mapa).forEach(function(id){var el=document.getElementById(id);if(el&&document.activeElement!==el)el.value=atalhosIdeias[mapa[id]]||''});
+};
+window.salvarAtalhosIdeias=async function(){
+  var fb=document.getElementById('atalhosFeedback');
+  try{
+    var d=await postIdeias('/api/atalhos',{
+      sellIt:document.getElementById('atalhoSellIt').value,
+      facilita:document.getElementById('atalhoFacilita').value,
+      simulaSonho:document.getElementById('atalhoSimulaSonho').value,
+      gerenciador:document.getElementById('atalhoGerenciador').value});
+    atalhosIdeias=d.atalhos;
+    fb.textContent='✅ Atalhos salvos.';fb.className='fichaFeedback';
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+};
+
+/* Pasta Credito Facil: botao na ficha + modal */
+var fichaAside=document.getElementById('fichaCliente');
+if(fichaAside){
+  var btnPasta=document.createElement('button');
+  btnPasta.type='button';btnPasta.id='btnPastaFicha';btnPasta.className='btnSalvarFicha';
+  btnPasta.style.background='#6e0d1e';
+  btnPasta.textContent='📁 Pasta / Crédito Fácil';
+  btnPasta.onclick=function(){
+    if(!atual){alert('Abre uma conversa primeiro.');return}
+    abrirPastaIdeias(atual);
+  };
+  fichaAside.appendChild(btnPasta);
+}
+var modalPasta=document.createElement('div');
+modalPasta.id='modalPastaIdeias';
+modalPasta.innerHTML='<div class="caixaIdeias"><h2>📁 Pasta / Crédito Fácil</h2><p class="subIdeias" id="pastaSubIdeias"></p>'
++'<label class="rotuloIdeias">Nome do cliente</label><input id="pastaNome" class="campoIdeias" maxlength="120">'
++'<div class="gradeIdeias"><div><label class="rotuloIdeias">WhatsApp (já preenchido)</label><input id="pastaTelefone" class="campoIdeias" readonly></div>'
++'<div><label class="rotuloIdeias">CPF (opcional)</label><input id="pastaCpf" class="campoIdeias" inputmode="numeric" maxlength="14" placeholder="Só números"></div></div>'
++'<div class="gradeIdeias"><div><label class="rotuloIdeias">Renda (R$)</label><input id="pastaRenda" class="campoIdeias" inputmode="decimal" placeholder="Ex.: 4500,00"></div>'
++'<div><label class="rotuloIdeias">Valor do imóvel (R$)</label><input id="pastaValorImovel" class="campoIdeias" inputmode="decimal" placeholder="Ex.: 350000,00"></div></div>'
++'<div class="gradeIdeias"><div><label class="rotuloIdeias">Status da pasta</label><select id="pastaStatus" class="campoIdeias" onchange="mudouStatusPastaIdeias()">'
++'<option value="iniciada">Iniciada</option><option value="em_analise">Em análise</option><option value="aprovada">Aprovada</option><option value="reprovada">Reprovada</option></select></div>'
++'<div id="caixaMotivoPasta" style="display:none"><label class="rotuloIdeias">Motivo da reprovação</label><select id="pastaMotivo" class="campoIdeias">'
++'<option value="">Escolhe o motivo</option><option value="restricao_geral">Restrição geral</option><option value="restricao_interna">Restrição interna</option><option value="comprometimento_renda">Comprometimento de renda</option></select></div></div>'
++'<label class="rotuloIdeias">Documentos</label><div id="pastaDocumentos"></div>'
++'<label class="rotuloIdeias">Anotações</label><textarea id="pastaAnotacoes" class="campoIdeias" rows="3" maxlength="5000"></textarea>'
++'<div id="pastaFeedback" class="fichaFeedback"></div>'
++'<button class="botaoTela" onclick="salvarPastaIdeias()">Salvar pasta</button>'
++'<button class="botaoTela secundario" onclick="fecharPastaIdeias()">Fechar</button></div>';
+document.body.appendChild(modalPasta);
+modalPasta.addEventListener('click',function(e){if(e.target===this)fecharPastaIdeias()});
+window.mudouStatusPastaIdeias=function(){
+  document.getElementById('caixaMotivoPasta').style.display=
+    document.getElementById('pastaStatus').value==='reprovada'?'block':'none';
+};
+window.fecharPastaIdeias=function(){modalPasta.style.display='none'};
+window.abrirPastaIdeias=async function(tel){
+  pastaTelAtual=tel;
+  var c=(typeof listaAtual!=='undefined'?listaAtual:[]).find(function(x){return x.telefone===tel});
+  document.getElementById('pastaTelefone').value=tel;
+  document.getElementById('pastaSubIdeias').textContent='Pasta do cliente '+(c&&c.nome?c.nome:tel)+' — telefone já preenchido, completa o resto e salva.';
+  document.getElementById('pastaFeedback').textContent='Carregando pasta...';
+  modalPasta.style.display='flex';
+  try{
+    var d=await apiIdeias('/api/pastas/'+tel);
+    var p=d.pasta||{};
+    var docs=(p.documentos&&p.documentos.length)?p.documentos:(d.documentosPadrao||DOCS_PADRAO).map(function(n){return{nome:n,recebido:false}});
+    document.getElementById('pastaNome').value=p.nome||(c&&c.nome&&c.nome!==tel?c.nome:'');
+    document.getElementById('pastaCpf').value=p.cpf||'';
+    document.getElementById('pastaRenda').value=p.renda==null?'':String(p.renda).replace('.',',');
+    document.getElementById('pastaValorImovel').value=p.valorImovel==null?'':String(p.valorImovel).replace('.',',');
+    document.getElementById('pastaStatus').value=p.status||'iniciada';
+    document.getElementById('pastaMotivo').value=p.motivo||'';
+    document.getElementById('pastaAnotacoes').value=p.anotacoes||'';
+    document.getElementById('pastaDocumentos').innerHTML=docs.map(function(doc,i){
+      return '<label class="docPasta"><input type="checkbox" class="docPastaCheck" data-nome="'+escI(doc.nome)+'"'+(doc.recebido?' checked':'')+'> '+escI(doc.nome)+'</label>';
+    }).join('');
+    mudouStatusPastaIdeias();
+    document.getElementById('pastaFeedback').textContent=d.pasta?'Pasta já cadastrada — edita e salva.':'Pasta nova: preenche e salva pra iniciar.';
+    document.getElementById('pastaFeedback').className='fichaFeedback';
+  }catch(e){
+    document.getElementById('pastaFeedback').textContent='⚠️ '+e.message;
+    document.getElementById('pastaFeedback').className='fichaFeedback erro';
+  }
+};
+window.salvarPastaIdeias=async function(){
+  var fb=document.getElementById('pastaFeedback');
+  var docs=[].map.call(document.querySelectorAll('.docPastaCheck'),function(el){
+    return{nome:el.dataset.nome,recebido:el.checked};
+  });
+  try{
+    await postIdeias('/api/pastas',{telefone:pastaTelAtual,
+      nome:document.getElementById('pastaNome').value,
+      cpf:document.getElementById('pastaCpf').value,
+      renda:document.getElementById('pastaRenda').value,
+      valorImovel:document.getElementById('pastaValorImovel').value,
+      status:document.getElementById('pastaStatus').value,
+      motivo:document.getElementById('pastaMotivo').value,
+      documentos:docs,
+      anotacoes:document.getElementById('pastaAnotacoes').value});
+    fb.textContent='✅ Pasta salva.';fb.className='fichaFeedback';
+  }catch(e){fb.textContent='⚠️ '+e.message;fb.className='fichaFeedback erro'}
+};
+
+/* Carrega dados ao abrir as telas novas */
+var mostrarTelaOriginalIdeias=mostrarTela;
+mostrarTela=function(nome,opcoes){
+  mostrarTelaOriginalIdeias(nome,opcoes);
+  var telaAtual=document.body.dataset.tela;
+  if(telaAtual==='anuncios')carregarAnunciosIdeias();
+  if(telaAtual==='configuracoes')carregarAtalhosConfigIdeias();
+};
+carregarAtalhosIdeias();
+})();
+</script>
+</body></html>`));
+
+// ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
+// Tabelas novas idempotentes; sem banco, guarda em memoria (nao perde a
+// tela, mas avisa semBanco). Backup descobre as tabelas sozinho e a
+// restauracao cria com PK (PK_BACKUP). Nenhuma integracao nova com a
+// Meta: gasto de anuncio e registro manual do operador.
+const DOCS_PASTA_PADRAO = ['RG/CNH', 'CPF', 'Comprovante de residência',
+  'Holerites/renda', 'Carteira de trabalho', 'Extrato bancário',
+  'Certidão de estado civil', 'Imposto de renda'];
+const STATUS_PASTA = ['iniciada', 'em_analise', 'aprovada', 'reprovada'];
+const MOTIVOS_REPROVACAO = ['restricao_geral', 'restricao_interna',
+  'comprometimento_renda'];
+const pastasMemoria = new Map();
+let gastosMemoria = [], proximoGastoMemoria = 1;
+let atalhosMemoria = null;
+const ATALHOS_PADRAO = { sellIt: '', facilita: '', simulaSonho: '',
+  gerenciador: 'https://www.facebook.com/adsmanager/' };
+let promessaTabelasIdeias = null;
+function garantirTabelasIdeias() {
+  if (!banco) return Promise.resolve(false);
+  if (!promessaTabelasIdeias) {
+    promessaTabelasIdeias = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS pastas_credito (telefone TEXT PRIMARY KEY, nome TEXT, cpf TEXT, renda DOUBLE PRECISION, valor_imovel DOUBLE PRECISION, status TEXT, motivo TEXT, documentos TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, status_em BIGINT, atualizado_por TEXT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS anuncios_gastos (id BIGSERIAL PRIMARY KEY, periodo_inicio TEXT, periodo_fim TEXT, valor DOUBLE PRECISION, descricao TEXT, criado_em BIGINT, criado_por TEXT)');
+      await garantirTabelaConfig();
+      return true;
+    })().catch(e => { promessaTabelasIdeias = null; throw e; });
+  }
+  return promessaTabelasIdeias;
+}
+function numeroDinheiroIdeias(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+  let s = String(v).replace(/[^0-9.,]/g, '');
+  if (!s) return null;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+function cpfValidoIdeias(cpf) {
+  const d = String(cpf || '').replace(/\D/g, '');
+  if (!d) return true; // opcional
+  if (d.length !== 11 || /^(\d)\1+$/.test(d)) return false;
+  for (const pos of [9, 10]) {
+    let soma = 0;
+    for (let i = 0; i < pos; i++) soma += Number(d[i]) * (pos + 1 - i);
+    if ((soma * 10) % 11 % 10 !== Number(d[pos])) return false;
+  }
+  return true;
+}
+function pastaPublica(l) {
+  if (!l) return null;
+  let docs = [];
+  try { docs = JSON.parse(l.documentos || '[]'); } catch (e) { docs = []; }
+  if (!Array.isArray(docs)) docs = [];
+  return { telefone: String(l.telefone), nome: l.nome || '', cpf: l.cpf || '',
+    renda: l.renda == null ? null : Number(l.renda),
+    valorImovel: l.valor_imovel == null ? null : Number(l.valor_imovel),
+    status: STATUS_PASTA.includes(l.status) ? l.status : 'iniciada',
+    motivo: MOTIVOS_REPROVACAO.includes(l.motivo) ? l.motivo : '',
+    documentos: docs, anotacoes: l.anotacoes || '',
+    criadoEm: Number(l.criado_em) || null,
+    atualizadoEm: Number(l.atualizado_em) || null,
+    statusEm: Number(l.status_em) || null,
+    atualizadoPor: l.atualizado_por || '' };
+}
+async function lerPastaIdeias(tel) {
+  if (!banco) return pastaPublica(pastasMemoria.get(tel) || null);
+  await garantirTabelasIdeias();
+  const r = await banco.query('SELECT * FROM pastas_credito WHERE telefone = $1', [tel]);
+  return pastaPublica(r.rows[0] || null);
+}
+async function listarPastasIdeias() {
+  if (!banco) return [...pastasMemoria.values()].map(pastaPublica);
+  await garantirTabelasIdeias();
+  const r = await banco.query('SELECT * FROM pastas_credito ORDER BY atualizado_em DESC');
+  return r.rows.map(pastaPublica);
+}
+app.get('/api/pastas/:telefone', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = telefoneValidadoServidor(req.params.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  try {
+    const pasta = await lerPastaIdeias(tel);
+    res.json({ ok: true, semBanco: !banco, pasta: pasta,
+      documentosPadrao: DOCS_PASTA_PADRAO });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar a pasta.') }); }
+});
+app.get('/api/pastas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try { res.json({ ok: true, semBanco: !banco, pastas: await listarPastasIdeias() }); }
+  catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar as pastas.') }); }
+});
+app.post('/api/pastas', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const tel = telefoneValidadoServidor(corpo.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  const status = STATUS_PASTA.includes(corpo.status) ? corpo.status : 'iniciada';
+  const motivo = status === 'reprovada' && MOTIVOS_REPROVACAO.includes(corpo.motivo)
+    ? corpo.motivo : '';
+  if (status === 'reprovada' && !motivo)
+    return res.status(400).json({ erro: 'Pasta reprovada precisa do motivo: restrição geral, restrição interna ou comprometimento de renda.' });
+  const cpf = String(corpo.cpf || '').replace(/\D/g, '');
+  if (!cpfValidoIdeias(cpf))
+    return res.status(400).json({ erro: 'CPF inválido. Confere os números ou deixa em branco.' });
+  const nome = String(corpo.nome || '').trim().slice(0, 120);
+  const anotacoes = String(corpo.anotacoes || '').slice(0, 5000);
+  const renda = numeroDinheiroIdeias(corpo.renda);
+  const valorImovel = numeroDinheiroIdeias(corpo.valorImovel);
+  let documentos = Array.isArray(corpo.documentos) ? corpo.documentos.slice(0, 30) : [];
+  documentos = documentos.map(d => ({
+    nome: String((d && d.nome) || '').slice(0, 80),
+    recebido: !!(d && d.recebido) })).filter(d => d.nome);
+  try {
+    const anterior = await lerPastaIdeias(tel);
+    const agora = Date.now();
+    const linha = { telefone: tel, nome: nome, cpf: cpf, renda: renda,
+      valor_imovel: valorImovel, status: status, motivo: motivo,
+      documentos: JSON.stringify(documentos), anotacoes: anotacoes,
+      criado_em: anterior && anterior.criadoEm ? anterior.criadoEm : agora,
+      atualizado_em: agora,
+      status_em: anterior && anterior.status === status && anterior.statusEm
+        ? anterior.statusEm : agora,
+      atualizado_por: operador };
+    if (!banco) pastasMemoria.set(tel, linha);
+    else {
+      await garantirTabelasIdeias();
+      await banco.query('INSERT INTO pastas_credito (telefone,nome,cpf,renda,valor_imovel,status,motivo,documentos,anotacoes,criado_em,atualizado_em,status_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (telefone) DO UPDATE SET nome=$2,cpf=$3,renda=$4,valor_imovel=$5,status=$6,motivo=$7,documentos=$8,anotacoes=$9,atualizado_em=$11,status_em=$12,atualizado_por=$13',
+        [linha.telefone, linha.nome, linha.cpf, linha.renda, linha.valor_imovel,
+         linha.status, linha.motivo, linha.documentos, linha.anotacoes,
+         linha.criado_em, linha.atualizado_em, linha.status_em, linha.atualizado_por]);
+    }
+    res.json({ ok: true, semBanco: !banco, pasta: pastaPublica(linha) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a pasta.') }); }
+});
+function gastoPublico(l) {
+  return { id: Number(l.id), periodoInicio: l.periodo_inicio,
+    periodoFim: l.periodo_fim, valor: Number(l.valor) || 0,
+    descricao: l.descricao || '', criadoEm: Number(l.criado_em) || null,
+    criadoPor: l.criado_por || '' };
+}
+async function listarGastosIdeias() {
+  if (!banco) return gastosMemoria.map(gastoPublico);
+  await garantirTabelasIdeias();
+  const r = await banco.query('SELECT * FROM anuncios_gastos ORDER BY periodo_inicio DESC, id DESC');
+  return r.rows.map(gastoPublico);
+}
+app.get('/api/anuncios/gastos', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const gastos = await listarGastosIdeias();
+    res.json({ ok: true, semBanco: !banco, gastos: gastos,
+      total: gastos.reduce((s, g) => s + g.valor, 0) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar os gastos.') }); }
+});
+app.post('/api/anuncios/gastos', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const inicio = diaValidoGrafico(corpo.periodoInicio) ? corpo.periodoInicio : '';
+  const fim = diaValidoGrafico(corpo.periodoFim) ? corpo.periodoFim : inicio;
+  const valor = numeroDinheiroIdeias(corpo.valor);
+  if (!inicio || !fim || fim < inicio)
+    return res.status(400).json({ erro: 'Período inválido. Confere as datas do gasto.' });
+  if (valor === null || valor <= 0)
+    return res.status(400).json({ erro: 'Valor inválido. Escreve o gasto, ex.: 150,00.' });
+  const descricao = String(corpo.descricao || '').trim().slice(0, 200);
+  try {
+    let linha;
+    if (!banco) {
+      linha = { id: proximoGastoMemoria++, periodo_inicio: inicio,
+        periodo_fim: fim, valor: valor, descricao: descricao,
+        criado_em: Date.now(), criado_por: operador };
+      gastosMemoria.unshift(linha);
+    } else {
+      await garantirTabelasIdeias();
+      const r = await banco.query('INSERT INTO anuncios_gastos (periodo_inicio,periodo_fim,valor,descricao,criado_em,criado_por) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+        [inicio, fim, valor, descricao, Date.now(), operador]);
+      linha = r.rows[0];
+    }
+    res.json({ ok: true, semBanco: !banco, gasto: gastoPublico(linha) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui registrar o gasto.') }); }
+});
+app.post('/api/anuncios/gastos/excluir', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const id = Number((req.body || {}).id);
+  if (!Number.isInteger(id) || id <= 0)
+    return res.status(400).json({ erro: 'Gasto inválido.' });
+  try {
+    if (!banco) gastosMemoria = gastosMemoria.filter(g => g.id !== id);
+    else {
+      await garantirTabelasIdeias();
+      await banco.query('DELETE FROM anuncios_gastos WHERE id = $1', [id]);
+    }
+    res.json({ ok: true, semBanco: !banco });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui excluir o gasto.') }); }
+});
+function linkAtalhoValido(v) {
+  const s = String(v || '').trim().slice(0, 500);
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? s : null;
+  } catch (e) { return null; }
+}
+async function lerAtalhosIdeias() {
+  if (!banco) return Object.assign({}, ATALHOS_PADRAO, atalhosMemoria || {});
+  await garantirTabelasIdeias();
+  const r = await banco.query("SELECT valor FROM config WHERE chave = 'atalhosExternos'");
+  let salvo = {};
+  if (r.rows.length) { try { salvo = JSON.parse(r.rows[0].valor || '{}'); } catch (e) {} }
+  return Object.assign({}, ATALHOS_PADRAO, salvo);
+}
+app.get('/api/atalhos', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try { res.json({ ok: true, semBanco: !banco, atalhos: await lerAtalhosIdeias() }); }
+  catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar os atalhos.') }); }
+});
+app.post('/api/atalhos', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const atalhos = {};
+  for (const chave of ['sellIt', 'facilita', 'simulaSonho', 'gerenciador']) {
+    const v = linkAtalhoValido(corpo[chave]);
+    if (v === null)
+      return res.status(400).json({ erro: 'Link inválido em ' + chave + '. Cola o endereço completo começando com https:// ou deixa em branco.' });
+    atalhos[chave] = v;
+  }
+  try {
+    if (!banco) atalhosMemoria = atalhos;
+    else {
+      await garantirTabelasIdeias();
+      await banco.query("INSERT INTO config (chave, valor) VALUES ('atalhosExternos',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+        [JSON.stringify(atalhos)]);
+    }
+    res.json({ ok: true, semBanco: !banco, atalhos: atalhos });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os atalhos.') }); }
+});
+// Resumo pros graficos do Funil: pastas, motivos, conversao e custos.
+// So dado registrado: captado = primeira mensagem da conversa;
+// evolucao/visita/venda = historico de etiqueta; analise = pasta
+// iniciada; gasto = registro manual. Sem dado, zero/sem dados na tela.
+function chaveBaldeIdeias(dia, granularidade) {
+  const p = dia.split('-').map(Number);
+  if (granularidade === 'dia') return dia;
+  if (granularidade === 'semana') {
+    const d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+    const seg = new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86400000);
+    return seg.toISOString().slice(0, 10);
+  }
+  if (granularidade === 'mes') return dia.slice(0, 7);
+  const meses = { bimestre: 2, trimestre: 3, semestre: 6, ano: 12 }[granularidade] || 1;
+  const inicioMes = Math.floor((p[1] - 1) / meses) * meses + 1;
+  return p[0] + '-' + String(inicioMes).padStart(2, '0');
+}
+app.get('/api/ideias/resumo', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const granularidades = ['dia', 'semana', 'mes', 'bimestre', 'trimestre', 'semestre', 'ano'];
+    const granularidade = granularidades.includes(req.query.granularidade)
+      ? req.query.granularidade : 'dia';
+    const hoje = diaSaoPauloGrafico(Date.now());
+    let fim = diaValidoGrafico(req.query.fim) ? req.query.fim : hoje;
+    if (fim > hoje) fim = hoje;
+    let inicio = diaValidoGrafico(req.query.inicio) ? req.query.inicio
+      : somarDiasGrafico(fim, -(Math.min(1095, Math.max(1, Number(req.query.dias) || 90)) - 1));
+    if (inicio > fim) inicio = fim;
+    if (inicio < somarDiasGrafico(fim, -1094)) inicio = somarDiasGrafico(fim, -1094);
+    const inicioTs = inicioDiaSaoPauloGrafico(inicio);
+    const fimTs = inicioDiaSaoPauloGrafico(fim) + 86400000;
+    const baldes = new Map();
+    const balde = dia => {
+      const chave = chaveBaldeIdeias(dia, granularidade);
+      if (!baldes.has(chave)) baldes.set(chave, { periodo: chave, captados: 0,
+        evolucoes: new Array(10).fill(0), pastasIniciadas: 0,
+        pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 });
+      return baldes.get(chave);
+    };
+    // Garante baldes vazios no caminho (dia/semana/mes), sem inventar dado.
+    if (granularidade === 'dia' || granularidade === 'semana') {
+      for (let d = inicio; d <= fim; d = somarDiasGrafico(d, granularidade === 'dia' ? 1 : 7)) balde(d);
+      balde(fim);
+    }
+    for (const c of conversas.values()) {
+      let primeira = null;
+      for (const m of c.mensagens) {
+        const ts = Number(m.ts) || 0;
+        if (ts > 0 && (primeira === null || ts < primeira)) primeira = ts;
+      }
+      if (primeira !== null && primeira >= inicioTs && primeira < fimTs)
+        balde(diaSaoPauloGrafico(primeira)).captados++;
+    }
+    let historicoDesde = null;
+    if (banco) {
+      await garantirHistoricoEtiquetas();
+      const rHist = await banco.query(
+        'SELECT para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 ORDER BY ts',
+        [inicioTs, fimTs]);
+      for (const m of rHist.rows) {
+        const para = indiceValido(m.para);
+        if (para !== null) balde(diaSaoPauloGrafico(Number(m.ts))).evolucoes[para]++;
+      }
+      const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
+      historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
+        ? Number(rDesde.rows[0].desde) : null;
+    }
+    const pastas = await listarPastasIdeias();
+    const motivos = { restricao_geral: 0, restricao_interna: 0,
+      comprometimento_renda: 0 };
+    const pastasStatus = { iniciada: 0, em_analise: 0, aprovada: 0, reprovada: 0 };
+    for (const p of pastas) {
+      pastasStatus[p.status] = (pastasStatus[p.status] || 0) + 1;
+      if (p.status === 'reprovada' && motivos[p.motivo] !== undefined) motivos[p.motivo]++;
+      if (p.criadoEm && p.criadoEm >= inicioTs && p.criadoEm < fimTs)
+        balde(diaSaoPauloGrafico(p.criadoEm)).pastasIniciadas++;
+      if (p.statusEm && p.statusEm >= inicioTs && p.statusEm < fimTs) {
+        if (p.status === 'aprovada') balde(diaSaoPauloGrafico(p.statusEm)).pastasAprovadas++;
+        if (p.status === 'reprovada') balde(diaSaoPauloGrafico(p.statusEm)).pastasReprovadas++;
+      }
+    }
+    const gastos = await listarGastosIdeias();
+    for (const g of gastos) {
+      // Gasto conta no periodo em que comeca (registro manual, sem rateio).
+      if (g.periodoInicio >= inicio && g.periodoInicio <= fim)
+        balde(g.periodoInicio).gasto += g.valor;
+    }
+    const serie = [...baldes.values()].sort((a, b) =>
+      a.periodo < b.periodo ? -1 : a.periodo > b.periodo ? 1 : 0);
+    const totais = { captados: 0, evolucoes: new Array(10).fill(0),
+      pastasIniciadas: 0, pastasAprovadas: 0, pastasReprovadas: 0, gasto: 0 };
+    for (const b of serie) {
+      totais.captados += b.captados;
+      b.evolucoes.forEach((v, i) => { totais.evolucoes[i] += v; });
+      totais.pastasIniciadas += b.pastasIniciadas;
+      totais.pastasAprovadas += b.pastasAprovadas;
+      totais.pastasReprovadas += b.pastasReprovadas;
+      totais.gasto += b.gasto;
+    }
+    // Etiquetas: 4 = Visita Agendada, 8 = Comprou (ordem do funil).
+    const visitas = totais.evolucoes[4], vendas = totais.evolucoes[8];
+    const custo = qtd => qtd > 0 ? totais.gasto / qtd : null;
+    res.json({ ok: true, semBanco: !banco, inicio: inicio, fim: fim,
+      granularidade: granularidade, serie: serie, totais: totais,
+      motivos: motivos, pastasStatus: pastasStatus,
+      historicoDesde: historicoDesde,
+      custos: { gasto: totais.gasto, analises: totais.pastasIniciadas,
+        visitas: visitas, vendas: vendas,
+        porAnalise: custo(totais.pastasIniciadas),
+        porVisita: custo(visitas), porVenda: custo(vendas) } });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar os gráficos.') }); }
+});
+
 // Erro de corpo grande/JSON quebrado responde limpo, sem derrubar o
 // servidor nem vazar detalhe interno. Webhook acima de ~2MB: 413 e log
 // (a Meta reenvia; nada e processado pela metade).
