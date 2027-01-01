@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-ativar-eco-2';
+const VERSAO_PAINEL = '2027-01-01-enter-envia-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -15508,7 +15508,7 @@ body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0
 #msgsFunil::-webkit-scrollbar{width:6px}#msgsFunil::-webkit-scrollbar-track{background:transparent}#msgsFunil::-webkit-scrollbar-thumb{background:rgba(11,20,26,.22);border-radius:3px;border:0}
 ${CSS_BALAO}
 #rodapeChat{display:flex;gap:8px;padding:10px 12px;background:#f0f2f5;border-top:1px solid #e9edef}
-#textoFunil{flex:1;padding:12px 18px;border:0;border-radius:24px;font-family:inherit;font-size:15px;box-shadow:0 1px 2px rgba(11,20,26,.08);min-width:0}
+#textoFunil{flex:1;padding:12px 18px;border:0;border-radius:24px;font-family:inherit;font-size:15px;line-height:1.35;box-shadow:0 1px 2px rgba(11,20,26,.08);min-width:0;resize:none;max-height:120px;overflow-y:auto;box-sizing:border-box}
 #textoFunil:focus{outline:none;box-shadow:0 0 0 2px #dc2626}
 #btnEnviarFunil{padding:10px 18px;border:0;border-radius:999px;background:#dc2626;color:#fff;cursor:pointer;font-weight:700;font-family:inherit}
 
@@ -15557,7 +15557,7 @@ ${CSS_BALAO}
 </section>
 <div id="quadro"></div>
 <div id="modalChat"><div id="caixaChat"><div id="topoChat"><span id="tituloChat"></span><button id="btnFecharChat" onclick="fecharChatFunil()">✕</button></div>
-<div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><input id="textoFunil" placeholder="Digite a mensagem" onkeydown="if(event.key==='Enter')enviarFunil()"><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
+<div class="areaMsgs"><div id="msgsFunil"></div><button type="button" id="btnDescerFimFunil" class="btnDescerFim" style="display:none" aria-label="Descer pra última mensagem" title="Descer pra última mensagem"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg><span class="seloNovasFim" style="display:none"></span></button></div><div id="rodapeChat"><textarea id="textoFunil" rows="1" placeholder="Digite a mensagem" aria-label="Mensagem" oninput="this.style.height='auto';this.style.height=Math.min(Math.max(this.scrollHeight,44),120)+'px'" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.repeat&&!event.isComposing&&event.keyCode!==229&&window.matchMedia('(pointer: fine)').matches){event.preventDefault();enviarFunil()}"></textarea><button id="btnEnviarFunil" onclick="enviarFunil()">Enviar</button></div></div></div>
 <script>
 const CORES=['#e53935','#fb8c00','#fdd835','#43a047','#00acc1','#1e88e5','#5e35b1','#d81b60','#6d4c41','#546e7a'];
 const PALETA_ETIQUETAS=['#546e7a','#0f766e','#b01e35','#7c3aed','#0369a1','#b45309','#15803d','#be185d','#4338ca','#a16207','#0e7490','#9d174d','#365314','#7e22ce','#9a3412','#155e75','#831843','#3f6212','#6d28d9','#854d0e','#164e63','#701a75','#713f12','#134e4a','#881337','#312e81','#7f1d1d','#14532d','#581c87','#78350f'];
@@ -15932,7 +15932,7 @@ const tel=chatAtual;
 if(!tel||!texto||enviandoFunil)return;
 if(chatCarregandoFunil)return alert('Espera a conversa carregar pra enviar.');
 if(cacheFechadasFunil[tel]&&cacheFechadasFunil[tel].fechada)return alert('Conversa fechada: reabre pra enviar.');
-enviandoFunil=true;travarChatFunil(true);campo.value='';delete rascunhosFunil[tel];
+enviandoFunil=true;travarChatFunil(true);campo.value='';campo.style.height='';delete rascunhosFunil[tel];
 const idLocalFunil='env'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 try{const r=await fetch('/api/enviar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,texto:texto,idLocal:idLocalFunil})});
 const d=await r.json().catch(function(){return{}});
@@ -18937,9 +18937,10 @@ const pos=ini+emoji.length;campo.focus();try{campo.setSelectionRange(pos,pos)}ca
 const recentes=[emoji].concat(emojisRecentes().filter(function(e){return e!==emoji})).slice(0,32);
 try{localStorage.setItem('emojisRecentes',JSON.stringify(recentes))}catch(e){}
 atualizarComposer()}
+function enterEnviaMensagem(){try{return window.matchMedia('(pointer: fine)').matches}catch(e){return window.innerWidth>768}}
 function iniciarComposer(){const campo=document.getElementById('texto');if(!campo)return;
 campo.addEventListener('input',function(){atualizarComposer();if(typeof atual!=='undefined'&&atual){rascunhosComposer[atual]=campo.value;salvarRascunhosComposer()}});
-campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!(typeof ehCelularPainel==='function'&&ehCelularPainel())){e.preventDefault();enviar()}});
+campo.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&enterEnviaMensagem()){e.preventDefault();enviar()}});
 document.addEventListener('click',function(e){if(!e.target.closest('#painelEmojis,#btnEmoji'))fecharEmojis()});
 document.addEventListener('keydown',function(e){
 if(e.key!=='Escape')return;
