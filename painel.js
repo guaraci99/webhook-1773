@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-dois-funis-1';
+const VERSAO_PAINEL = '2027-01-01-funil-vermelho-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -13762,15 +13762,13 @@ function travarChatFunil(travado){const campo=document.getElementById('textoFuni
    kanban daquele projeto naquela sub; tocar de novo limpa o filtro. */
 let filtroSubFunil=null;
 function corFaixaProjetoFunil(hex,posicao,totalFaixas){
-const limpo=String(hex||'').replace('#','');
-if(limpo.length!==6)return hex;
-const rgb=[0,2,4].map(function(i){return parseInt(limpo.slice(i,i+2),16)});
-const t=totalFaixas>1?posicao/(totalFaixas-1):0;
-/* Claro no topo, escurecendo conforme desce as subs. */
-const alvo=t<0.5?[255,255,255]:[0,0,0];
-const forca=t<0.5?(0.5-t)*1.1:(t-0.5)*0.9;
-const mistura=rgb.map(function(v,i){return Math.round(v+(alvo[i]-v)*forca)});
-return '#'+mistura.map(function(v){const h=v.toString(16);return h.length===1?'0'+h:h}).join('')}
+/* Gradiente vinho de antes em todos os projetos: rose clarinho no topo,
+   escurecendo faixa a faixa ate o vinho fechado embaixo. A cor do
+   projeto continua valendo fora das faixas (etiqueta, chip e coluna). */
+const gradiente=['#f7d9dc','#f0b6bd','#e68d99','#d95f71','#c93a4f','#b01e35','#9c1830','#8f1228','#6e0d1e','#590f18','#4a0d10'];
+const total=Math.max(1,totalFaixas||1);
+const indice=total===1?0:Math.round(Math.max(0,Math.min(total-1,posicao))*(gradiente.length-1)/(total-1));
+return gradiente[indice]}
 function contagensSubProjetoFunil(col){
 const nomesSub=nomesSub10Funil();
 const contagens=nomesSub.map(function(){return 0});
