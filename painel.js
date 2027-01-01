@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-atendimento-igual-1';
+const VERSAO_PAINEL = '2027-01-01-botoes-pequenos-1';
 app.disable('etag');
 app.disable('x-powered-by');
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
@@ -15437,7 +15437,7 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 #btnVoltarMobile{width:44px!important;height:44px!important;flex-basis:44px!important}
 #btnEmoji,#btnAnexar{width:44px!important;height:44px!important;flex-basis:44px!important}
 #modeloBtn,#btnEnviarModelo,#btnAtualizarModelos{min-height:40px}
-#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:38px}
+#btnAbertas,#btnFechadas,#btnSemEtiqueta,#btnComEtiqueta{min-height:29px}
 #acoesConversaMobile button{min-height:40px}
 #btnSinoCelular{min-height:40px}
 .opcaoEtiqueta{min-height:44px}
@@ -15455,17 +15455,18 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
 .balao{max-width:80%}
 }
 /* ===== Ordem do topo da lista (31/12): busca, etiquetas, aguardando,
-   Abertas|Fechadas, Sem|Com etiqueta. Tamanho de antes (38px, fonte
-   13px nos botoes), tudo igual; busca com fonte 16px pra nao dar zoom
-   no iPhone. Seletores com 2 ids pra vencer estilos injetados depois. ===== */
+   Abertas|Fechadas, Sem|Com etiqueta. Busca/etiquetas/aguardando com
+   38px e fonte 13px; os 4 botoes pretos menores (29px, fonte 12px,
+   pedido 01/01), grade 2x2 igual. Busca com fonte 16px pra nao dar
+   zoom no iPhone. Seletores com 2 ids pra vencer estilos injetados. ===== */
 #filtroEtiqueta{padding:8px 10px 0!important}
-#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando,#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:38px!important;min-height:38px!important;box-sizing:border-box!important;font-size:13px!important;line-height:1.2!important}
+#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando{height:38px!important;min-height:38px!important;box-sizing:border-box!important;font-size:13px!important;line-height:1.2!important}
 #coluna #busca{margin:0 0 6px!important;padding:0 12px!important;font-size:16px!important}
 #filtroEtiqueta #filtroBtn{margin:0!important;padding:0 12px!important}
 #filtroEtiqueta #filtroSub10Btn{margin:6px 0 0!important;padding:0 12px!important}
 #filtroEtiqueta #btnAguardando{margin:6px 0 0!important;padding:0 12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
-#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{padding:0 6px!important}
+#coluna #btnAbertas,#coluna #btnFechadas,#coluna #btnSemEtiqueta,#coluna #btnComEtiqueta{height:29px!important;min-height:29px!important;box-sizing:border-box!important;font-size:12px!important;line-height:1.2!important;padding:0 6px!important}
 /* ===== Atendimento no celular igual ao computador (01/01) =====
    Celular continua SO Atendimento (sem Campanhas/Contatos/Funil/
    Relatorios/Anuncios/Configuracoes). O que muda: a tela de
