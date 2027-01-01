@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-sub-meio-1';
+const VERSAO_PAINEL = '2027-01-01-chips-iguais-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -17185,6 +17185,16 @@ body:not(.celular-paisagem) #lista .etiqueta{font-size:10px;line-height:1.5;padd
 body:not(.celular-paisagem) #lista .naoLida{margin-top:2px}
 body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
 }
+/* ===== Chips do topo do mesmo tamanho (01/01): projeto e
+   sub-etiqueta com a mesma largura (a do mais largo, com teto) e a
+   mesma altura, sub centralizada embaixo. Grade de uma coluna:
+   os dois esticam pra largura da coluna; texto longo vira
+   reticencias sem cortar feio. Computador e celular. ===== */
+#colunaEtiquetaTopo{display:grid;grid-template-columns:minmax(0,1fr);justify-items:stretch;gap:3px}
+#etiquetaTopo,#sub10Topo{width:100%;height:24px;min-height:24px;box-sizing:border-box;justify-content:center;font-size:11.5px;line-height:1.35;padding:0 11px!important}
+#etiquetaTopo .nomeEtiquetaChip,#sub10Topo .nomeEtiquetaChip{flex:0 1 auto;text-align:center}
+@media(pointer:coarse){#etiquetaTopo,#sub10Topo{height:32px;min-height:32px}}
+@media(max-width:768px){#etiquetaTopo,#sub10Topo{max-width:min(190px,44vw);font-size:11.5px;padding:0 11px!important}}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
