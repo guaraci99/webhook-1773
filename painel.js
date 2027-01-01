@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-limpeza-leve-1';
+const VERSAO_PAINEL = '2027-01-01-limpeza-corrigida-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -12263,9 +12263,11 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
 // ===== LIMPEZA DE CONVERSAS SEM RESPOSTA (autorizada pelo Guaraci) =====
 // FICA: apertou "Tenho interesse", apertou bloquear/opt-out, respondeu
 // qualquer coisa, tem etiqueta/sub, pasta, ficha com interesse/anotacao,
-// nome salvo, robo pausado na mao, arquivada/fechada na mao, ou foi
-// atendido manualmente (mensagem do operador fora de campanha; modelo
-// manual individual tambem conta, modelo de campanha/disparo nao).
+// nome salvo, arquivada/fechada na mao, ou foi atendido manualmente:
+// texto/midia manual do operador, ou qualquer envio do operador depois
+// de uma mensagem do cliente. Modelo/template sozinho (individual ou
+// campanha/disparo) NAO conta como atendimento: quem so recebeu modelo
+// e nunca respondeu SAI, como o Guaraci confirmou.
 // SAI so quem recebeu disparo e nunca respondeu nada. Na duvida, FICA.
 // Antes de apagar: backup completo gerado, guardado e relido/verificado;
 // se o backup falhar, NAO apaga nada. Lista negra e opt-out de campanha
@@ -12294,8 +12296,8 @@ async function analisarLimpezaConversas() {
   await garantirVistasAguardando();
   if (!vistasCarregadasOk)
     throw new Error('Não consegui ler as conversas vistas do banco. Não apaguei nada.');
-  const [etiquetados, pastas, nomesSalvos, listaNegra, optouts, responderamCampanha, roboPausado,
-    historicoEtiquetas, vistas, enviosManuais, roboSinais, disparoCampanha, campanhaPendente] =
+  const [etiquetados, pastas, nomesSalvos, listaNegra, optouts, responderamCampanha,
+    historicoEtiquetas, vistas, roboSinais, disparoCampanha, campanhaPendente] =
     await Promise.all([
       (async () => {
         const s = new Set();
@@ -12319,11 +12321,8 @@ async function analisarLimpezaConversas() {
       conjuntoTelefonesLimpeza('SELECT telefone FROM campanhas_optout'),
       conjuntoTelefonesLimpeza(
         'SELECT DISTINCT telefone FROM campanha_destinatarios WHERE respondido_em IS NOT NULL'),
-      conjuntoTelefonesLimpeza(
-        'SELECT telefone FROM robo_conversas WHERE pausado = true'),
       conjuntoTelefonesLimpeza('SELECT DISTINCT telefone FROM etiquetas_historico'),
       conjuntoTelefonesLimpeza('SELECT telefone FROM conversas_vistas'),
-      conjuntoTelefonesLimpeza('SELECT DISTINCT telefone FROM envios_idempotentes'),
       conjuntoTelefonesLimpeza(
         'SELECT telefone FROM robo_conversas WHERE boas_vindas_em IS NOT NULL OR fora_horario_em IS NOT NULL'),
       conjuntoTelefonesLimpeza(
@@ -12343,38 +12342,38 @@ async function analisarLimpezaConversas() {
     let interesse = false, bloquear = listaNegra.has(tel) || optouts.has(tel);
     let respondeu = responderamCampanha.has(tel) || roboSinais.has(tel), atendido = false;
     let provaDisparo = disparoCampanha.has(tel);
+    let clienteJaFalou = false;
     for (const m of conversa.mensagens || []) {
       if (m.de === 'cliente') {
         if (m.tipo === 'system' || m.tipo === 'request_welcome') continue;
         respondeu = true;
+        clienteJaFalou = true;
         const textoNorm = semAcentoMinusculo(m.texto || '');
         if (/\btenho interesse\b/.test(textoNorm) &&
             !/\bnao tenho interesse\b/.test(textoNorm)) interesse = true;
         if (fraseOptoutClara(m.texto || '')) bloquear = true;
       }
-      if (m.reacaoCliente) respondeu = true;
+      if (m.reacaoCliente) { respondeu = true; clienteJaFalou = true; }
       if (m.de === 'eu') {
         const operador = String(m.operador || '').trim();
-        if (m.tipo === 'template' && (operador === 'Campanha' ||
-            (m.modeloInfo && m.modeloInfo.campanha) || !operador))
-          provaDisparo = true;
+        if (m.tipo === 'template') provaDisparo = true;
         if (operador === 'Campanha' || operador === 'Robô' || operador === 'Robo') continue;
-        if (m.tipo === 'template') {
-          // Modelo manual individual (operador identificado, sem marca
-          // de campanha) = atendimento. Disparo antigo sem operador ou
-          // com marca de campanha nao segura a conversa.
-          const info = m.modeloInfo || null;
-          if (operador && !(info && info.campanha)) atendido = true;
-        } else if (!TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) {
-          atendido = true;
-        }
+        if (TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
+        // Atendimento de verdade: texto/midia manual do operador, ou
+        // qualquer envio dele (modelo inclusive) depois que o cliente
+        // falou. Modelo sozinho, sem resposta do cliente, e disparo.
+        if (m.tipo !== 'template' || clienteJaFalou) atendido = true;
       }
     }
     const ficha = fichasContatos.get(tel);
     const fichaUtil = !!(ficha && (String(ficha.interesse || '').trim() ||
       String(ficha.anotacoes || '').trim()));
-    if (nomesSalvos.has(tel) || roboPausado.has(tel) || vistas.has(tel) ||
-        enviosManuais.has(tel) || campanhaPendente.has(tel) ||
+    // Robo pausado e envio idempotente NAO seguram sozinhos: o envio de
+    // modelo gera os dois (pausa o robo e grava a chave anti-duplicacao),
+    // entao contar isso manteria todo mundo que so recebeu disparo.
+    // Texto/midia manual ja conta como atendido pela mensagem em si.
+    if (nomesSalvos.has(tel) || vistas.has(tel) ||
+        campanhaPendente.has(tel) ||
         arquivadas[tel] || (fechadas[tel] && fechadas[tel].fechada)) atendido = true;
     let criterio = null;
     if (interesse) criterio = 'interesse';
