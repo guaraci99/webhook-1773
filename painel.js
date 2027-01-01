@@ -3,9 +3,58 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-botoes-menores-1';
+const VERSAO_PAINEL = '2027-01-01-limpeza-leve-1';
 app.disable('etag');
 app.disable('x-powered-by');
+
+// ===== LEVEZA (limpeza-leve) =====
+// Pagina HTML grande (519KB) vai gzipada (~132KB): o interceptador fica
+// ANTES dos scripts injetados na pagina, entao ele recebe o HTML ja
+// montado e so comprime. Cache do gzip por hash do conteudo (poucas
+// paginas), sem mudar visual nem funcao.
+const cacheGzipPagina = new Map();
+app.use((req, res, next) => {
+  const paginas = ['/', '/funil', '/offline.html', '/login', '/lista-negra'];
+  if (req.method !== 'GET' || !paginas.includes(req.path) ||
+      !/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return next();
+  const sendOriginal = res.send.bind(res);
+  res.send = (corpo) => {
+    if (typeof corpo !== 'string' || corpo.length < 2048 || res.headersSent)
+      return sendOriginal(corpo);
+    try {
+      const chave = require('crypto').createHash('sha1').update(corpo).digest('hex');
+      let gz = cacheGzipPagina.get(chave);
+      if (!gz) {
+        gz = require('zlib').gzipSync(corpo);
+        if (cacheGzipPagina.size >= 4) cacheGzipPagina.clear();
+        cacheGzipPagina.set(chave, gz);
+      }
+      res.set('Content-Type', 'text/html; charset=utf-8');
+      res.set('Content-Encoding', 'gzip');
+      res.set('Vary', 'Accept-Encoding');
+      res.set('Content-Length', String(gz.length));
+      return sendOriginal(gz);
+    } catch (e) { return sendOriginal(corpo); }
+  };
+  next();
+});
+// JSON de polling com ETag: nada mudou = 304 sem corpo (o navegador
+// revalida sozinho). Cache private/no-cache: nunca serve velho sem
+// conferir, mas economiza o corpo quando esta igual.
+function responderJsonLeve(req, res, objeto) {
+  const json = JSON.stringify(objeto);
+  const etag = '"' + require('crypto').createHash('sha1').update(json).digest('hex') + '"';
+  res.set('ETag', etag);
+  res.set('Cache-Control', 'private, no-cache');
+  if (req.headers['if-none-match'] === etag) return res.status(304).end();
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '') && json.length > 2048) {
+    res.set('Content-Encoding', 'gzip');
+    res.set('Vary', 'Accept-Encoding');
+    return res.send(require('zlib').gzipSync(json));
+  }
+  return res.send(json);
+}
 // Atras do proxy do Render: req.ip passa a ser o IP real do cliente
 // (ultimo da cadeia), nao o primeiro x-forwarded-for que pode ser forjado.
 app.set('trust proxy', 1);
@@ -1742,7 +1791,7 @@ app.post('/webhook', (req, res, next) => {
 });
 app.get('/api/erros-meta', (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
-  res.json({ atuais:errosMeta, historico:historicoErros });
+  responderJsonLeve(req, res, { atuais:errosMeta, historico:historicoErros });
 });
 app.post('/api/erros-meta/limpar', (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
@@ -4167,6 +4216,10 @@ const SCRIPT_ALERTA2MIN = `<script>
   function pintar() {
     if (typeof listaAtual === 'undefined' || !listaAtual.length) return;
     if (document.body.dataset.tela && document.body.dataset.tela !== 'atendimento') return;
+    // Leveza: ninguem aguardando e nenhuma pintura anterior = nao varre
+    // a lista inteira a cada segundo (celular agradece).
+    var algumAguardando = listaAtual.some(function(c) { return c && c.aguardando; });
+    if (!algumAguardando && !document.querySelector('#lista .alerta2min')) return;
     var porTel = {};
     listaAtual.forEach(function(c) { porTel[c.telefone] = c; });
       document.querySelectorAll('#lista .item').forEach(function(el) {
@@ -4374,7 +4427,7 @@ app.post('/webhook', (req, res, next) => {
 });
 app.get('/api/leitura', (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
-  res.json(leituras);
+  responderJsonLeve(req, res, leituras);
 });
 const SCRIPT_LEITURA = `<script>
 (function() {
@@ -10503,7 +10556,8 @@ app.get('/api/midia/:id', async (req, res) => {
     res.status(arquivo.status === 206 ? 206 : 200);
     res.set('Content-Type', mime);
     res.set('X-Content-Type-Options', 'nosniff');
-    res.set('Cache-Control', 'private, no-store');
+    res.set('Cache-Control', (req.query.baixar === '1' || arquivo.status === 206 || !inlineSeguro) ? 'private, no-store' : 'private, max-age=604800, immutable');
+    res.set('ETag', '"midia-' + id + '"');
     for (const cab of ['content-length', 'content-range', 'accept-ranges']) {
       const valor = arquivo.headers.get(cab);
       if (valor) res.set(cab, valor);
@@ -12206,6 +12260,279 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     backupAnterior: nomeArquivoBackup(antes.geradoEmTs) });
 });
 // ===== FIM BACKUP DO BANCO =====
+// ===== LIMPEZA DE CONVERSAS SEM RESPOSTA (autorizada pelo Guaraci) =====
+// FICA: apertou "Tenho interesse", apertou bloquear/opt-out, respondeu
+// qualquer coisa, tem etiqueta/sub, pasta, ficha com interesse/anotacao,
+// nome salvo, robo pausado na mao, arquivada/fechada na mao, ou foi
+// atendido manualmente (mensagem do operador fora de campanha; modelo
+// manual individual tambem conta, modelo de campanha/disparo nao).
+// SAI so quem recebeu disparo e nunca respondeu nada. Na duvida, FICA.
+// Antes de apagar: backup completo gerado, guardado e relido/verificado;
+// se o backup falhar, NAO apaga nada. Lista negra e opt-out de campanha
+// sao PRESERVADOS sempre (nunca recontatar quem pediu pra sair), assim
+// como campanhas/destinatarios (historico agregado dos relatorios).
+let limpezaConversasEmAndamento = false;
+async function conjuntoTelefonesLimpeza(sql, params) {
+  try {
+    const r = await banco.query(sql, params || []);
+    return new Set(r.rows.map(l => String(l.telefone || '')).filter(Boolean));
+  } catch (e) {
+    if (e && e.code === '42P01') return new Set(); // tabela ainda nao existe
+    throw e;
+  }
+}
+async function analisarLimpezaConversas() {
+  if (!banco) throw new Error('Sem banco de dados conectado: nao da pra limpar com seguranca.');
+  await garantirFichas();
+  exigirFichasLidas();
+  // Fail-closed: carga incompleta = nao decide apagar no escuro.
+  if (!cargaBancoOk)
+    throw new Error('As conversas ainda não carregaram por completo do banco. Espera um pouco e tenta de novo; não apaguei nada.');
+  await garantirCampanhas();
+  if (!campanhasBancoOk)
+    throw new Error('Não consegui ler campanhas/descadastrados do banco. Não apaguei nada.');
+  await garantirVistasAguardando();
+  if (!vistasCarregadasOk)
+    throw new Error('Não consegui ler as conversas vistas do banco. Não apaguei nada.');
+  const [etiquetados, pastas, nomesSalvos, listaNegra, optouts, responderamCampanha, roboPausado,
+    historicoEtiquetas, vistas, enviosManuais, roboSinais, disparoCampanha, campanhaPendente] =
+    await Promise.all([
+      (async () => {
+        const s = new Set();
+        try {
+          const r = await banco.query(
+            'SELECT telefone, etiqueta, sub10, sub11, subs, etiqueta_antiga FROM etiquetas_conversas');
+          for (const l of r.rows) {
+            const subs = parseSubsEtiquetas(l.subs);
+            if (l.etiqueta !== null && l.etiqueta !== undefined ||
+                l.etiqueta_antiga !== null && l.etiqueta_antiga !== undefined ||
+                indiceSubValido(l.sub10) !== null || indiceSubValido(l.sub11) !== null ||
+                Object.keys(subs).length)
+              s.add(String(l.telefone));
+          }
+        } catch (e) { if (!e || e.code !== '42P01') throw e; }
+        return s;
+      })(),
+      conjuntoTelefonesLimpeza('SELECT telefone FROM pastas_credito'),
+      conjuntoTelefonesLimpeza('SELECT telefone FROM nomes_salvos'),
+      conjuntoTelefonesLimpeza('SELECT telefone FROM lista_negra'),
+      conjuntoTelefonesLimpeza('SELECT telefone FROM campanhas_optout'),
+      conjuntoTelefonesLimpeza(
+        'SELECT DISTINCT telefone FROM campanha_destinatarios WHERE respondido_em IS NOT NULL'),
+      conjuntoTelefonesLimpeza(
+        'SELECT telefone FROM robo_conversas WHERE pausado = true'),
+      conjuntoTelefonesLimpeza('SELECT DISTINCT telefone FROM etiquetas_historico'),
+      conjuntoTelefonesLimpeza('SELECT telefone FROM conversas_vistas'),
+      conjuntoTelefonesLimpeza('SELECT DISTINCT telefone FROM envios_idempotentes'),
+      conjuntoTelefonesLimpeza(
+        'SELECT telefone FROM robo_conversas WHERE boas_vindas_em IS NOT NULL OR fora_horario_em IS NOT NULL'),
+      conjuntoTelefonesLimpeza(
+        "SELECT DISTINCT telefone FROM campanha_destinatarios WHERE status IN ('enviado','entregue','lido')"),
+      conjuntoTelefonesLimpeza(
+        "SELECT DISTINCT telefone FROM campanha_destinatarios WHERE status IN ('pendente','enviando','incerto')")
+    ]);
+  let arquivadas = {}, fechadas = {};
+  try { arquivadas = await lerItensEstadoConfig('arquivadasConversas', 'arquivadas'); } catch (e) {}
+  try { fechadas = await lerItensEstadoConfig('fechadasConversas', 'fechadas'); } catch (e) {}
+  const criterios = { interesse: 0, bloquear: 0, respondeu: 0, etiqueta: 0,
+    pasta: 0, ficha: 0, atendido: 0, duvida: 0 };
+  const ficam = [], saem = [];
+  for (const conversa of conversas.values()) {
+    const tel = String(conversa.telefone || '');
+    if (!tel) continue;
+    let interesse = false, bloquear = listaNegra.has(tel) || optouts.has(tel);
+    let respondeu = responderamCampanha.has(tel) || roboSinais.has(tel), atendido = false;
+    let provaDisparo = disparoCampanha.has(tel);
+    for (const m of conversa.mensagens || []) {
+      if (m.de === 'cliente') {
+        if (m.tipo === 'system' || m.tipo === 'request_welcome') continue;
+        respondeu = true;
+        const textoNorm = semAcentoMinusculo(m.texto || '');
+        if (/\btenho interesse\b/.test(textoNorm) &&
+            !/\bnao tenho interesse\b/.test(textoNorm)) interesse = true;
+        if (fraseOptoutClara(m.texto || '')) bloquear = true;
+      }
+      if (m.reacaoCliente) respondeu = true;
+      if (m.de === 'eu') {
+        const operador = String(m.operador || '').trim();
+        if (m.tipo === 'template' && (operador === 'Campanha' ||
+            (m.modeloInfo && m.modeloInfo.campanha) || !operador))
+          provaDisparo = true;
+        if (operador === 'Campanha' || operador === 'Robô' || operador === 'Robo') continue;
+        if (m.tipo === 'template') {
+          // Modelo manual individual (operador identificado, sem marca
+          // de campanha) = atendimento. Disparo antigo sem operador ou
+          // com marca de campanha nao segura a conversa.
+          const info = m.modeloInfo || null;
+          if (operador && !(info && info.campanha)) atendido = true;
+        } else if (!TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) {
+          atendido = true;
+        }
+      }
+    }
+    const ficha = fichasContatos.get(tel);
+    const fichaUtil = !!(ficha && (String(ficha.interesse || '').trim() ||
+      String(ficha.anotacoes || '').trim()));
+    if (nomesSalvos.has(tel) || roboPausado.has(tel) || vistas.has(tel) ||
+        enviosManuais.has(tel) || campanhaPendente.has(tel) ||
+        arquivadas[tel] || (fechadas[tel] && fechadas[tel].fechada)) atendido = true;
+    let criterio = null;
+    if (interesse) criterio = 'interesse';
+    else if (bloquear) criterio = 'bloquear';
+    else if (respondeu) criterio = 'respondeu';
+    else if (etiquetados.has(tel) || historicoEtiquetas.has(tel)) criterio = 'etiqueta';
+    else if (pastas.has(tel)) criterio = 'pasta';
+    else if (fichaUtil) criterio = 'ficha';
+    else if (atendido) criterio = 'atendido';
+    // Sem prova de disparo, nao apaga: duvida fica (ex.: conversa so
+    // com ficha, aviso de sistema ou disparo antigo sem marca).
+    if (!criterio && !provaDisparo) criterio = 'duvida';
+    if (criterio) { criterios[criterio]++; ficam.push(tel); }
+    else saem.push(tel);
+  }
+  return { total: ficam.length + saem.length, ficam: ficam, saem: saem,
+    criterios: criterios };
+}
+function previaLimpezaPublica(analise) {
+  return { total: analise.total, ficam: analise.ficam.length,
+    saem: analise.saem.length, criterios: analise.criterios };
+}
+app.get('/api/limpeza-conversas/previa', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  try { res.json(previaLimpezaPublica(await analisarLimpezaConversas())); }
+  catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui calcular a prévia da limpeza.') }); }
+});
+app.post('/api/limpeza-conversas/executar', async (req, res) => {
+  if (!soGuaraciBackup(req, res)) return;
+  if (String((req.body || {}).confirmacao || '') !== 'EXCLUIR')
+    return res.status(400).json({ erro: 'Confirmação faltando: digita EXCLUIR pra continuar.' });
+  if (!banco)
+    return res.status(400).json({ erro: 'Sem banco de dados conectado: não apaguei nada.' });
+  if (limpezaConversasEmAndamento || restaurandoBackup || gerandoBackup)
+    return res.status(409).json({ erro: 'Já tem limpeza, backup ou restauração em andamento. Espera terminar.' });
+  if ([...campanhasMem.values()].some(c => c.status === 'enviando' || c.status === 'agendada'))
+    return res.status(409).json({ erro: 'Tem campanha enviando ou agendada. Pausa/cancela ela antes de limpar, pra não apagar quem ainda vai receber.' });
+  limpezaConversasEmAndamento = true;
+  gerandoBackup = true;
+  try {
+    const analiseAntes = await analisarLimpezaConversas();
+    if (!analiseAntes.saem.length)
+      return res.json({ ok: true, backup: null, apagadas: 0,
+        mantidas: analiseAntes.ficam.length, criterios: analiseAntes.criterios,
+        aviso: 'Nada pra apagar: todas as conversas se encaixam nos critérios de ficar.' });
+    // 1) Backup completo ANTES, guardado e relido do banco pra provar
+    // que esta integro e restauravel. Qualquer falha = nao apaga nada.
+    const backup = await gerarBackup('pre-limpeza');
+    const problemaGerado = validarIntegridadeBackup(backup);
+    if (problemaGerado) throw new Error('Backup pré-limpeza inválido (' + problemaGerado + '). Não apaguei nada.');
+    const guardado = await guardarBackup('pre-limpeza', backup);
+    if (!guardado || !guardado.id)
+      throw new Error('Não consegui guardar o backup pré-limpeza. Não apaguei nada.');
+    const relido = await banco.query('SELECT conteudo FROM backups WHERE id = $1', [guardado.id]);
+    if (!relido.rows.length)
+      throw new Error('Backup pré-limpeza não foi encontrado ao reler. Não apaguei nada.');
+    const textoRelido = zlibBackup.gunzipSync(
+      Buffer.from(relido.rows[0].conteudo, 'base64'),
+      { maxOutputLength: 512 * 1024 * 1024 }).toString('utf8');
+    const problemaRelido = validarIntegridadeBackup(JSON.parse(textoRelido));
+    if (problemaRelido)
+      throw new Error('Backup pré-limpeza relido está inválido (' + problemaRelido + '). Não apaguei nada.');
+    gerandoBackup = false;
+    // 2) Reanalisa depois do backup: quem respondeu nesse meio-tempo
+    // sai da lista de apagar (errar pra mais, nunca pra menos).
+    const analise = await analisarLimpezaConversas();
+    let saem = analise.saem;
+    if (!saem.length)
+      return res.json({ ok: true, backup: guardado, apagadas: 0,
+        mantidas: analise.ficam.length, criterios: analise.criterios,
+        aviso: 'Backup feito, mas na reanálise ninguém mais se encaixava pra apagar.' });
+    // 3) Apaga em transacao, em lotes. Lista negra/opt-out/campanhas
+    // ficam de fora de proposito.
+    const tabelasApagar = ['mensagens', 'etiquetas_conversas',
+      'etiquetas_historico', 'contatos_ficha', 'conversas_vistas',
+      'robo_conversas', 'nomes_salvos', 'envios_idempotentes',
+      'pastas_credito'];
+    const apagadasPorTabela = {};
+    const cliente = await banco.connect();
+    try {
+      await queryLongaBackup(cliente, 'BEGIN');
+      await queryLongaBackup(cliente, "SET LOCAL statement_timeout = '10min'");
+      // Trava final dentro da transacao: telefone que ganhou mensagem
+      // do cliente depois da analise nao apaga.
+      const responderamAgora = await queryLongaBackup(cliente,
+        "SELECT DISTINCT telefone FROM mensagens WHERE telefone = ANY($1::text[]) AND de = 'cliente'",
+        [saem]);
+      if (responderamAgora.rows.length) {
+        const proteger = new Set(responderamAgora.rows.map(l => String(l.telefone)));
+        saem = saem.filter(tel => !proteger.has(tel));
+      }
+      for (let i = 0; i < saem.length; i += 500) {
+        const lote = saem.slice(i, i + 500);
+        for (const tabela of tabelasApagar) {
+          try {
+            const r = await queryLongaBackup(cliente,
+              'DELETE FROM "' + tabela + '" WHERE telefone = ANY($1::text[])', [lote]);
+            apagadasPorTabela[tabela] =
+              (apagadasPorTabela[tabela] || 0) + (r.rowCount || 0);
+          } catch (e) {
+            if (e && e.code === '42P01') continue; // tabela nao existe
+            throw e;
+          }
+        }
+      }
+      // Arquivadas/fechadas moram num JSON em config: tira os telefones.
+      for (const [chave, tipo] of [['arquivadasConversas', 'arquivadas'],
+                                   ['fechadasConversas', 'fechadas']]) {
+        const itens = await lerItensEstadoConfig(chave, tipo).catch(() => null);
+        if (!itens) continue;
+        let mudou = false;
+        for (const tel of saem) if (itens[tel]) { delete itens[tel]; mudou = true; }
+        if (mudou)
+          await queryLongaBackup(cliente,
+            'INSERT INTO config (chave, valor) VALUES ($1,$2) ON CONFLICT (chave) DO UPDATE SET valor = $2',
+            [chave, JSON.stringify({ versao: 2, itens: itens })]);
+      }
+      await queryLongaBackup(cliente, 'COMMIT');
+    } catch (e) {
+      try { await queryLongaBackup(cliente, 'ROLLBACK'); } catch (e2) {}
+      throw e;
+    } finally { cliente.release(); }
+    // 4) Memoria do servidor acompanha o banco na hora.
+    const conjuntoSaem = new Set(saem);
+    for (const tel of saem) {
+      const conversaApagada = conversas.get(tel);
+      if (conversaApagada)
+        for (const m of conversaApagada.mensagens || [])
+          if (m.wamid) wamidsJaVistosRestauracao.add(m.wamid);
+    }
+    for (const tel of saem) {
+      conversas.delete(tel);
+      fichasContatos.delete(tel);
+      vistasAguardando.delete(tel);
+      vistasSeqAguardando.delete(tel);
+      roboEstados.delete(tel);
+      cacheNomesSalvos.delete(tel);
+      delete leituras[tel];
+      delete errosMeta[tel];
+    }
+    for (const [wamid, info] of mensagensPorWamid)
+      if (info && conjuntoSaem.has(String(info.telefone))) mensagensPorWamid.delete(wamid);
+    cacheConversas = { ts: 0, json: '', gz: null, etag: '' };
+    cacheMapaArquivadas = { ts: 0, mapa: null };
+    cacheMapaFechadas = { ts: 0, mapa: null };
+    console.log('limpeza de conversas: backup', guardado.id,
+      'apagadas', saem.length, 'mantidas', analise.ficam.length);
+    res.json({ ok: true, backup: guardado, apagadas: saem.length,
+      mantidas: analise.total - saem.length, criterios: analise.criterios,
+      apagadasPorTabela: apagadasPorTabela });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir a limpeza. Nada foi apagado sem backup válido.') });
+  } finally {
+    limpezaConversasEmAndamento = false;
+    gerandoBackup = false;
+  }
+});
+// ===== FIM LIMPEZA DE CONVERSAS =====
 app.post('/api/enviar', async (req, res) => {
   const telefoneEnvio = telefoneValidadoServidor(req.body && req.body.telefone);
   const textoEnvio = textoValidadoServidor(req.body && req.body.texto, 4096);
@@ -12745,13 +13072,13 @@ async function reabrirConversaPorMensagemCliente(tel, tsMensagem) {
 async function rotaEstadoConversas(req, res, chave, tipo, extras) {
   if (!banco) {
     if (req.method === 'GET')
-      return res.json(Object.assign({ semBanco: true, mapa: {}, itens: {}, versao: 2 }, extras || {}));
+      return responderJsonLeve(req, res, Object.assign({ semBanco: true, mapa: {}, itens: {}, versao: 2 }, extras || {}));
     return res.json({ ok: true, semBanco: true, mapa: {}, itens: {}, versao: 2 });
   }
   try {
     if (req.method === 'GET') {
       const itens = await lerItensEstadoConfig(chave, tipo);
-      return res.json(Object.assign(
+      return responderJsonLeve(req, res, Object.assign(
         { mapa: mapaEstadoPublico(itens, tipo), itens: itens, versao: 2 }, extras || {}));
     }
     const mesclado = await comTravaEstado(chave, async () => {
@@ -15773,6 +16100,16 @@ Oi, tudo bem?</div>
 </div>
 <div id="backupFeedback" class="fichaFeedback"></div>
 </div>
+<div class="cartaoTela"><h2>🧹 Limpar conversas sem resposta</h2>
+<p>Deixa o painel leve: apaga só quem recebeu o disparo e <b>nunca respondeu nada</b>. Fica quem apertou "Tenho interesse", quem apertou bloquear, quem respondeu qualquer coisa, quem tem etiqueta, pasta ou ficha, e quem você já atendeu.</p>
+<p>Antes de apagar, o painel faz um <b>backup completo</b>, guarda e confere. Se o backup falhar, não apaga nada. Quem pediu pra sair (lista negra/opt-out) continua bloqueado pra sempre.</p>
+<div style="margin:12px 0"><button class="botaoTela secundario" id="btnPreviaLimpeza" onclick="previaLimpezaConversas()">Ver quantas ficam e quantas saem</button></div>
+<div id="limpezaPrevia" style="margin:10px 0;color:#3b4a54"></div>
+<label class="roboRotulo" for="confirmacaoLimpeza">Pra confirmar, digita EXCLUIR</label>
+<input id="confirmacaoLimpeza" class="campoRobo" autocomplete="off" autocapitalize="characters" placeholder="EXCLUIR" oninput="atualizarBotaoLimpeza()">
+<div style="margin-top:12px"><button class="botaoTela" id="btnLimparConversas" onclick="executarLimpezaConversas()" disabled>🧹 Limpar conversas sem resposta</button></div>
+<div id="limpezaFeedback" class="fichaFeedback"></div>
+</div>
 <div class="cartaoTela"><h2>Conta</h2>
 <div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#b91c1c;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#c81e1e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
 <div id="qualidadeNumero">Qualidade do número: carregando...</div>
@@ -16751,9 +17088,12 @@ if(typeof avisoEmbaixo==='function')avisoEmbaixo('Conversa arquivada.')}
 let ultimoToqueVerArquivadas=0;
 function alternarVerArquivadas(){const agora=Date.now();if(agora-ultimoToqueVerArquivadas<500)return;ultimoToqueVerArquivadas=agora;verArquivadas=!verArquivadas;filtroBotaoLista='';verFechadas=false;if(verArquivadas)desligarFiltroAguardando();assinaturaLista='';desenharLista(listaAtual);if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();carregarLista()}
 function formatarDuracao(ms){const min=Math.floor(Math.max(0,ms)/60000);if(min<1)return'menos de 1 min';if(min<60)return min+' min';const horas=Math.floor(min/60),restoMin=min%60;if(horas<24)return horas+'h'+(restoMin?' '+restoMin+'min':'');const dias=Math.floor(horas/24),restoHoras=horas%24;return dias+(dias===1?' dia':' dias')+(restoHoras?' e '+restoHoras+'h':'')}
+let ciclosPrazos=0;
 function atualizarPrazos(){
-document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
+const cicloLento=(++ciclosPrazos%5===1);
+if(cicloLento)document.querySelectorAll('.tarefaAgendada').forEach(function(el){const q=Number(el.dataset.quando);if(q&&q<=Date.now()){el.style.color='#c62828';el.style.animation='piscar .5s infinite alternate'}});
 document.querySelectorAll('.cronometro').forEach(function(el){const seg=Math.max(0,Math.floor((Date.now()-Number(el.dataset.ts))/1000));const h=Math.floor(seg/3600),m=Math.floor(seg%3600/60),ss=seg%60;el.textContent='⏱ aguardando '+(h?h+'h'+String(m).padStart(2,'0'):String(m).padStart(2,'0'))+':'+String(ss).padStart(2,'0')});
+if(!cicloLento)return;
 document.querySelectorAll('.contagem24').forEach(function(el){const f=Number(el.dataset.ts)+24*3600*1000-Date.now();
 if(f<=0){el.textContent='⏰ 24h vencido';el.classList.remove('falta');el.classList.add('vencido')}
 else{el.textContent='⏳ Faltam '+formatarDuracao(f)+' p/ 24h';el.style.color=f<3600*1000?'#c62828':''}})}
@@ -19265,6 +19605,7 @@ function formatarDataBackup(ts) {
 function rotuloTipoBackup(tipo) {
   if (tipo === 'automatico') return '🤖 Automático';
   if (tipo === 'pre-restauracao') return '🛟 Antes de restaurar';
+  if (tipo === 'pre-limpeza') return '🧹 Antes da limpeza';
   return '👆 Manual';
 }
 async function carregarBackup() {
@@ -19342,6 +19683,10 @@ async function baixarArquivoBackup(url, nomePadrao) {
     baixandoBackupNaTela = false;
   }
 }
+let previaLimpezaAtual=null;
+function atualizarBotaoLimpeza(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');if(btn)btn.disabled=!(previaLimpezaAtual&&previaLimpezaAtual.saem>0&&campo&&campo.value.trim()==='EXCLUIR')}
+async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
+async function executarLimpezaConversas(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');const f=document.getElementById('limpezaFeedback');if(!campo||campo.value.trim()!=='EXCLUIR')return;if(btn)btn.disabled=true;if(f){f.textContent='Fazendo backup completo e limpando... não fecha a tela.';f.className='fichaFeedback'}try{const r=await fetch('/api/limpeza-conversas/executar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmacao:'EXCLUIR'})});const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui limpar');campo.value='';previaLimpezaAtual=null;if(f){f.textContent='✅ '+(d.backup?'Backup feito e conferido. ':'')+d.apagadas+' conversas apagadas, '+d.mantidas+' mantidas.'+(d.aviso?' '+d.aviso:'');f.className='fichaFeedback ok'}if(typeof carregarLista==='function')carregarLista();if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco();if(typeof carregarBackups==='function')carregarBackups()}catch(e){if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function baixarBackupAgora() {
   const btn = document.getElementById('btnBaixarBackup');
   const f = document.getElementById('backupFeedback');
