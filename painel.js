@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-ativar-eco-1';
+const VERSAO_PAINEL = '2027-01-01-ativar-eco-2';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -11989,15 +11989,54 @@ app.post('/api/assinatura', async (req, res) => {
 
 // ===== ECO DO APLICATIVO (coexistencia) =====
 // O painel ja trata smb_message_echoes no webhook; falta a Meta MANDAR
-// o eco. Isso depende do field estar assinado pro aplicativo na WABA
-// (subscribed_apps). Aqui: conferir o status e ativar preservando
-// TODOS os fields ja assinados (uniao; nunca remove messages nem
-// nenhum outro). Nenhuma mensagem e enviada. So operador logado.
+// o eco. A assinatura de FIELD e no nivel do APLICATIVO (nao da WABA):
+// GET/POST /{app-id}/subscriptions com object=whatsapp_business_account,
+// usando app access token (app_id|app_secret). A WABA so precisa estar
+// ligada ao aplicativo (subscribed_apps), sem override. Aqui: conferir
+// o status e ativar preservando callback_url, verify_token e TODOS os
+// fields ja assinados (uniao; nunca remove messages nem nenhum outro).
+// Nenhuma mensagem e enviada. So operador logado. Nenhum segredo sai
+// em tela, log ou resposta.
 const CAMINHO_MANUAL_ECO = 'Caminho manual: site de desenvolvedores da Meta ' +
   '(developers.facebook.com) -> seu aplicativo -> WhatsApp -> Configuração ' +
   '-> Webhooks -> assinar o campo smb_message_echoes (mantém o messages assinado).';
-function fieldsAssinadosEco(item) {
-  const bruto = item && (item.subscribed_fields || item.subscribedFields);
+let appIdEcoCache = '';
+function limparSegredosEco(texto) {
+  let t = String(texto || '');
+  for (const segredo of [process.env.APP_SECRET, WHATSAPP_TOKEN, VERIFY_TOKEN])
+    if (segredo) t = t.split(String(segredo)).join('[segredo]');
+  return t.replace(/Bearer\s+\S+/gi, 'Bearer [segredo]')
+    .replace(/access_token=[^&\s]+/gi, 'access_token=[segredo]');
+}
+function erroMetaEco(dados) {
+  const e = (dados && dados.error) || {};
+  const erro = new Error(limparSegredosEco(traduzirErroMeta(e.code, e.message)));
+  erro.codigoMeta = e.code;
+  return erro;
+}
+async function appIdEco() {
+  if (appIdEcoCache) return appIdEcoCache;
+  const doAmbiente = process.env.APP_ID || process.env.META_APP_ID ||
+    process.env.FACEBOOK_APP_ID || '';
+  if (doAmbiente) { appIdEcoCache = String(doAmbiente); return appIdEcoCache; }
+  if (!WHATSAPP_TOKEN) return '';
+  const cab = { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } };
+  try {
+    const r = await fetchMeta('https://graph.facebook.com/v21.0/app?fields=id', cab, 15000);
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d && d.id) { appIdEcoCache = String(d.id); return appIdEcoCache; }
+  } catch (e) { /* tenta o debug_token abaixo */ }
+  try {
+    const r = await fetchMeta('https://graph.facebook.com/v21.0/debug_token?input_token=' +
+      encodeURIComponent(WHATSAPP_TOKEN), cab, 15000);
+    const d = await r.json().catch(() => ({}));
+    const id = d && d.data && d.data.app_id;
+    if (r.ok && id) { appIdEcoCache = String(id); return appIdEcoCache; }
+  } catch (e) { /* sem app id, o chamador mostra o caminho manual */ }
+  return '';
+}
+function fieldsAssinaturaEco(item) {
+  const bruto = item && item.fields;
   if (!Array.isArray(bruto)) return null;
   const fields = [];
   for (const f of bruto) {
@@ -12006,64 +12045,68 @@ function fieldsAssinadosEco(item) {
   }
   return fields;
 }
-async function consultarEcoApp() {
-  if (!process.env.WABA_ID || !WHATSAPP_TOKEN)
-    return { estado: 'desconhecido', fields: null,
-      erro: 'Falta WABA_ID ou o token da Meta no Render, então não deu pra conferir.' };
-  const cab = { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } };
-  // Qual aplicativo e o do token? GET /app devolve o app do token; com
-  // ele, o status e o do aplicativo CERTO (outro app assinado na mesma
-  // WABA com eco nao faz o eco chegar neste painel).
-  let appId = '';
+// WABA ligada ao aplicativo? Leitura separada: se nao der pra ler,
+// devolve null e ninguem mexe no subscribed_apps (POST sem corpo
+// removeria um override existente, e isso nunca pode acontecer aqui).
+async function wabaLigadaEco(appId) {
+  if (!process.env.WABA_ID || !WHATSAPP_TOKEN || !appId) return null;
   try {
-    const rApp = await fetchMeta('https://graph.facebook.com/v21.0/app?fields=id,name', cab, 15000);
-    const dApp = await rApp.json().catch(() => ({}));
-    if (rApp.ok && dApp && dApp.id) appId = String(dApp.id);
-  } catch (e) { /* sem appId, usa a uniao dos assinados */ }
-  const r = await fetchMeta('https://graph.facebook.com/v21.0/' +
-    process.env.WABA_ID + '/subscribed_apps', cab, 15000);
+    const r = await fetchMeta('https://graph.facebook.com/v21.0/' +
+      process.env.WABA_ID + '/subscribed_apps',
+      { headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 15000);
+    const dados = await r.json().catch(() => ({}));
+    if (!r.ok) return null;
+    const lista = Array.isArray(dados.data) ? dados.data : [];
+    const item = lista.find(i => {
+      const api = i && (i.whatsapp_business_api_data || i.whatsappBusinessApiData);
+      return api && String(api.id) === String(appId);
+    });
+    if (!item) return { ligada: false, override: false };
+    return { ligada: true,
+      override: !!(item.override_callback_uri || item.overrideCallbackUri) };
+  } catch (e) { return null; }
+}
+async function consultarEcoApp() {
+  if (!process.env.APP_SECRET)
+    return { estado: 'desconhecido', fields: null,
+      erro: 'Falta a chave secreta do aplicativo (APP_SECRET) no Render, então não deu pra conferir.' };
+  const appId = await appIdEco();
+  if (!appId)
+    return { estado: 'desconhecido', fields: null,
+      erro: 'Não consegui descobrir qual é o aplicativo da Meta deste painel, então não deu pra conferir.' };
+  const tokenApp = appId + '|' + process.env.APP_SECRET;
+  const r = await fetchMeta('https://graph.facebook.com/v21.0/' + appId + '/subscriptions',
+    { headers: { 'Authorization': 'Bearer ' + tokenApp } }, 15000);
   const dados = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const e = dados.error || {};
-    const erro = new Error(traduzirErroMeta(e.code, e.message));
-    erro.codigoMeta = e.code;
-    throw erro;
-  }
+  if (!r.ok) throw erroMetaEco(dados);
   const lista = Array.isArray(dados.data) ? dados.data : [];
-  let escolhido = null;
-  if (appId) escolhido = lista.find(item => {
-    const api = item && (item.whatsapp_business_api_data || item.whatsappBusinessApiData);
-    return api && String(api.id) === appId;
-  }) || null;
-  if (escolhido) {
-    const fields = fieldsAssinadosEco(escolhido);
-    if (!fields) return { estado: 'desconhecido', fields: null, appId: appId,
+  const assinatura = lista.find(i => i && i.object === 'whatsapp_business_account') || null;
+  const waba = await wabaLigadaEco(appId);
+  if (!assinatura)
+    return { estado: 'desconhecido', fields: null, appId: appId, waba: waba,
+      erro: 'A Meta não mostrou a assinatura de webhook do aplicativo, então não deu pra conferir.' };
+  const fields = fieldsAssinaturaEco(assinatura);
+  if (!fields)
+    return { estado: 'desconhecido', fields: null, appId: appId, waba: waba,
       erro: 'A Meta não mostrou os campos assinados do aplicativo, então não deu pra conferir.' };
-    return { estado: fields.includes('smb_message_echoes') ? 'ativado' : 'desativado',
-      fields: fields, appId: appId };
-  }
-  // Nao identificou o aplicativo do token na lista: vale a uniao dos
-  // fields de todos os assinados (preservar e o que importa ao ativar).
-  const uniao = [];
-  let algumField = false;
-  for (const item of lista) {
-    const fields = fieldsAssinadosEco(item);
-    if (fields) { algumField = true; for (const f of fields) if (!uniao.includes(f)) uniao.push(f); }
-  }
-  if (!algumField) return { estado: 'desconhecido', fields: null, appId: appId,
-    erro: 'A Meta não mostrou os campos assinados, então não deu pra conferir.' };
-  return { estado: uniao.includes('smb_message_echoes') ? 'ativado' : 'desativado',
-    fields: uniao, appId: appId };
+  const temEco = fields.includes('smb_message_echoes');
+  const wabaOk = !waba || waba.ligada;
+  return { estado: (temEco && wabaOk) ? 'ativado' : 'desativado',
+    fields: fields, appId: appId, waba: waba,
+    callbackUrl: assinatura.callback_url || assinatura.callbackUrl || '',
+    verifyTokenAssinatura: assinatura.verify_token || '' };
 }
 function erroEcoAmigavel(e) {
   const cod = Number(e && e.codigoMeta) || 0;
-  if ([10, 190, 200, 294].includes(cod) || /permission|permiss/i.test(String((e && e.message) || '')))
-    return 'A Meta recusou: o token do painel não tem permissão pra mexer na assinatura do aplicativo (código ' +
+  if ([10, 190, 200, 294].includes(cod) ||
+      /permission|permiss/i.test(String((e && e.message) || '')))
+    return 'A Meta recusou: a credencial do painel não tem permissão pra mexer na assinatura do aplicativo (código ' +
       (cod || '?') + ' da Meta). ' + CAMINHO_MANUAL_ECO;
   if (e && (e.codigoMeta === 'timeout' || e.codigoMeta === 'rede-incerto'))
     return 'Não consegui falar com a Meta agora. Nada foi enviado; toca em conferir de novo daqui a pouco. ' +
       CAMINHO_MANUAL_ECO;
-  return 'A Meta recusou ativar o eco: ' + String((e && e.message) || e || 'erro desconhecido') +
+  return 'A Meta recusou ativar o eco: ' +
+    limparSegredosEco(String((e && e.message) || e || 'erro desconhecido')) +
     ' ' + CAMINHO_MANUAL_ECO;
 }
 app.get('/api/eco-app', async (req, res) => {
@@ -12083,36 +12126,59 @@ app.post('/api/eco-app/ativar', async (req, res) => {
     return res.status(401).json({ erro: 'Precisa estar logado.' });
   try {
     const antes = await consultarEcoApp();
+    const temEco = !!(antes.fields && antes.fields.includes('smb_message_echoes'));
+    const wabaPrecisaLigar = !!(antes.waba && !antes.waba.ligada);
     if (antes.estado === 'ativado')
       return res.json({ ok: true, estado: 'ativado', jaEstava: true, fields: antes.fields,
         texto: '✅ O eco do aplicativo já estava ativado. Manda uma mensagem pelo app Business e confere na conversa do painel (selo 👤 App).' });
-    if (!antes.fields)
+    if (!antes.fields || !antes.appId)
       return res.status(502).json({ ok: false, estado: 'desconhecido',
-        erro: (antes.erro || 'Não deu pra conferir os campos assinados.') +
-          ' Não mexi em nada pra não correr o risco de desassinar outro campo. ' + CAMINHO_MANUAL_ECO });
-    // Uniao: tudo que ja estava + eco (+ messages garantido). Nunca remove.
-    const fields = antes.fields.slice();
-    if (!fields.includes('messages')) fields.push('messages');
-    if (!fields.includes('smb_message_echoes')) fields.push('smb_message_echoes');
-    const r = await fetchMeta('https://graph.facebook.com/v21.0/' +
-      process.env.WABA_ID + '/subscribed_apps', {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN,
-        'Content-Type': 'application/json' },
-      body: JSON.stringify({ subscribed_fields: fields }) }, 20000);
-    const dados = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const e = dados.error || {};
-      const erro = new Error(traduzirErroMeta(e.code, e.message));
-      erro.codigoMeta = e.code;
-      throw erro;
+        erro: (antes.erro || 'Não deu pra conferir a assinatura do aplicativo.') +
+          ' Não mexi em nada pra não correr o risco de quebrar o webhook. ' + CAMINHO_MANUAL_ECO });
+    if (!temEco) {
+      // Preserva callback e verify atuais; sem os dois, nao mexe.
+      const verifyAtual = VERIFY_TOKEN || antes.verifyTokenAssinatura || '';
+      if (!antes.callbackUrl || !verifyAtual)
+        return res.status(502).json({ ok: false, estado: antes.estado,
+          erro: 'A Meta não mostrou o endereço/verify token atuais do webhook, então não mexi em nada pra não quebrar o recebimento. ' +
+            CAMINHO_MANUAL_ECO });
+      // Uniao: tudo que ja estava + eco (+ messages garantido). Nunca remove.
+      const fields = antes.fields.slice();
+      if (!fields.includes('messages')) fields.push('messages');
+      if (!fields.includes('smb_message_echoes')) fields.push('smb_message_echoes');
+      const tokenApp = antes.appId + '|' + process.env.APP_SECRET;
+      const corpo = new URLSearchParams({
+        object: 'whatsapp_business_account',
+        callback_url: antes.callbackUrl,
+        verify_token: verifyAtual,
+        fields: fields.join(','),
+        access_token: tokenApp });
+      const r = await fetchMeta('https://graph.facebook.com/v21.0/' + antes.appId + '/subscriptions', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + tokenApp,
+          'Content-Type': 'application/x-www-form-urlencoded' },
+        body: corpo.toString() }, 20000);
+      const dados = await r.json().catch(() => ({}));
+      if (!r.ok) throw erroMetaEco(dados);
+    }
+    // WABA ligada ao aplicativo: so liga se nao estiver. Com override
+    // existente nao toca (POST sem corpo removeria o override).
+    if (wabaPrecisaLigar) {
+      const rWaba = await fetchMeta('https://graph.facebook.com/v21.0/' +
+        process.env.WABA_ID + '/subscribed_apps', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN,
+          'Content-Type': 'application/json' },
+        body: JSON.stringify({}) }, 20000);
+      const dadosWaba = await rWaba.json().catch(() => ({}));
+      if (!rWaba.ok) throw erroMetaEco(dadosWaba);
     }
     const depois = await consultarEcoApp().catch(() => null);
     if (depois && depois.estado === 'ativado')
       return res.json({ ok: true, estado: 'ativado', fields: depois.fields,
         texto: '✅ Eco do aplicativo ativado e conferido na Meta. Manda uma mensagem pelo app Business e confere na conversa do painel (selo 👤 App).' });
     return res.json({ ok: true, estado: depois ? depois.estado : 'desconhecido',
-      fields: depois ? depois.fields : fields,
+      fields: depois ? depois.fields : antes.fields,
       texto: 'A Meta aceitou o pedido de ativar o eco, mas a conferência ainda não mostrou ativado. Espera um minuto, toca em conferir e testa mandando uma mensagem pelo app.' });
   } catch (e) {
     res.status(502).json({ ok: false, estado: 'desconhecido', erro: erroEcoAmigavel(e) });
