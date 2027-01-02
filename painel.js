@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-qualidade-aviso-239-1';
+const VERSAO_PAINEL = '2027-01-02-modelo-facebook-240-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -3042,6 +3042,8 @@ function garantirTabelaModelosNovos() {
         'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS componentes TEXT'))
       .then(() => banco.query(
         'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS resposta_rapida_id TEXT'))
+      .then(() => banco.query(
+        'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS midia_exemplo_id TEXT'))
       .then(() => true)
       .catch(e => { promessaTabelaModelosNovos = null; throw e; });
   }
@@ -3088,6 +3090,377 @@ function textoFinalModeloNovo(texto, variaveis) {
   return String(texto || '').replace(/\{\{(\d+)\}\}/g,
     (inteiro, token) => variaveis['body:' + token] || inteiro);
 }
+// ===== MODELO NOVO IGUAL AO FACEBOOK (cabecalho/rodape/botoes) =====
+// Mesma tela do Gerenciador do WhatsApp: nome + idioma pt_BR, categoria
+// Utilidade/Marketing, cabecalho opcional (texto com 1 variavel ou
+// imagem/video/documento de exemplo), corpo com variaveis e exemplos,
+// rodape opcional e botoes (resposta rapida, ligar, visitar site).
+// Limites da Meta conferidos AQUI, em portugues, antes de qualquer
+// chamada: nome 512 (minusculas/numeros/_), cabecalho de texto 60,
+// corpo 1024, rodape 60, botao 25, ate 10 botoes no total (resposta
+// rapida ate 10, site ate 2, ligar 1), respostas rapidas agrupadas.
+const LIMITES_MODELO_NOVO = {
+  nome: 512, cabecalhoTexto: 60, corpo: 1024, rodape: 60,
+  botaoTexto: 25, botoesTotal: 10, botoesResposta: 10,
+  botoesSite: 2, botoesLigar: 1, url: 2000, telefone: 20
+};
+function limparTextoModeloNovo(v, max) {
+  return String(v == null ? '' : v).replace(/\t/g, ' ')
+    .replace(/\r\n?/g, '\n').trim().slice(0, max || 10000);
+}
+function normalizarTelefoneBotaoModelo(bruto) {
+  let tel = String(bruto || '').replace(/[\s().-]/g, '');
+  if (!tel) return '';
+  if (tel.startsWith('00')) tel = '+' + tel.slice(2);
+  if (!tel.startsWith('+')) {
+    const digitos = tel.replace(/\D/g, '');
+    // Sem codigo do pais: DDD + numero brasileiro ganha o +55.
+    if (/^\d{10,11}$/.test(digitos)) tel = '+55' + digitos;
+    else if (/^55\d{10,11}$/.test(digitos)) tel = '+' + digitos;
+    else tel = digitos;
+  }
+  return tel;
+}
+function validarModeloNovoCompleto(corpoReq) {
+  const corpo = corpoReq || {};
+  const categoria = String(corpo.categoria || '').toUpperCase();
+  if (categoria !== 'UTILITY' && categoria !== 'MARKETING')
+    return { erro: 'Escolhe se o modelo é de Utilidade ou Marketing.' };
+  const idioma = String(corpo.idioma || 'pt_BR');
+  if (idioma !== 'pt_BR')
+    return { erro: 'O modelo novo vai em português (pt_BR), igual ao Facebook aqui no painel.' };
+  let nomeModelo = String(corpo.nomeModelo || corpo.nome || '').trim();
+  if (nomeModelo) {
+    if (nomeModelo.length > LIMITES_MODELO_NOVO.nome ||
+        !/^[a-z0-9_]+$/.test(nomeModelo))
+      return { erro: 'Nome do modelo: só letras minúsculas, números e _ (sem espaço nem acento), até 512 letras. Ex.: material_mooca_1' };
+  }
+  // Corpo (reaproveita a validacao aprovada: ordem, exemplos, pontas).
+  const textoBruto = corpo.texto != null ? corpo.texto : corpo.corpo;
+  const base = validarModeloNovo({ categoria: categoria,
+    texto: textoBruto, variaveis: corpo.variaveis || corpo.exemplos || {} });
+  if (base.erro) return base;
+  const variaveis = Object.assign({}, base.variaveis);
+  // Cabecalho.
+  const cabBruto = (corpo.cabecalho && typeof corpo.cabecalho === 'object')
+    ? corpo.cabecalho : {};
+  let cabTipo = String(cabBruto.tipo || corpo.cabecalhoTipo || 'nenhum')
+    .toLowerCase();
+  const mapaCab = { nenhum: 'nenhum', none: 'nenhum', texto: 'texto',
+    text: 'texto', imagem: 'imagem', image: 'imagem', video: 'video',
+    documento: 'documento', document: 'documento' };
+  cabTipo = mapaCab[cabTipo] || '';
+  if (!cabTipo)
+    return { erro: 'Cabeçalho do modelo: escolhe nenhum, texto, imagem, vídeo ou documento.' };
+  const cabecalho = { tipo: cabTipo, texto: '', exemplo: '',
+    midiaExemploId: '' };
+  if (cabTipo === 'texto') {
+    const cabTexto = limparTextoModeloNovo(
+      cabBruto.texto != null ? cabBruto.texto : corpo.cabecalhoTexto, 500);
+    if (!cabTexto)
+      return { erro: 'Escreve o texto do cabeçalho ou escolhe sem cabeçalho.' };
+    if (cabTexto.includes('\n'))
+      return { erro: 'Cabeçalho de texto é uma linha só, sem quebra de linha.' };
+    if (cabTexto.length > LIMITES_MODELO_NOVO.cabecalhoTexto)
+      return { erro: 'Cabeçalho passou de 60 letras (limite da Meta). Encurta um pouco.' };
+    if (/[*_~`]/.test(cabTexto.replace(/\{\{\d+\}\}/g, '')))
+      return { erro: 'Cabeçalho de texto não aceita formatação (*, _, ~). Ele já sai em destaque no WhatsApp.' };
+    const tokensCab = tokensVariaveisReais(normalizarTextoModelo(cabTexto));
+    if (tokensCab.length > 1 || (tokensCab.length && tokensCab[0] !== '1'))
+      return { erro: 'Cabeçalho de texto aceita no máximo uma variável, e ela é a {{1}}.' };
+    cabecalho.texto = normalizarTextoModelo(cabTexto);
+    if (tokensCab.length) {
+      const brutoVar = corpo.variaveis || {};
+      const exemplo = limparTextoModeloNovo(cabBruto.exemplo != null
+        ? cabBruto.exemplo : (brutoVar['header:1'] || ''), 200)
+        .replace(/\s+/g, ' ');
+      if (!exemplo)
+        return { erro: 'Preenche o exemplo da variável {{1}} do cabeçalho (a Meta pede pra aprovar).' };
+      if (exemplo.length > 60)
+        return { erro: 'Exemplo do cabeçalho ficou longo demais (máximo 60 letras).' };
+      cabecalho.exemplo = exemplo;
+      variaveis['header:1'] = exemplo;
+    }
+  } else if (cabTipo !== 'nenhum') {
+    cabecalho.midiaExemploId = String(cabBruto.midiaExemploId ||
+      corpo.midiaExemploId || '').trim();
+    if (!cabecalho.midiaExemploId)
+      return { erro: 'Escolhe o arquivo de exemplo do cabeçalho (' +
+        (cabTipo === 'imagem' ? 'imagem JPG ou PNG até 5 MB'
+          : cabTipo === 'video' ? 'vídeo MP4 ou 3GPP até 16 MB'
+          : 'documento até 32 MB') + ') pra Meta aprovar.' };
+  }
+  // Rodape.
+  const rodape = limparTextoModeloNovo(corpo.rodape, 500);
+  if (rodape.includes('\n'))
+    return { erro: 'Rodapé é uma linha só, sem quebra de linha.' };
+  if (rodape.length > LIMITES_MODELO_NOVO.rodape)
+    return { erro: 'Rodapé passou de 60 letras (limite da Meta). Encurta um pouco.' };
+  if (/\{\{/.test(rodape))
+    return { erro: 'Rodapé de modelo não aceita variável. Tira o {{...}} do rodapé.' };
+  // Botoes.
+  const botoesBrutos = Array.isArray(corpo.botoes) ? corpo.botoes : [];
+  if (botoesBrutos.length > LIMITES_MODELO_NOVO.botoesTotal)
+    return { erro: 'Modelo aceita no máximo 10 botões no total (limite da Meta).' };
+  const botoes = [];
+  const rotulosVistos = new Set();
+  const contagem = { resposta: 0, ligar: 0, site: 0 };
+  for (let i = 0; i < botoesBrutos.length; i++) {
+    const b = botoesBrutos[i];
+    const objeto = (b && typeof b === 'object') ? b : { texto: b };
+    let tipo = String(objeto.tipo || 'resposta').toLowerCase();
+    const mapaTipo = { resposta: 'resposta', quick_reply: 'resposta',
+      'resposta-rapida': 'resposta', ligar: 'ligar',
+      phone_number: 'ligar', telefone: 'ligar', site: 'site',
+      url: 'site' };
+    tipo = mapaTipo[tipo] || '';
+    if (!tipo)
+      return { erro: 'Botão ' + (i + 1) + ': tipo não reconhecido (resposta rápida, ligar ou visitar site).' };
+    const textoBotao = limparTextoModeloNovo(objeto.texto, 200)
+      .replace(/\s+/g, ' ');
+    if (!textoBotao)
+      return { erro: 'Botão ' + (i + 1) + ' está sem texto. Escreve o texto dele ou tira o botão.' };
+    if (textoBotao.length > LIMITES_MODELO_NOVO.botaoTexto)
+      return { erro: 'Botão "' + textoBotao.slice(0, 30) + '" passou de 25 letras (limite da Meta). Encurta.' };
+    if (/\{\{/.test(textoBotao))
+      return { erro: 'Texto de botão não aceita variável. Tira o {{...}} do botão "' + textoBotao.slice(0, 30) + '".' };
+    const chaveRotulo = textoBotao.toLowerCase();
+    if (rotulosVistos.has(chaveRotulo))
+      return { erro: 'Botão repetido: "' + textoBotao + '". Cada botão precisa de um texto diferente.' };
+    rotulosVistos.add(chaveRotulo);
+    contagem[tipo]++;
+    const botao = { tipo: tipo, texto: textoBotao };
+    if (tipo === 'ligar') {
+      const telBotao = normalizarTelefoneBotaoModelo(
+        objeto.telefone || objeto.phone_number || objeto.numero);
+      if (!/^\+\d{8,15}$/.test(telBotao) ||
+          telBotao.length > LIMITES_MODELO_NOVO.telefone)
+        return { erro: 'Botão de ligar "' + textoBotao + '": escreve um telefone válido com DDD (ex.: 11 99999-0000).' };
+      botao.telefone = telBotao;
+    } else if (tipo === 'site') {
+      const url = String(objeto.url || '').trim();
+      if (!url)
+        return { erro: 'Botão de site "' + textoBotao + '": cola o endereço do site (https://...).' };
+      if (url.length > LIMITES_MODELO_NOVO.url)
+        return { erro: 'Endereço do botão "' + textoBotao + '" ficou longo demais (máximo 2000 letras).' };
+      const tokensUrl = tokensVariaveisReais(normalizarTextoModelo(url));
+      if (tokensUrl.length > 1 || (tokensUrl.length && tokensUrl[0] !== '1'))
+        return { erro: 'Botão de site aceita no máximo uma variável, a {{1}}, no final do endereço.' };
+      if (tokensUrl.length && !/\{\{1\}\}$/.test(normalizarTextoModelo(url)))
+        return { erro: 'A variável {{1}} do botão de site vai no final do endereço. Ex.: https://exemplo.com.br/{{1}}' };
+      const urlParaConferir = normalizarTextoModelo(url)
+        .replace(/\{\{1\}\}$/, 'exemplo');
+      let urlOk = false;
+      try {
+        const u = new URL(urlParaConferir);
+        urlOk = u.protocol === 'https:' && !!u.hostname &&
+          u.hostname.includes('.');
+      } catch (e) { urlOk = false; }
+      if (!urlOk)
+        return { erro: 'Botão de site "' + textoBotao + '": endereço inválido. Usa um link https completo. Ex.: https://exemplo.com.br/pagina' };
+      botao.url = normalizarTextoModelo(url);
+      if (tokensUrl.length) {
+        const brutoVar = corpo.variaveis || {};
+        const exemploUrl = limparTextoModeloNovo(objeto.exemploUrl != null
+          ? objeto.exemploUrl
+          : (objeto.exemplo != null ? objeto.exemplo
+            : (brutoVar['button:' + i + ':1'] || '')), 500)
+          .replace(/\s+/g, '');
+        if (!exemploUrl)
+          return { erro: 'Preenche o exemplo da parte variável do link do botão "' + textoBotao + '" (a Meta pede pra aprovar).' };
+        botao.exemploUrl = exemploUrl;
+        variaveis['button:' + i + ':1'] = exemploUrl;
+      }
+    }
+    botoes.push(botao);
+  }
+  if (contagem.resposta > LIMITES_MODELO_NOVO.botoesResposta)
+    return { erro: 'No máximo 10 botões de resposta rápida por modelo.' };
+  if (contagem.site > LIMITES_MODELO_NOVO.botoesSite)
+    return { erro: 'No máximo 2 botões de visitar site por modelo (limite da Meta).' };
+  if (contagem.ligar > LIMITES_MODELO_NOVO.botoesLigar)
+    return { erro: 'No máximo 1 botão de ligar por modelo (limite da Meta).' };
+  // Respostas rapidas agrupadas: ou todas no comeco, ou todas no fim.
+  const indicesResposta = botoes.map((b, i) => b.tipo === 'resposta' ? i : -1)
+    .filter(i => i >= 0);
+  if (indicesResposta.length && indicesResposta.length < botoes.length) {
+    const primeiro = indicesResposta[0];
+    const ultimo = indicesResposta[indicesResposta.length - 1];
+    const agrupadas = (ultimo - primeiro + 1) === indicesResposta.length;
+    if (!agrupadas)
+      return { erro: 'Botões de resposta rápida precisam ficar juntos, todos no começo ou todos no fim (regra da Meta). Reordena com as setinhas.' };
+  }
+  return { categoria: categoria, idioma: idioma, nomeModelo: nomeModelo,
+    texto: base.texto, tokens: base.tokens, variaveis: variaveis,
+    cabecalho: cabecalho, rodape: rodape, botoes: botoes };
+}
+// Componentes no formato da Meta. O handle da midia de exemplo entra
+// depois (vem da tabela modelos_novos_midia, nunca do navegador).
+function componentesModeloNovo(validado, handleMidia) {
+  const componentes = [];
+  const cab = validado.cabecalho || { tipo: 'nenhum' };
+  if (cab.tipo === 'texto') {
+    const comp = { type: 'HEADER', format: 'TEXT', text: cab.texto };
+    if (cab.exemplo) comp.example = { header_text: [cab.exemplo] };
+    componentes.push(comp);
+  } else if (cab.tipo !== 'nenhum') {
+    const formato = cab.tipo === 'imagem' ? 'IMAGE'
+      : cab.tipo === 'video' ? 'VIDEO' : 'DOCUMENT';
+    componentes.push({ type: 'HEADER', format: formato,
+      example: { header_handle: [String(handleMidia || '')] } });
+  }
+  const corpoComp = { type: 'BODY', text: validado.texto };
+  if (validado.tokens.length)
+    corpoComp.example = { body_text: [
+      validado.tokens.map(t => validado.variaveis['body:' + t])] };
+  componentes.push(corpoComp);
+  if (validado.rodape)
+    componentes.push({ type: 'FOOTER', text: validado.rodape });
+  if (validado.botoes && validado.botoes.length) {
+    componentes.push({ type: 'BUTTONS', buttons: validado.botoes.map(b => {
+      if (b.tipo === 'ligar')
+        return { type: 'PHONE_NUMBER', text: b.texto,
+          phone_number: b.telefone };
+      if (b.tipo === 'site') {
+        const botao = { type: 'URL', text: b.texto, url: b.url };
+        if (b.exemploUrl) botao.example = [b.exemploUrl];
+        return botao;
+      }
+      return { type: 'QUICK_REPLY', text: b.texto };
+    }) });
+  }
+  return componentes;
+}
+function resumoComponentesModeloNovo(componentes) {
+  const comps = Array.isArray(componentes) ? componentes : [];
+  const cab = comps.find(c => c && String(c.type).toUpperCase() === 'HEADER');
+  const rodape = comps.find(c => c && String(c.type).toUpperCase() === 'FOOTER');
+  const botoesComp = comps.find(c => c &&
+    String(c.type).toUpperCase() === 'BUTTONS');
+  return {
+    cabecalhoTipo: cab ? String(cab.format || 'TEXT').toLowerCase() : 'nenhum',
+    rodape: rodape ? String(rodape.text || '') : '',
+    botoes: ((botoesComp && botoesComp.buttons) || [])
+      .map(b => String((b && b.text) || '')).filter(Boolean)
+  };
+}
+// Midia de exemplo do cabecalho: o arquivo sobe UMA vez aqui; guardamos
+// so referencias (handle pra criacao na Meta + media id pro envio quando
+// aprovar na conversa), nunca o arquivo nem segredo. A tabela entra no
+// backup automatico (descoberta de tabelas) com PK em PK_BACKUP; backup
+// antigo sem ela restaura normal e a tabela nasce vazia no uso.
+async function garantirTabelaMidiaModeloNovo() {
+  await garantirTabelaModelosNovos();
+  await banco.query('CREATE TABLE IF NOT EXISTS modelos_novos_midia (' +
+    'id TEXT PRIMARY KEY, tipo TEXT, mime TEXT, nome TEXT, ' +
+    'tamanho BIGINT, handle TEXT, media_id TEXT, operador TEXT, ' +
+    'criado_em BIGINT)');
+}
+async function lerMidiaExemploModeloNovo(id) {
+  if (!banco || !id) return null;
+  await garantirTabelaMidiaModeloNovo();
+  const r = await banco.query(
+    'SELECT * FROM modelos_novos_midia WHERE id=$1', [String(id)]);
+  return r.rows[0] || null;
+}
+// Resumable upload da Meta (handle de exemplo do cabecalho): sessao no
+// app + envio dos bytes. Reaproveita token/app id ja configurados; nada
+// disso aparece na tela nem na resposta.
+async function subirExemploModeloMeta(buffer, mime, nomeArquivo) {
+  if (!WHATSAPP_TOKEN)
+    throw new Error('Falta configuração da Meta no servidor (token). Não subi o arquivo de exemplo.');
+  let appId = '';
+  try { appId = await appIdEco(); } catch (e) { appId = ''; }
+  if (!appId)
+    throw new Error('Não consegui descobrir o aplicativo da Meta pra subir o arquivo de exemplo do cabeçalho. Confere a configuração (APP_ID) e tenta de novo.');
+  try {
+    const urlSessao = 'https://graph.facebook.com/v21.0/' +
+      encodeURIComponent(appId) + '/uploads?file_name=' +
+      encodeURIComponent(nomeArquivo || 'exemplo') +
+      '&file_length=' + buffer.length +
+      '&file_type=' + encodeURIComponent(mime);
+    const rSessao = await fetchMeta(urlSessao, { method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN } }, 30000);
+    const dadosSessao = await rSessao.json().catch(() => ({}));
+    if (!rSessao.ok || !dadosSessao.id) {
+      const e = dadosSessao.error || {};
+      const erro = new Error('A Meta recusou preparar o arquivo de exemplo: ' +
+        traduzirErroMeta(e.code, e.message || 'erro no upload de exemplo'));
+      erro.codigoMeta = e.code;
+      throw erro;
+    }
+    const rHandle = await fetchMeta('https://graph.facebook.com/v21.0/' +
+      dadosSessao.id, { method: 'POST',
+      headers: { 'Authorization': 'OAuth ' + WHATSAPP_TOKEN,
+        'file_offset': '0', 'Content-Type': mime },
+      body: buffer }, 120000);
+    const dadosHandle = await rHandle.json().catch(() => ({}));
+    if (!rHandle.ok || !dadosHandle.h) {
+      const e = dadosHandle.error || {};
+      const erro = new Error('A Meta recusou o arquivo de exemplo do cabeçalho: ' +
+        traduzirErroMeta(e.code, e.message || 'erro no upload de exemplo'));
+      erro.codigoMeta = e.code;
+      throw erro;
+    }
+    return String(dadosHandle.h);
+  } catch (e) {
+    if (e && (e.incerto || e.codigoMeta === 'timeout' ||
+        e.codigoMeta === 'rede-incerto')) {
+      // Upload de exemplo nao e mensagem: nada foi enviado pro cliente,
+      // tentar de novo e seguro.
+      const erro = new Error('A conexão com a Meta caiu subindo o arquivo de exemplo. Nenhuma mensagem foi enviada: tenta de novo.');
+      erro.etapaUpload = true;
+      throw erro;
+    }
+    throw e;
+  }
+}
+app.post('/api/modelo-novo/midia-exemplo', (req, res, next) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'Sem login' });
+  const regra = MIDIA_MODELO[String(req.query.tipo || 'image').toLowerCase()];
+  if (!regra) return res.status(400).json({ erro: 'Tipo de mídia do modelo não reconhecido.' });
+  lerCorpoComLimite(regra.limite,
+    'A ' + regra.rotulo + ' de exemplo passou de ' + regra.limiteTexto + '. Escolhe uma menor.')(req, res, next);
+}, async (req, res) => {
+  const operador = operadorDoPedido(req);
+  const tipo = String(req.query.tipo || 'image').toLowerCase();
+  const regra = MIDIA_MODELO[tipo];
+  const mime = String(req.headers['content-type'] || '').split(';')[0]
+    .trim().toLowerCase();
+  const nome = String(req.query.nome ||
+    ('exemplo.' + (tipo === 'image' ? 'jpg' : tipo === 'video' ? 'mp4' : 'pdf')))
+    .slice(0, 120);
+  if (!banco)
+    return res.status(400).json({ erro: 'Sem banco de dados agora: não consigo guardar a referência do arquivo de exemplo. Tenta de novo daqui a pouco.' });
+  if (!req.body || !req.body.length)
+    return res.status(400).json({ erro: 'Nenhum arquivo chegou. Escolhe a ' + regra.rotulo + ' de exemplo de novo.' });
+  if (!regra.mimes.includes(mime))
+    return res.status(400).json({ erro: 'Esse arquivo não serve como ' + regra.rotulo + ' de exemplo do cabeçalho. Escolhe um arquivo ' + regra.formatos + ' (até ' + regra.limiteTexto + ').' });
+  if (!validarArquivoDeclarado(req.body, mime).ok)
+    return res.status(400).json({ erro: erroArquivoNaoConfere(nome) + ' Como ' + regra.rotulo + ' de exemplo, manda ' + regra.formatos + '.' });
+  try {
+    const handle = await subirExemploModeloMeta(req.body, mime, nome);
+    // Media id pro envio automatico quando aprovar na conversa (a Meta
+    // guarda a midia por tempo limitado; aprovacao costuma ser rapida).
+    const mediaId = await subirMidia(req.body, mime, nome);
+    await garantirTabelaMidiaModeloNovo();
+    const id = 'mm' + Date.now().toString(36) +
+      crypto.randomBytes(6).toString('hex');
+    await banco.query('INSERT INTO modelos_novos_midia (id, tipo, mime, ' +
+      'nome, tamanho, handle, media_id, operador, criado_em) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+      [id, tipo, mime, nome, req.body.length, handle, mediaId,
+       operador, Date.now()]);
+    // Limpeza leve: referencia orfa velha (subiu e nunca criou modelo)
+    // sai depois de 30 dias; a usada numa fila fica.
+    banco.query('DELETE FROM modelos_novos_midia WHERE criado_em < $1 ' +
+      'AND id NOT IN (SELECT midia_exemplo_id FROM modelos_novos_fila ' +
+      'WHERE midia_exemplo_id IS NOT NULL)',
+      [Date.now() - 30 * 24 * 3600 * 1000]).catch(() => {});
+    res.json({ ok: true, midiaExemploId: id, tipo: tipo, nome: nome,
+      tamanho: req.body.length });
+  } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
+});
 async function atualizarModeloNovoFila(id, campos) {
   const chaves = Object.keys(campos);
   if (!chaves.length) return;
@@ -3166,17 +3539,85 @@ async function enviarModeloNovoAprovado(item) {
     [item.id, Date.now()]);
   if (!reivindicar.rows.length) return;
   const variaveis = JSON.parse(item.variaveis || '{}');
-  const tokens = Object.keys(variaveis)
-    .map(c => c.replace('body:', '')).sort((a, b) => Number(a) - Number(b));
+  let componentesGuardados = null;
+  try {
+    componentesGuardados = item.componentes
+      ? JSON.parse(item.componentes) : null;
+  } catch (e) { componentesGuardados = null; }
+  const comps = Array.isArray(componentesGuardados)
+    ? componentesGuardados : [];
+  const achaComp = t => comps.find(c => c &&
+    String(c.type || '').toUpperCase() === t);
   const template = { name: item.nome_modelo, language: { code: 'pt_BR' } };
-  if (tokens.length) template.components = [{
+  const components = [];
+  let cabecalhoRegistro = null;
+  const cabComp = achaComp('HEADER');
+  if (cabComp) {
+    const formato = String(cabComp.format || 'TEXT').toUpperCase();
+    if (formato === 'TEXT') {
+      const tokensCab = tokensVariaveisReais(cabComp.text);
+      if (tokensCab.length) components.push({ type: 'header',
+        parameters: tokensCab.map(t => ({ type: 'text',
+          text: String(variaveis['header:' + t] || '') })) });
+    } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(formato)) {
+      const tipo = formato.toLowerCase();
+      // A midia que o cliente recebe e a do exemplo escolhido na
+      // criacao, pelo media id guardado na referencia segura.
+      let midiaRef = null;
+      try { midiaRef = await lerMidiaExemploModeloNovo(item.midia_exemplo_id); }
+      catch (e) { midiaRef = null; }
+      const mediaId = midiaRef && midiaRef.media_id
+        ? String(midiaRef.media_id) : '';
+      if (!mediaId) {
+        await atualizarModeloNovoFila(item.id, { status: 'erro-envio',
+          erro: 'Modelo aprovado, mas a mídia do cabeçalho não está mais guardada no painel (a Meta guarda por tempo limitado). Escolhe esse modelo na conversa e anexa a mídia de novo pra enviar.' })
+          .catch(() => {});
+        return;
+      }
+      const midia = { id: mediaId };
+      if (tipo === 'document')
+        midia.filename = (midiaRef && midiaRef.nome) || 'documento.pdf';
+      components.push({ type: 'header',
+        parameters: [{ type: tipo, [tipo]: midia }] });
+      cabecalhoRegistro = { tipo: tipo, midiaId: mediaId,
+        nome: (midiaRef && midiaRef.nome) || '' };
+      variaveis['header:midia'] = 'id:' + mediaId;
+      if (midiaRef && midiaRef.nome)
+        variaveis['header:midia:nome'] = String(midiaRef.nome);
+    }
+  }
+  const tokens = Object.keys(variaveis)
+    .filter(c => c.startsWith('body:'))
+    .map(c => c.replace('body:', '')).sort((a, b) => Number(a) - Number(b));
+  if (tokens.length) components.push({
     type: 'body',
     parameters: tokens.map(t => ({ type: 'text', text: variaveis['body:' + t] }))
-  }];
-  const textoFinal = textoFinalModeloNovo(item.texto, variaveis);
+  });
+  const botoesComp = achaComp('BUTTONS');
+  const botoesGuardados = (botoesComp && botoesComp.buttons) || [];
+  botoesGuardados.forEach((b, i) => {
+    if (String((b && b.type) || '').toUpperCase() === 'URL' &&
+        tokensVariaveisReais(b.url).length) {
+      components.push({ type: 'button', sub_type: 'url',
+        index: String(i),
+        parameters: [{ type: 'text',
+          text: String(variaveis['button:' + i + ':1'] || '') }] });
+    }
+  });
+  if (components.length) template.components = components;
+  // Texto final como o cliente ve: cabecalho, corpo, rodape, botoes.
+  let textoFinal = '';
+  if (cabComp && cabComp.text)
+    textoFinal += String(cabComp.text).replace(/\{\{(\d+)\}\}/g,
+      (inteiro, t) => variaveis['header:' + t] || inteiro) + '\n\n';
+  textoFinal += textoFinalModeloNovo(item.texto, variaveis);
+  const rodapeComp = achaComp('FOOTER');
+  if (rodapeComp && rodapeComp.text) textoFinal += '\n\n' + rodapeComp.text;
   const textoModelo = '[modelo: ' + item.nome_modelo + '] ' + textoFinal;
-  const registroModelo = { nome: item.nome_modelo, texto: textoFinal, botoes: [],
-    cabecalho: null, idioma: 'pt_BR', variaveis: variaveis };
+  const registroModelo = { nome: item.nome_modelo, texto: textoFinal,
+    botoes: botoesGuardados.map(b => String((b && b.text) || ''))
+      .filter(Boolean),
+    cabecalho: cabecalhoRegistro, idioma: 'pt_BR', variaveis: variaveis };
   const idLocal = 'modelo-novo-' + item.id;
   const tsModelo = Date.now();
   try {
@@ -3312,6 +3753,10 @@ function itemModeloNovoPublico(item) {
     categoria: item.categoria, categoriaMeta: item.categoria_meta || null,
     texto: item.texto, status: item.status, erro: item.erro || null,
     origem: item.origem || null,
+    resumo: resumoComponentesModeloNovo((() => {
+      try { return item.componentes ? JSON.parse(item.componentes) : []; }
+      catch (e) { return []; }
+    })()),
     respostaRapidaId: item.resposta_rapida_id || null,
     criadoEm: Number(item.criado_em) || null,
     atualizadoEm: Number(item.atualizado_em) || null
@@ -3322,30 +3767,56 @@ app.post('/api/modelo-novo', async (req, res) => {
   if (!operador) return res.status(401).json({ erro: 'Sem login' });
   const tel = telefoneValidadoServidor(req.body && req.body.telefone);
   if (!tel) return res.status(400).json({ erro: 'Telefone do cliente inválido. Confere o número com DDD.' });
-  const validado = validarModeloNovo(req.body || {});
+  const validado = validarModeloNovoCompleto(req.body || {});
   if (validado.erro) return res.status(400).json({ erro: validado.erro });
   if (!banco)
     return res.status(400).json({ erro: 'Sem banco de dados agora: não consigo guardar a espera da aprovação. Tenta de novo daqui a pouco.' });
   try {
     await garantirTabelaModelosNovos();
+    // Midia de exemplo: referencia conferida no servidor (handle nunca
+    // vem do navegador nem volta pra tela).
+    let midiaRef = null;
+    if (validado.cabecalho.tipo !== 'nenhum' &&
+        validado.cabecalho.tipo !== 'texto') {
+      midiaRef = await lerMidiaExemploModeloNovo(
+        validado.cabecalho.midiaExemploId);
+      const tipoEsperado = validado.cabecalho.tipo === 'imagem' ? 'image'
+        : validado.cabecalho.tipo === 'video' ? 'video' : 'document';
+      if (!midiaRef || midiaRef.tipo !== tipoEsperado || !midiaRef.handle)
+        return res.status(400).json({ erro: 'O arquivo de exemplo do cabeçalho não está mais guardado. Escolhe ele de novo e aprova outra vez.' });
+    }
+    const nomeModelo = validado.nomeModelo ||
+      ('conversa_' + validado.categoria.toLowerCase() + '_' +
+       Date.now().toString(36) + crypto.randomBytes(3).toString('hex'));
+    if (validado.nomeModelo) {
+      const rNome = await banco.query(
+        'SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1',
+        [nomeModelo]);
+      const jaNaMeta = (cacheModelos.lista || []).some(m =>
+        m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
+      if (rNome.rows.length || jaNaMeta)
+        return res.status(400).json({ erro: 'Já existe um modelo chamado "' + nomeModelo + '". A Meta não aceita nome repetido: muda o nome um pouquinho.' });
+    }
+    const componentes = componentesModeloNovo(validado,
+      midiaRef ? midiaRef.handle : '');
     const id = 'mn' + Date.now().toString(36) +
       crypto.randomBytes(4).toString('hex');
-    const nomeModelo = 'conversa_' + validado.categoria.toLowerCase() + '_' +
-      Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
     const agora = Date.now();
     // Fila gravada ANTES de chamar a Meta: restart no meio nao perde a
     // espera nem o telefone/variaveis que ele aprovou.
     await banco.query(
       'INSERT INTO modelos_novos_fila (id, telefone, nome_modelo, categoria, ' +
       'texto, variaveis, status, operador, criado_em, atualizado_em, ' +
-      'proxima_conferencia, tentativas) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0)',
+      'proxima_conferencia, tentativas, origem, componentes, ' +
+      'midia_exemplo_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13)',
       [id, tel, nomeModelo, validado.categoria, validado.texto,
        JSON.stringify(validado.variaveis), 'criando', operador, agora,
-       agora + 60 * 1000]);
+       agora + 60 * 1000, 'conversa', JSON.stringify(componentes),
+       midiaRef ? midiaRef.id : null]);
     let dados;
     try {
       dados = await criarModeloNaMeta(nomeModelo, validado.categoria,
-        validado.texto, validado.tokens, validado.variaveis);
+        validado.texto, validado.tokens, validado.variaveis, componentes);
     } catch (e) {
       await atualizarModeloNovoFila(id, { status: 'recusado',
         erro: String(e.message || 'A Meta recusou a criação do modelo.').slice(0, 500) })
@@ -3364,8 +3835,9 @@ app.post('/api/modelo-novo', async (req, res) => {
       conferirModelosNovos(id).catch(() => {});
     const r = await banco.query('SELECT * FROM modelos_novos_fila WHERE id=$1', [id]);
     res.json({ ok: true, item: itemModeloNovoPublico(r.rows[0]),
-      aviso: 'Modelo mandado pra Meta como ' + rotuloCategoriaModelo(validado.categoria) +
-        '. Assim que ela aprovar, envio sozinho pra esse cliente. ' +
+      aviso: 'Modelo "' + nomeModelo + '" mandado pra Meta como ' +
+        rotuloCategoriaModelo(validado.categoria) +
+        '. Assim que ela aprovar, envio sozinho só pra esse cliente. ' +
         'A Meta pode trocar a categoria na análise.' });
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
@@ -4661,7 +5133,13 @@ const SCRIPT_LOTE = `<script>
     var previa = document.getElementById('previaTextoLote');
     if (previa && typeof textoPreviaModelo === 'function' &&
         typeof coletarValoresModelo === 'function') {
-      previa.textContent = textoPreviaModelo(modeloLoteObj, coletarValoresModelo('varLote'));
+      if (typeof previaModeloAprovadoHtml === 'function' &&
+          typeof previaWhatsFundoHtml === 'function')
+        previa.innerHTML = previaWhatsFundoHtml(
+          previaModeloAprovadoHtml(modeloLoteObj,
+            coletarValoresModelo('varLote')), null);
+      else
+        previa.textContent = textoPreviaModelo(modeloLoteObj, coletarValoresModelo('varLote'));
       previa.style.display = 'block';
     }
   };
@@ -13064,6 +13542,7 @@ const PK_BACKUP = {
   campanha_destinatarios: 'id', mensagens: 'id',
   biblioteca_audio: 'arquivo', etiquetas_historico: 'id',
   pastas_credito: 'telefone', anuncios_gastos: 'id', modelos_novos_fila: 'id',
+  modelos_novos_midia: 'id',
   respostas_rapidas: 'id', respostas_rapidas_imagens: 'id',
   visitas_agendadas: 'id',
   mensagens_agendadas: 'id'
@@ -18004,90 +18483,89 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
       String(corpo.respostaId || '').trim());
     if (!resposta)
       return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
-    const categoria = String(corpo.categoria || '').toUpperCase();
-    if (categoria !== 'UTILITY' && categoria !== 'MARKETING')
-      return res.status(400).json({ erro: 'Escolhe se o modelo é de Utilidade ou Marketing.' });
-    let nomeModelo = slugNomeModeloRR(corpo.nome || resposta.titulo);
-    if (!nomeModelo)
-      return res.status(400).json({ erro: 'Dá um nome pro modelo (só letras, números e _).' });
-    // {{nome}} da sequencia vira variavel numerada do modelo.
-    let textoCorpo = String(corpo.corpo || '');
-    const exemplosBrutos = (corpo.exemplos &&
-      typeof corpo.exemplos === 'object') ? corpo.exemplos : {};
-    const exemplos = {};
-    const numericas = [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)]
-      .map(m => Number(m[1]));
-    if (/\{\{\s*nome\s*\}\}/i.test(textoCorpo)) {
-      const proxima = (numericas.length ? Math.max(...numericas) : 0) + 1;
-      textoCorpo = textoCorpo.replace(/\{\{\s*nome\s*\}\}/gi,
-        '{{' + proxima + '}}');
-      exemplos['body:' + proxima] = String(
-        exemplosBrutos['body:' + proxima] ||
-        exemplosBrutos.nome || 'Maria').slice(0, 1000);
+    // Formato novo (tela igual ao Facebook) ou formato antigo da tela
+    // anterior: os dois caem na mesma validacao completa. As imagens
+    // INTERCALADAS da sequencia continuam fora; o cabecalho do modelo
+    // pode ter uma midia de exemplo, igual no Facebook.
+    const formatoNovo = !!(corpo.cabecalho &&
+      typeof corpo.cabecalho === 'object') ||
+      (Array.isArray(corpo.botoes) &&
+       corpo.botoes.some(b => b && typeof b === 'object'));
+    let pedido;
+    if (formatoNovo) {
+      pedido = corpo;
+    } else {
+      const categoriaAntiga = String(corpo.categoria || '').toUpperCase();
+      let textoCorpo = String(corpo.corpo || '');
+      const exemplosBrutos = (corpo.exemplos &&
+        typeof corpo.exemplos === 'object') ? corpo.exemplos : {};
+      const exemplos = {};
+      const numericas = [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)]
+        .map(m => Number(m[1]));
+      if (/\{\{\s*nome\s*\}\}/i.test(textoCorpo)) {
+        const proxima = (numericas.length ? Math.max(...numericas) : 0) + 1;
+        textoCorpo = textoCorpo.replace(/\{\{\s*nome\s*\}\}/gi,
+          '{{' + proxima + '}}');
+        exemplos['body:' + proxima] = String(
+          exemplosBrutos['body:' + proxima] ||
+          exemplosBrutos.nome || 'Maria').slice(0, 1000);
+      }
+      for (const [chave, valor] of Object.entries(exemplosBrutos))
+        if (/^body:\d+$/.test(chave) && !exemplos[chave])
+          exemplos[chave] = String(valor || '').slice(0, 1000);
+      const tokensCorpo = [...new Set(
+        [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map(m => m[1]))];
+      for (const token of tokensCorpo)
+        if (!exemplos['body:' + token]) exemplos['body:' + token] = 'exemplo';
+      if (String(corpo.cabecalhoTipo || '').toLowerCase() === 'imagem')
+        return res.status(400).json({ erro: 'Modelo pra Meta aprovar vai sem imagens intercaladas: as imagens ficam na sequência, pra dentro da janela de 24h. No cabeçalho do modelo dá pra pôr uma imagem de exemplo na tela nova.' });
+      pedido = {
+        nome: slugNomeModeloRR(corpo.nome || resposta.titulo),
+        categoria: categoriaAntiga,
+        cabecalho: {
+          tipo: String(corpo.cabecalhoTipo || 'nenhum').toLowerCase(),
+          texto: String(corpo.cabecalhoTexto || '')
+        },
+        texto: textoCorpo,
+        variaveis: exemplos,
+        rodape: String(corpo.rodape || ''),
+        botoes: (Array.isArray(corpo.botoes) ? corpo.botoes : [])
+          .map(t => String(t || '').trim()).filter(Boolean)
+          .map(t => ({ tipo: 'resposta', texto: t }))
+      };
+      if (!pedido.nome)
+        return res.status(400).json({ erro: 'Dá um nome pro modelo (só letras, números e _).' });
     }
-    for (const [chave, valor] of Object.entries(exemplosBrutos))
-      if (/^body:\d+$/.test(chave) && !exemplos[chave])
-        exemplos[chave] = String(valor || '').slice(0, 1000);
-    const tokensCorpo = [...new Set(
-      [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)]
-        .map(m => m[1]))];
-    for (const token of tokensCorpo)
-      if (!exemplos['body:' + token])
-        exemplos['body:' + token] = 'exemplo';
-    const validado = validarModeloNovo({ categoria: categoria,
-      texto: textoCorpo, variaveis: exemplos });
+    const validado = validarModeloNovoCompleto(pedido);
     if (validado.erro) return res.status(400).json({ erro: validado.erro });
-    const cabecalhoTipo = String(corpo.cabecalhoTipo || 'nenhum')
-      .toLowerCase();
-    const cabecalhoTexto = String(corpo.cabecalhoTexto || '').trim();
-    const rodape = String(corpo.rodape || '').trim();
-    if (cabecalhoTipo === 'imagem')
-      return res.status(400).json({ erro: 'Modelo pra Meta aprovar vai sem imagens intercaladas: cabeçalho só de texto (ou nenhum). As imagens ficam na sequência, pra dentro da janela de 24h.' });
-    if (!['nenhum', 'texto'].includes(cabecalhoTipo))
-      return res.status(400).json({ erro: 'Cabeçalho do modelo: escolhe nenhum ou texto.' });
-    if (cabecalhoTipo === 'texto') {
-      if (!cabecalhoTexto)
-        return res.status(400).json({ erro: 'Escreve o texto do cabeçalho ou escolhe sem cabeçalho.' });
-      if (cabecalhoTexto.length > 60)
-        return res.status(400).json({ erro: 'Cabeçalho do modelo passou de 60 letras (limite da Meta). Encurta.' });
-      if (/\{\{/.test(cabecalhoTexto))
-        return res.status(400).json({ erro: 'Cabeçalho de texto do modelo vai sem variável aqui. Tira o {{...}} do cabeçalho.' });
-    }
-    if (rodape.length > 60)
-      return res.status(400).json({ erro: 'Rodapé do modelo passou de 60 letras (limite da Meta). Encurta.' });
-    if (/\{\{/.test(rodape))
-      return res.status(400).json({ erro: 'Rodapé de modelo não aceita variável. Tira o {{...}} do rodapé.' });
-    const botoesModelo = (Array.isArray(corpo.botoes) ? corpo.botoes : [])
-      .map(t => String(t || '').trim()).filter(Boolean);
-    if (botoesModelo.length > 3)
-      return res.status(400).json({ erro: 'Modelo aceita no máximo 3 botões de resposta rápida.' });
-    const botaoLongo = botoesModelo.find(t => t.length > 25);
-    if (botaoLongo)
-      return res.status(400).json({ erro: 'Botão "' + botaoLongo.slice(0, 30) + '" passou de 25 letras (limite da Meta no modelo). Encurta.' });
-    if (new Set(botoesModelo.map(t => t.toLowerCase())).size !==
-        botoesModelo.length)
-      return res.status(400).json({ erro: 'Botão repetido no modelo. Cada botão precisa de um texto diferente.' });
+    let nomeModelo = validado.nomeModelo ||
+      slugNomeModeloRR(resposta.titulo) || 'modelo_resposta_rapida';
     await garantirTabelaModelosNovos();
-    // Nome repetido na fila: sufixo curto em vez de a Meta recusar.
+    let midiaRef = null;
+    if (validado.cabecalho.tipo !== 'nenhum' &&
+        validado.cabecalho.tipo !== 'texto') {
+      midiaRef = await lerMidiaExemploModeloNovo(
+        validado.cabecalho.midiaExemploId);
+      const tipoEsperado = validado.cabecalho.tipo === 'imagem' ? 'image'
+        : validado.cabecalho.tipo === 'video' ? 'video' : 'document';
+      if (!midiaRef || midiaRef.tipo !== tipoEsperado || !midiaRef.handle)
+        return res.status(400).json({ erro: 'O arquivo de exemplo do cabeçalho não está mais guardado. Escolhe ele de novo e aprova outra vez.' });
+    }
+    // Nome repetido na fila ou na Meta: no formato novo avisa pra ele
+    // mudar (igual Facebook); no antigo, sufixo curto como antes.
     const rNome = await banco.query(
       'SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1',
       [nomeModelo]);
-    if (rNome.rows.length)
+    const jaNaMeta = (cacheModelos.lista || []).some(m =>
+      m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
+    if (rNome.rows.length || jaNaMeta) {
+      if (formatoNovo)
+        return res.status(400).json({ erro: 'Já existe um modelo chamado "' + nomeModelo + '". A Meta não aceita nome repetido: muda o nome um pouquinho.' });
       nomeModelo = (nomeModelo.slice(0, 56) + '_' +
         Date.now().toString(36)).slice(0, 64);
-    const componentes = [];
-    if (cabecalhoTipo === 'texto')
-      componentes.push({ type: 'HEADER', format: 'TEXT',
-        text: cabecalhoTexto });
-    const componenteCorpo = { type: 'BODY', text: validado.texto };
-    if (validado.tokens.length)
-      componenteCorpo.example = { body_text: [
-        validado.tokens.map(t => validado.variaveis['body:' + t])] };
-    componentes.push(componenteCorpo);
-    if (rodape) componentes.push({ type: 'FOOTER', text: rodape });
-    if (botoesModelo.length)
-      componentes.push({ type: 'BUTTONS',
-        buttons: botoesModelo.map(t => ({ type: 'QUICK_REPLY', text: t })) });
+    }
+    const componentes = componentesModeloNovo(validado,
+      midiaRef ? midiaRef.handle : '');
     const id = 'mn' + Date.now().toString(36) +
       require('crypto').randomBytes(4).toString('hex');
     const agora = Date.now();
@@ -18095,13 +18573,15 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
       'INSERT INTO modelos_novos_fila (id, telefone, nome_modelo, categoria, ' +
       'texto, variaveis, status, operador, criado_em, atualizado_em, ' +
       'proxima_conferencia, tentativas, origem, componentes, ' +
-      'resposta_rapida_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13)',
-      [id, '', nomeModelo, categoria, validado.texto,
+      'resposta_rapida_id, midia_exemplo_id) ' +
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13,$14)',
+      [id, '', nomeModelo, validado.categoria, validado.texto,
        JSON.stringify(validado.variaveis), 'criando', operador, agora,
        agora + 60 * 1000, 'resposta-rapida',
-       JSON.stringify(componentes), String(resposta.id)]);
+       JSON.stringify(componentes), String(resposta.id),
+       midiaRef ? midiaRef.id : null]);
     try {
-      const dados = await criarModeloNaMeta(nomeModelo, categoria,
+      const dados = await criarModeloNaMeta(nomeModelo, validado.categoria,
         validado.texto, validado.tokens, validado.variaveis, componentes);
       const statusMeta = String((dados && dados.status) || 'PENDING')
         .toUpperCase();
@@ -18122,7 +18602,7 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
       'SELECT * FROM modelos_novos_fila WHERE id=$1', [id]);
     res.json({ ok: true, item: itemModeloNovoPublico(r.rows[0]),
       aviso: 'Modelo "' + nomeModelo + '" mandado pra Meta aprovar como ' +
-        rotuloCategoriaModelo(categoria) + '. A sequência original ' +
+        rotuloCategoriaModelo(validado.categoria) + '. A sequência original ' +
         'continua salva. Quando aprovar, ele entra na lista de ' +
         'modelos pra usar fora da janela de 24h — nada é enviado ' +
         'pra cliente sem você escolher e confirmar depois. A Meta ' +
@@ -19366,6 +19846,34 @@ const SCRIPT_MELHORIAS_234 = `<script>
         }
       }
     });
+    function nomePreviaEditorRR() {
+      try {
+        if (typeof atual !== 'undefined' && atual &&
+            typeof nomeClienteAtual === 'function') {
+          var nomeAtual = nomeClienteAtual();
+          if (nomeAtual && nomeAtual !== 'tudo bem')
+            return { nome: nomeAtual, exemplo: false };
+        }
+      } catch (e) {}
+      return { nome: 'Maria', exemplo: true };
+    }
+    function atualizarPreviaEditorRR() {
+      var alvo = caixa.querySelector('[data-previa-editor-rr]');
+      if (!alvo || typeof window.previaSequenciaRRHtml !== 'function' ||
+          typeof window.previaWhatsFundoHtml !== 'function') return;
+      var infoNome = nomePreviaEditorRR();
+      alvo.innerHTML = window.previaWhatsFundoHtml(
+        window.previaSequenciaRRHtml(
+          { cabecalhoSequencia: cabecalhoSequencia, blocos: blocos,
+            rodapeSequencia: rodapeSequencia },
+          infoNome.nome, { rotulos: true }),
+        '👀 Prévia da sequência — como o cliente vai receber' +
+        (infoNome.exemplo
+          ? ' ({{nome}} aqui é Maria, só de exemplo)' : '')) +
+        '<div class="previaWhatsNota">Na ordem de cima pra baixo, ' +
+        'uma mensagem por bolha. Só prévia: nada é enviado.</div>';
+    }
+    caixa.addEventListener('input', atualizarPreviaEditorRR);
     function mover(i, delta) {
       var j = i + delta;
       if (j < 0 || j >= blocos.length) return;
@@ -19594,6 +20102,11 @@ const SCRIPT_MELHORIAS_234 = `<script>
         'DA SEQUÊNCIA são diferentes do cabeçalho/rodapé DOS ' +
         'BOTÕES, que só aparecem na mensagem dos botões.';
       caixa.appendChild(dica);
+      var previaEditor = document.createElement('div');
+      previaEditor.setAttribute('data-previa-editor-rr', '1');
+      previaEditor.style.marginTop = '12px';
+      caixa.appendChild(previaEditor);
+      atualizarPreviaEditorRR();
     }
     desenhar();
     return {
@@ -19700,13 +20213,27 @@ const SCRIPT_MELHORIAS_234 = `<script>
       else if (b.tipo === 'botoes' && b.texto)
         partesCorpo.push(b.texto);
     });
+    var corpoMontado = partesCorpo.join('\\n\\n');
+    var valoresMontados = {};
+    var numericasMontadas = [];
+    corpoMontado.replace(/\\{\\{\\s*(\\d+)\\s*\\}\\}/g,
+      function(inteiro, n) { numericasMontadas.push(Number(n)); return inteiro; });
+    if (/\\{\\{\\s*nome\\s*\\}\\}/i.test(corpoMontado)) {
+      var proximaMontada = (numericasMontadas.length
+        ? Math.max.apply(null, numericasMontadas) : 0) + 1;
+      corpoMontado = corpoMontado.replace(/\\{\\{\\s*nome\\s*\\}\\}/gi,
+        '{{' + proximaMontada + '}}');
+      valoresMontados['body:' + proximaMontada] = 'Maria';
+    }
     return {
       nome: slugModeloRR(r.titulo),
       cabecalhoTipo: cabecalhoTipo,
       cabecalhoTexto: cabecalhoTexto,
-      corpo: partesCorpo.join('\\n\\n'),
+      corpo: corpoMontado,
+      valores: valoresMontados,
       rodape: blocoBotoes ? (blocoBotoes.rodape || '') : '',
-      botoes: blocoBotoes ? (blocoBotoes.botoes || []).slice(0, 3) : []
+      botoes: blocoBotoes ? (blocoBotoes.botoes || []).slice(0, 3)
+        .map(function(t) { return { tipo: 'resposta', texto: t }; }) : []
     };
   }
   function esconderModeloRR() {
@@ -19724,22 +20251,6 @@ const SCRIPT_MELHORIAS_234 = `<script>
     var montado = montarModeloDosBlocos(r);
     painel.innerHTML = '';
     painel.style.display = '';
-    function campo(rotulo, elemento) {
-      var lab = document.createElement('label');
-      lab.className = 'rotulo234';
-      lab.textContent = rotulo;
-      painel.appendChild(lab);
-      painel.appendChild(elemento);
-      return elemento;
-    }
-    function entrada(valor, max, placeholder) {
-      var el = document.createElement('input');
-      el.className = 'campo234';
-      el.maxLength = max;
-      el.value = valor || '';
-      el.placeholder = placeholder || '';
-      return el;
-    }
     var titulo = document.createElement('h3');
     titulo.style.cssText = 'margin:8px 0 2px;font-size:16px';
     titulo.textContent = '📝 Modelo pra Meta aprovar (sem imagens ' +
@@ -19750,63 +20261,38 @@ const SCRIPT_MELHORIAS_234 = `<script>
     explica.textContent = 'São dois caminhos separados: a ' +
       'SEQUÊNCIA COM IMAGENS (texto, imagem, texto, botões) é pra ' +
       'dentro da janela de 24h; este MODELO PRA META APROVAR vai ' +
-      'SEM imagens intercaladas, numa mensagem só — cabeçalho de ' +
-      'texto opcional + corpo + rodapé opcional + até 3 botões ' +
-      'opcionais. Montei a partir dos textos da sequência aqui ' +
-      'embaixo (imagens e legendas ficam fora), confere e ajusta. ' +
-      'A sequência original nunca é alterada por este caminho. ' +
-      'Quando a Meta aprovar, o modelo entra na lista de modelos ' +
-      'pra você usar fora da janela de 24h. Nada é enviado pra ' +
-      'cliente agora nem na aprovação: você escolhe e confirma ' +
-      'depois.';
+      'SEM imagens intercaladas, numa mensagem só, igual ao ' +
+      'Facebook: nome, categoria, cabeçalho opcional (texto, ' +
+      'imagem, vídeo ou documento de exemplo), corpo com ' +
+      'variáveis, rodapé e botões (resposta rápida, ligar, ' +
+      'visitar site). Montei a partir dos textos da sequência ' +
+      'aqui embaixo (imagens e legendas intercaladas ficam fora), ' +
+      'confere e ajusta na prévia. A sequência original nunca é ' +
+      'alterada por este caminho. Quando a Meta aprovar, o modelo ' +
+      'entra na lista de modelos pra você usar fora da janela de ' +
+      '24h. Nada é enviado pra cliente agora nem na aprovação: ' +
+      'você escolhe e confirma depois.';
     painel.appendChild(explica);
-    var nomeEl = campo('Nome do modelo (letras, números e _)',
-      entrada(montado.nome, 64, 'ex.: material_mooca'));
-    var categoriaEl = document.createElement('select');
-    categoriaEl.className = 'campo234';
-    [['MARKETING', 'Marketing (divulgação/oferta)'],
-     ['UTILITY', 'Utilidade (aviso/lembrete de algo já combinado)']]
-      .forEach(function(op) {
-        var o = document.createElement('option');
-        o.value = op[0]; o.textContent = op[1];
-        categoriaEl.appendChild(o);
+    var caixaEditor = document.createElement('div');
+    painel.appendChild(caixaEditor);
+    var editor = null;
+    if (typeof window.criarEditorModeloFacebook === 'function') {
+      editor = window.criarEditorModeloFacebook(caixaEditor, {
+        nomeOpcional: false,
+        inicial: {
+          nome: montado.nome,
+          categoria: 'MARKETING',
+          cabTipo: montado.cabecalhoTipo,
+          cabTexto: montado.cabecalhoTexto,
+          texto: montado.corpo,
+          valores: montado.valores,
+          rodape: montado.rodape,
+          botoes: montado.botoes
+        }
       });
-    campo('Categoria (a Meta pode trocar na análise)', categoriaEl);
-    var cabTipoEl = document.createElement('select');
-    cabTipoEl.className = 'campo234';
-    [['nenhum', 'Sem cabeçalho'],
-     ['texto', 'Cabeçalho de texto (opcional)']]
-      .forEach(function(op) {
-        var o = document.createElement('option');
-        o.value = op[0]; o.textContent = op[1];
-        cabTipoEl.appendChild(o);
-      });
-    cabTipoEl.value = montado.cabecalhoTipo;
-    campo('Cabeçalho', cabTipoEl);
-    var cabTextoEl = campo('Texto do cabeçalho (máx. 60 letras)',
-      entrada(montado.cabecalhoTexto, 60, 'Ex.: Vivaz — Rua da Mooca'));
-    function ajustarCabecalho() {
-      cabTextoEl.style.display =
-        cabTipoEl.value === 'texto' ? '' : 'none';
-    }
-    cabTipoEl.addEventListener('change', ajustarCabecalho);
-    ajustarCabecalho();
-    var corpoEl = document.createElement('textarea');
-    corpoEl.className = 'campo234';
-    corpoEl.rows = 5;
-    corpoEl.maxLength = 1024;
-    corpoEl.value = montado.corpo;
-    corpoEl.placeholder = 'Corpo do modelo. {{nome}} vira {{1}}.';
-    campo('Corpo do modelo (máx. 1024 letras; {{nome}} vira ' +
-      'variável {{1}})', corpoEl);
-    var rodapeEl = campo('Rodapé (opcional, máx. 60 letras)',
-      entrada(montado.rodape, 60, 'Ex.: Guaraci | Vivaz'));
-    var botoesEls = [];
-    for (var j = 0; j < 3; j++) {
-      botoesEls.push(campo('Botão ' + (j + 1) +
-        ' (opcional, máx. 25 letras)',
-        entrada(montado.botoes[j] || '', 25,
-          j === 0 ? 'Ex.: Tenho interesse' : '')));
+    } else {
+      caixaEditor.textContent = 'Não consegui abrir o editor de ' +
+        'modelo agora. Fecha e abre de novo.';
     }
     var fb = document.createElement('div');
     fb.className = 'fichaFeedback';
@@ -19816,20 +20302,20 @@ const SCRIPT_MELHORIAS_234 = `<script>
     btnEnviar.className = 'botaoTela';
     btnEnviar.textContent = '📤 Enviar pra Meta aprovar';
     btnEnviar.onclick = async function() {
+      if (!editor) return;
+      var erroValidacao = editor.validar();
+      if (erroValidacao) {
+        fb.textContent = '⚠️ ' + erroValidacao;
+        fb.className = 'fichaFeedback erro';
+        return;
+      }
       btnEnviar.disabled = true;
       btnEnviar.textContent = '⏳ Mandando pra Meta…';
       fb.textContent = '';
       try {
-        var d = await post234('/api/respostas-rapidas/modelo', {
-          respostaId: r.id,
-          nome: nomeEl.value,
-          categoria: categoriaEl.value,
-          cabecalhoTipo: cabTipoEl.value,
-          cabecalhoTexto: cabTextoEl.value,
-          corpo: corpoEl.value,
-          rodape: rodapeEl.value,
-          botoes: botoesEls.map(function(el) { return el.value; })
-        });
+        var dados = editor.dados();
+        dados.respostaId = r.id;
+        var d = await post234('/api/respostas-rapidas/modelo', dados);
         fb.textContent = '✅ ' + (d.aviso || 'Modelo mandado pra Meta.');
         fb.className = 'fichaFeedback';
         btnEnviar.textContent = '✅ Mandado pra Meta';
@@ -19837,6 +20323,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
       } catch (err) {
         fb.textContent = '⚠️ ' + err.message;
         fb.className = 'fichaFeedback erro';
+        if (editor) editor.mostrarErro(err.message);
         btnEnviar.disabled = false;
         btnEnviar.textContent = '📤 Enviar pra Meta aprovar';
       }
@@ -19847,6 +20334,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
     btnVoltar.className = 'botaoTela secundario';
     btnVoltar.textContent = 'Voltar';
     btnVoltar.onclick = function() {
+      if (editor) editor.destruir();
       esconderModeloRR();
       document.getElementById('listaRespostasRapidas')
         .style.display = '';
@@ -19874,10 +20362,23 @@ const SCRIPT_MELHORIAS_234 = `<script>
         cancelado: 'cancelado', enviado: '✅ aprovado e enviado',
         'erro-envio': '⚠️ erro no envio', incerto: '⚠️ envio incerto' };
       caixa.innerHTML = modelos.map(function(m) {
+        var trocou = m.categoriaMeta && m.categoria &&
+          m.categoriaMeta !== m.categoria;
+        var resumo = m.resumo || {};
+        var partesResumo = [];
+        if (resumo.cabecalhoTipo && resumo.cabecalhoTipo !== 'nenhum')
+          partesResumo.push('cabeçalho ' + resumo.cabecalhoTipo);
+        if (resumo.rodape) partesResumo.push('rodapé');
+        if (resumo.botoes && resumo.botoes.length)
+          partesResumo.push(resumo.botoes.length + ' botão(ões): ' +
+            resumo.botoes.join(' / '));
         return '<div class="itemRR"><div class="usarRR"><b>' +
           esc234(m.nomeModelo) + '</b><span>' +
           esc234(rotulos[m.status] || m.status) + ' · ' +
           esc234(m.categoriaMeta || m.categoria || '') +
+          (trocou ? ' (a Meta trocou a categoria)' : '') +
+          (partesResumo.length
+            ? ' · ' + esc234(partesResumo.join(' · ')) : '') +
           (m.erro ? ' · ' + esc234(m.erro) : '') +
           '</span></div></div>';
       }).join('');
@@ -19932,88 +20433,17 @@ const SCRIPT_MELHORIAS_234 = `<script>
       'vão ' + totalMsgs + ' mensagens nesta conversa, nesta ' +
       'ordem. Nada sai até você tocar em enviar.';
     previa.appendChild(sub);
-    function itemPreviaSequencia(rotuloTexto, conteudo, estilo) {
-      var div = document.createElement('div');
-      div.className = 'previaBlocoRR';
-      var rotulo = document.createElement('div');
-      rotulo.style.cssText = 'font-size:11.5px;font-weight:700;' +
-        'color:#54656f;margin-bottom:3px';
-      rotulo.textContent = rotuloTexto;
-      div.appendChild(rotulo);
-      var corpo = document.createElement('div');
-      if (estilo) corpo.style.cssText = estilo;
-      corpo.textContent = conteudo;
-      div.appendChild(corpo);
-      previa.appendChild(div);
+    var caixaPreviaSeq = document.createElement('div');
+    caixaPreviaSeq.style.marginTop = '10px';
+    if (typeof window.previaSequenciaRRHtml === 'function' &&
+        typeof window.previaWhatsFundoHtml === 'function') {
+      caixaPreviaSeq.innerHTML = window.previaWhatsFundoHtml(
+        window.previaSequenciaRRHtml(
+          { cabecalhoSequencia: cabSeq, blocos: blocos,
+            rodapeSequencia: rodSeq }, nome, { rotulos: true }),
+        '👀 Prévia — como o cliente vai receber');
     }
-    if (cabSeq)
-      itemPreviaSequencia(
-        '📌 Cabeçalho da sequência · primeira mensagem, em destaque',
-        aplicarNomeRespostaRapida(cabSeq, nome),
-        'font-weight:800');
-    blocos.forEach(function(b, i) {
-      var div = document.createElement('div');
-      div.className = 'previaBlocoRR';
-      var rotulo = document.createElement('div');
-      rotulo.style.cssText = 'font-size:11.5px;font-weight:700;' +
-        'color:#54656f;margin-bottom:3px';
-      rotulo.textContent = 'Bloco ' + (i + 1) + ' de ' + blocos.length +
-        (b.tipo === 'imagem' ? ' · 📷 imagem'
-          : b.tipo === 'botoes' ? ' · 🔘 botões de resposta'
-          : ' · 💬 texto');
-      div.appendChild(rotulo);
-      if (b.tipo === 'imagem') {
-        var foto = document.createElement('img');
-        foto.alt = 'Imagem do bloco ' + (i + 1);
-        foto.src = b.url || ('/api/respostas-rapidas/imagem/' +
-          encodeURIComponent(b.imagemId));
-        div.appendChild(foto);
-        if (b.legenda) {
-          var leg = document.createElement('div');
-          leg.style.marginTop = '5px';
-          leg.textContent = aplicarNomeRespostaRapida(b.legenda, nome);
-          div.appendChild(leg);
-        }
-      } else if (b.tipo === 'botoes') {
-        if (b.cabecalho) {
-          var cab = document.createElement('div');
-          cab.style.cssText = 'font-weight:800;margin-bottom:3px';
-          cab.textContent = 'Cabeçalho dos botões: ' +
-            aplicarNomeRespostaRapida(b.cabecalho, nome);
-          div.appendChild(cab);
-        }
-        var corpoBtn = document.createElement('div');
-        corpoBtn.textContent =
-          aplicarNomeRespostaRapida(b.texto, nome);
-        div.appendChild(corpoBtn);
-        if (b.rodape) {
-          var rod = document.createElement('div');
-          rod.style.cssText = 'color:#54656f;font-size:12.5px;' +
-            'margin-top:3px';
-          rod.textContent = 'Rodapé dos botões: ' +
-            aplicarNomeRespostaRapida(b.rodape, nome);
-          div.appendChild(rod);
-        }
-        (b.botoes || []).forEach(function(titulo) {
-          var chip = document.createElement('div');
-          chip.style.cssText = 'margin-top:7px;padding:9px;' +
-            'text-align:center;background:#fff;border-radius:10px;' +
-            'color:#027eb5;font-weight:700;border:1px solid #d1d5db';
-          chip.textContent = titulo;
-          div.appendChild(chip);
-        });
-      } else {
-        var txt = document.createElement('div');
-        txt.textContent = aplicarNomeRespostaRapida(b.texto, nome);
-        div.appendChild(txt);
-      }
-      previa.appendChild(div);
-    });
-    if (rodSeq)
-      itemPreviaSequencia(
-        '🏁 Rodapé da sequência · última mensagem, discreta',
-        aplicarNomeRespostaRapida(rodSeq, nome),
-        'color:#54656f;font-size:13px;font-style:italic');
+    previa.appendChild(caixaPreviaSeq);
     if (janelaFechadaNaTelaRR()) {
       var aviso = document.createElement('div');
       aviso.className = 'avisoJanelaRR';
@@ -20632,7 +21062,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
       'mostra a prévia e só envia ' +
       'confirmando; e MODELO PRA META APROVAR sem imagens ' +
       'intercaladas (botão 📝 em cada resposta), uma mensagem só ' +
-      'com cabeçalho de texto, corpo, rodapé e botões opcionais, ' +
+      'com cabeçalho (texto/imagem/vídeo/documento), corpo, rodapé e botões (resposta/ligar/site), ' +
       'pra usar fora da janela depois de aprovado. A sequência ' +
       'original nunca é alterada pelo caminho da Meta. {{nome}} ' +
       'vira o nome do cliente, no texto e na legenda. Toca numa ' +
@@ -21228,6 +21658,7 @@ const SCRIPT_MELHORIAS_235 = `<script>
     '<label class="rotulo235" for="agendarTexto235">Mensagem</label>' +
     '<textarea id="agendarTexto235" class="campo235" rows="4" ' +
     'maxlength="4096" placeholder="Olá {{nome}}! ..."></textarea>' +
+    '<div id="agendarPrevia235" style="margin:8px 0"></div>' +
     '<label class="rotulo235" for="agendarQuando235">Enviar em</label>' +
     '<input id="agendarQuando235" class="campo235" type="datetime-local">' +
     '<div id="agendarAvisoJanela235" style="font-size:13px;' +
@@ -21278,6 +21709,21 @@ const SCRIPT_MELHORIAS_235 = `<script>
   }
   document.getElementById('agendarQuando235')
     .addEventListener('change', avisoJanelaAgendar235);
+  function atualizarPreviaAgendada235() {
+    var alvo = document.getElementById('agendarPrevia235');
+    if (!alvo || typeof window.previaTextoAgendadaHtml !== 'function' ||
+        typeof window.previaWhatsFundoHtml !== 'function') return;
+    var nome = '';
+    try {
+      if (typeof nomeClienteAtual === 'function') nome = nomeClienteAtual();
+    } catch (e) {}
+    alvo.innerHTML = window.previaWhatsFundoHtml(
+      window.previaTextoAgendadaHtml(
+        document.getElementById('agendarTexto235').value, nome),
+      '👀 Prévia — como o cliente vai ver');
+  }
+  document.getElementById('agendarTexto235')
+    .addEventListener('input', atualizarPreviaAgendada235);
   document.getElementById('btnFecharAgendar235').onclick =
     fecharAgendar235;
   window.abrirAgendar235 = function() {
@@ -21292,6 +21738,7 @@ const SCRIPT_MELHORIAS_235 = `<script>
       valorDatetimeLocal235(Date.now() + 3600000);
     document.getElementById('agendarFeedback235').textContent = '';
     avisoJanelaAgendar235();
+    atualizarPreviaAgendada235();
     modalAgendar.style.display = 'flex';
     document.getElementById('agendarTexto235').focus();
   };
@@ -21570,6 +22017,58 @@ input.campoInlineModelo::placeholder{color:#b91c1c;opacity:.65}
 .modeloNovoCategorias button{flex:1;background:#fff;color:#3b4a54;border:1.5px solid #d1d7db;border-radius:999px;padding:10px 12px;font-weight:700}
 .modeloNovoCategorias button.ativa{background:#b91c1c;color:#fff;border-color:#b91c1c}
 .modeloNovoAviso{font-size:13px;color:#667781;margin-top:10px;line-height:1.45}
+/* ===== Previa estilo WhatsApp (componente unico) + Modelo novo Facebook ===== */
+.previaWhatsFundo{background:#efeae2;background-image:radial-gradient(rgba(11,20,26,.05) 1px,transparent 1.5px);background-size:22px 22px;border-radius:12px;padding:14px 12px;box-sizing:border-box;max-width:100%}
+.previaWhatsTitulo{font-weight:700;font-size:12.5px;color:#54656f;margin:0 0 8px}
+.previaWhatsRotulo{font-size:11.5px;font-weight:700;color:#54656f;margin:10px 2px 3px}
+.previaWhatsRotulo:first-child{margin-top:0}
+.previaWhats{max-width:min(360px,100%);margin:0 0 10px auto}
+.previaWhats:last-child{margin-bottom:0}
+.previaWhatsBolha{background:#d9fdd3;color:#111b21;border-radius:10px;border-top-right-radius:0;box-shadow:0 1px 2px rgba(11,20,26,.16);padding:8px 10px 6px;font-size:14.5px;line-height:1.45;overflow-wrap:anywhere;white-space:pre-wrap;box-sizing:border-box}
+.previaWhatsBolha .cabecalhoModeloPrevia{font-weight:800;margin-bottom:4px}
+.previaWhatsBolha .rodapeModeloPrevia{color:#667781;font-size:12.5px;margin-top:6px}
+.previaWhatsHora{display:block;text-align:right;font-size:11px;color:#667781;margin-top:3px}
+.previaWhatsMidia{margin:-2px -4px 7px;border-radius:8px;overflow:hidden;background:#cfd8dc;min-height:44px}
+.previaWhatsMidia img{display:block;width:100%;max-height:280px;object-fit:cover}
+.previaWhatsCapaVideo{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:150px;background:linear-gradient(160deg,#37474f,#102027);color:#fff;padding:14px;text-align:center;box-sizing:border-box}
+.previaWhatsCapaVideo .play{width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.92);color:#111b21;display:flex;align-items:center;justify-content:center;font-size:22px;padding-left:4px;box-sizing:border-box}
+.previaWhatsCapaVideo .nomeMidia{font-size:12.5px;overflow-wrap:anywhere;max-width:100%}
+.previaWhatsDoc{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.55);padding:12px;border-radius:8px}
+.previaWhatsDoc .iconeDoc{font-size:26px;flex:0 0 auto}
+.previaWhatsDoc .nomeMidia{font-weight:600;font-size:13.5px;overflow-wrap:anywhere}
+.previaWhatsDoc .detalheMidia{font-size:12px;color:#54656f}
+.previaWhatsBotoes{margin-top:3px;display:flex;flex-direction:column;gap:3px}
+.previaWhatsBotao{background:#fff;border-radius:9px;box-shadow:0 1px 2px rgba(11,20,26,.14);padding:10px;text-align:center;color:#027eb5;font-weight:600;font-size:14.5px;overflow-wrap:anywhere;box-sizing:border-box}
+.previaWhatsBotao .subBotao{display:block;font-weight:400;font-size:12px;color:#667781;margin-top:2px;overflow-wrap:anywhere}
+.previaWhatsBotao .linkBotaoModelo{font-weight:400;color:#3b4a54;font-size:12.5px}
+.previaWhatsNota{font-size:12px;color:#54656f;margin-top:7px;line-height:1.4}
+.previaVariaveis .previaWhats{margin-left:auto}
+.previaVariaveis:has(.previaWhatsFundo){background:transparent;padding:0}
+.previaModelo:has(.previaWhatsFundo),#previaModeloDisparo:has(.previaWhatsFundo),#previaModeloCampanha:has(.previaWhatsFundo),#previaTextoLote:has(.previaWhatsFundo){background:transparent;padding:0;white-space:normal}
+.caixaVariaveisModelo{max-height:62vh;max-height:62dvh}
+.modeloFbGrade{display:grid;grid-template-columns:1fr;grid-template-areas:"nome" "cab" "corpo" "previa" "rodape" "botoes" "acoes";gap:2px 18px;align-items:start}
+.modeloFbSecNome{grid-area:nome}.modeloFbSecCab{grid-area:cab}.modeloFbSecCorpo{grid-area:corpo}.modeloFbSecPrevia{grid-area:previa}.modeloFbSecRodape{grid-area:rodape}.modeloFbSecBotoes{grid-area:botoes}.modeloFbSecAcoes{grid-area:acoes}
+@container (min-width:760px){.modeloFbGrade{grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"nome previa" "cab previa" "corpo previa" "rodape previa" "botoes previa" "acoes acoes"}.modeloFbSecPrevia{position:sticky;top:0}}
+input.campoInlineModelo{display:inline-block;width:auto;max-width:100%;box-sizing:border-box;padding:4px 8px;margin:2px 1px;border:1.5px solid #dc2626;border-radius:8px;background:#fff;color:#111b21;vertical-align:middle;font:inherit}
+.modeloFbRotulo{display:block;font-weight:700;font-size:13px;color:#3b4a54;margin:12px 0 4px}
+.modeloFbDica{font-size:12.5px;color:#667781;line-height:1.45;margin-top:4px}
+.modeloFbContador{float:right;font-weight:400;color:#8696a0;font-size:12px}
+.modeloFbCampo,.modeloFbGrade select.modeloFbCampo{width:100%;box-sizing:border-box;padding:11px 12px;font-size:16px;border:1px solid #d1d7db;border-radius:10px;background:#fff;font-family:inherit}
+.modeloFbCampo:focus{outline:none;border-color:#dc2626;box-shadow:0 0 0 2px #ffe4e6}
+textarea.modeloFbCampo{resize:vertical}
+.modeloFbErro{display:none;background:#fdecec;color:#7f1d1d;border:1px solid #f5c2c2;border-radius:10px;padding:10px 12px;font-size:13.5px;line-height:1.45;margin-top:12px}
+.modeloFbErro.mostra{display:block}
+.modeloFbBotaoLinha{border:1px solid #d1d7db;border-radius:12px;padding:10px 12px;margin-top:9px;background:#f8fafc}
+.modeloFbBotaoCab{display:flex;align-items:center;gap:7px;font-weight:700;font-size:13px;color:#3b4a54}
+.modeloFbBotaoCab .espaco{flex:1}
+.modeloFbMini{border:0;border-radius:999px;background:#e9edef;color:#111b21;padding:6px 11px;font-size:12.5px;font-weight:700;cursor:pointer}
+.modeloFbMini:disabled{opacity:.4;cursor:default}
+.modeloFbAdicionar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.modeloFbAdicionar button{flex:1 1 30%;background:#fff;color:#b91c1c;border:1.5px solid #e5b4b4;border-radius:999px;padding:10px 8px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+.modeloFbAdicionar button:disabled{opacity:.4;cursor:default}
+.modeloFbMidiaCaixa{border:1px dashed #dc2626;border-radius:12px;padding:12px;background:#f0f2f5;margin-top:6px}
+.modeloFbMidiaStatus{font-size:13px;color:#3b4a54;margin-top:8px;line-height:1.45}
+.modeloFbVarBtn{background:#fff;color:#b91c1c;border:1.5px solid #e5b4b4;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:700;cursor:pointer;margin-top:7px}
 #btnAprovarModeloNovo{width:100%;margin-top:12px;background:#128c4b;color:#fff;border:none;border-radius:999px;padding:13px 18px;font-size:16px;font-weight:800;cursor:pointer}
 #btnAprovarModeloNovo:disabled{opacity:.6;cursor:wait}
 #btnModeloNovo{flex:0 0 auto;padding:3.5px 13px!important;font-size:12px!important;background:#fff;color:#b91c1c;border:1.5px solid #e5b4b4}
@@ -23025,6 +23524,877 @@ tokensTextoModelo(m&&m.texto).forEach(function(t){
 if(!vars.some(function(v){return v.token===t&&v.tipo==='text'}))
 poe({chave:'body:'+t,componente:'body',token:t,tipo:'text',rotulo:'Texto {{'+t+'}}',exemplo:''})});
 return vars}
+window.__assinaturaPainel=${JSON.stringify({ligada:assinaturaConfig.ligada,nome:assinaturaConfig.nome,carregada:assinaturaCarregada})};
+if(!window.__assinaturaPainel.carregada&&typeof fetch==='function'){try{fetch('/api/assinatura').then(function(r){return r.json()}).then(function(d){if(d&&!d.erro)window.__assinaturaPainel={ligada:d.ligada!==false,nome:d.nome||'',carregada:true}}).catch(function(){})}catch(e){}}
+/* ===== PREVIA ESTILO WHATSAPP (componente unico) =====
+   Uma bolha so pra todos os lugares de montar/enviar: modelo novo,
+   modelo aprovado (conversa/lote/campanha), sequencia de resposta
+   rapida e mensagem agendada. So previa: nao chama a Meta, nao envia
+   nada, nao muda confirmacao nenhuma. Cabecalho do jeito que o
+   cliente ve: texto em destaque no topo da bolha ou imagem/video/
+   documento no topo (video e capa com play + nome, sem baixar o
+   arquivo; documento e icone + nome). */
+function formatarTextoWhatsPrevia(texto) {
+  let html = esc(String(texto == null ? '' : texto));
+  html = html.replace(/\\x60\\x60\\x60([\\s\\S]+?)\\x60\\x60\\x60/g, '<code>$1</code>');
+  html = html.replace(/\\*([^*\\n]+)\\*/g, '<b>$1</b>');
+  html = html.replace(/(^|[\\s(])_([^_\\n]+)_(?=$|[\\s).,!?])/g, '$1<i>$2</i>');
+  html = html.replace(/~([^~\\n]+)~/g, '<s>$1</s>');
+  return html;
+}
+function previaWhatsMidiaHtml(midia) {
+  if (!midia || !midia.tipo) return '';
+  const tipo = String(midia.tipo).toLowerCase();
+  const nome = String(midia.nome || '');
+  const url = String(midia.url || '');
+  if (tipo === 'image' || tipo === 'imagem') {
+    if (url) return '<div class="previaWhatsMidia"><img src="' + esc(url) +
+      '" alt="Imagem do cabeçalho"></div>';
+    return '<div class="previaWhatsMidia"><div class="previaWhatsCapaVideo" ' +
+      'style="background:#eceff1;color:#54656f;min-height:110px">' +
+      '<div style="font-size:30px">🖼️</div><div class="nomeMidia">' +
+      esc(nome || 'Foto do cabeçalho') + '</div></div></div>';
+  }
+  if (tipo === 'video') {
+    return '<div class="previaWhatsMidia"><div class="previaWhatsCapaVideo">' +
+      '<div class="play">▶</div><div class="nomeMidia">🎥 ' +
+      esc(nome || 'Vídeo do cabeçalho') + '</div></div></div>';
+  }
+  return '<div class="previaWhatsMidia"><div class="previaWhatsDoc">' +
+    '<span class="iconeDoc">📄</span><span><span class="nomeMidia">' +
+    esc(nome || 'Documento do cabeçalho') + '</span>' +
+    '<span class="detalheMidia" style="display:block">Documento</span>' +
+    '</span></div></div>';
+}
+function previaWhatsBolhaHtml(b) {
+  b = b || {};
+  let html = '<div class="previaWhats"><div class="previaWhatsBolha">';
+  html += previaWhatsMidiaHtml(b.midia);
+  if (b.cabecalhoHtml) html += '<div class="cabecalhoModeloPrevia">' +
+    b.cabecalhoHtml + '</div>';
+  else if (b.cabecalhoTexto) html += '<div class="cabecalhoModeloPrevia">' +
+    esc(b.cabecalhoTexto) + '</div>';
+  if (b.corpoHtml != null) html += b.corpoHtml;
+  else if (b.corpo) html += formatarTextoWhatsPrevia(b.corpo);
+  if (b.rodapeHtml) html += '<div class="rodapeModeloPrevia">' +
+    b.rodapeHtml + '</div>';
+  else if (b.rodape) html += '<div class="rodapeModeloPrevia">' +
+    esc(b.rodape) + '</div>';
+  html += '<span class="previaWhatsHora">' +
+    esc(b.hora || 'agora') + ' ✓✓</span></div>';
+  const botoes = Array.isArray(b.botoes) ? b.botoes : [];
+  if (botoes.length) {
+    html += '<div class="previaWhatsBotoes">' + botoes.map(function(bt) {
+      const icone = bt.icone ? esc(bt.icone) + ' ' : '';
+      const sub = bt.subHtml ? '<span class="subBotao">' + bt.subHtml + '</span>'
+        : (bt.sub ? '<span class="subBotao">' + esc(bt.sub) + '</span>' : '');
+      return '<div class="previaWhatsBotao">' + icone +
+        (bt.textoHtml || esc(bt.texto || '')) + sub + '</div>';
+    }).join('') + '</div>';
+  }
+  return html + '</div>';
+}
+function previaWhatsFundoHtml(conteudoHtml, titulo) {
+  return '<div class="previaWhatsFundo">' +
+    (titulo ? '<div class="previaWhatsTitulo">' + esc(titulo) + '</div>' : '') +
+    conteudoHtml + '</div>';
+}
+function assinaturaPreviaWhats() {
+  const guardada = window.__assinaturaPainel || {};
+  const ligadaEl = document.getElementById('assinaturaLigada');
+  const nomeEl = document.getElementById('assinaturaNome');
+  // Campo de Configuracoes so vale se ele ja carregou a assinatura
+  // salva (window.__assinaturaPainel); senao usa a guardada do servidor.
+  if (guardada.carregada && ligadaEl && nomeEl)
+    return { ligada: !!ligadaEl.checked, nome: nomeEl.value.trim() };
+  return { ligada: guardada.ligada !== false,
+    nome: String(guardada.nome || 'Guaraci | Vivaz') };
+}
+function aplicarAssinaturaPrevia(texto) {
+  const original = String(texto == null ? '' : texto);
+  const assinatura = assinaturaPreviaWhats();
+  const nome = String(assinatura.nome || '').trim();
+  if (!assinatura.ligada || !nome || !original.trim()) return original;
+  const comeco = original.trimStart().toLowerCase();
+  const nomes = [nome, 'Guaraci | Vivaz', 'Guaraci Mariano | Vivaz'];
+  for (let i = 0; i < nomes.length; i++) {
+    if (comeco.startsWith(('*' + nomes[i] + ':*').toLowerCase()) ||
+        comeco.startsWith((nomes[i] + ':').toLowerCase())) return original;
+  }
+  return nome + ':\\n' + original;
+}
+function iconeBotaoModeloPrevia(tipo) {
+  const t = String(tipo || '').toUpperCase();
+  if (t === 'URL' || t === 'SITE') return '↗';
+  if (t === 'PHONE_NUMBER' || t === 'LIGAR') return '📞';
+  if (t === 'COPY_CODE') return '📋';
+  return '↩';
+}
+/* Bolha de um modelo aprovado (ou em montagem) a partir dos
+   componentes + valores preenchidos. {{nome}} vira o nome de exemplo
+   (campanha/lote: nome de cada cliente na hora do envio). */
+function previaModeloAprovadoHtml(m, valores, opcoes) {
+  opcoes = opcoes || {};
+  valores = valores || {};
+  const nomeExemplo = opcoes.nomeExemplo || 'Maria';
+  let usouNome = false;
+  function resolver(valor) {
+    return String(valor == null ? '' : valor).replace(
+      /\\{\\{\\s*nome\\s*\\}\\}/gi, function() { usouNome = true; return nomeExemplo; });
+  }
+  const valoresResolvidos = {};
+  Object.keys(valores).forEach(function(chave) {
+    valoresResolvidos[chave] = resolver(valores[chave]);
+  });
+  const c = componentesModelo(m);
+  const bolha = { botoes: [] };
+  if (c.cab) {
+    const formato = String(c.cab.format || 'TEXT').toUpperCase();
+    if (formato === 'TEXT' && c.cab.text) {
+      bolha.cabecalhoTexto = substituirTextoModelo(c.cab.text,
+        valoresResolvidos, 'header');
+    } else if (['IMAGE', 'VIDEO', 'DOCUMENT'].indexOf(formato) >= 0) {
+      const tipo = formato.toLowerCase();
+      const midiaOpcao = opcoes.midia || {};
+      const valorMidia = String(valores['header:midia'] || '').trim();
+      const linkMidia = /^https?:\\/\\//i.test(valorMidia) ? valorMidia : '';
+      bolha.midia = { tipo: tipo,
+        url: midiaOpcao.url || (tipo === 'image' ? linkMidia : ''),
+        nome: midiaOpcao.nome || valores['header:midia:nome'] ||
+          (linkMidia ? linkMidia.split('/').pop().split('?')[0] : '') ||
+          (tipo === 'image' ? 'Foto do cabeçalho'
+            : tipo === 'video' ? 'Vídeo do cabeçalho'
+            : 'Documento do cabeçalho') };
+    }
+  }
+  if (c.corpo && c.corpo.text)
+    bolha.corpo = substituirTextoModelo(c.corpo.text, valoresResolvidos, 'body');
+  else if (m && m.texto)
+    bolha.corpo = substituirTextoModelo(m.texto, valoresResolvidos, 'body');
+  if (c.rodape && c.rodape.text) bolha.rodape = c.rodape.text;
+  const botoes = (c.botoes && c.botoes.buttons) || [];
+  bolha.botoes = botoes.map(function(b, i) {
+    const tipo = String(b.type || '').toUpperCase();
+    let sub = '';
+    if (tipo === 'URL' && b.url)
+      sub = substituirTextoModelo(b.url, valoresResolvidos, 'button:' + i);
+    else if (tipo === 'PHONE_NUMBER')
+      sub = String(b.phone_number || '');
+    return { texto: b.text || '', icone: iconeBotaoModeloPrevia(tipo),
+      sub: sub };
+  });
+  let html = previaWhatsBolhaHtml(bolha);
+  if (usouNome)
+    html += '<div class="previaWhatsNota">Exemplo: {{nome}} vira o nome ' +
+      'de cada cliente (aqui, ' + esc(nomeExemplo) + ').</div>';
+  return html;
+}
+/* Sequencia de resposta rapida inteira, na ordem, do jeito que o
+   servidor envia: cabecalho da sequencia em destaque (negrito, sem
+   assinatura), assinatura 1x no primeiro texto/legenda/corpo de
+   botoes, imagens com legenda, botoes com cabecalho/rodape proprios
+   e rodape da sequencia discreto (italico). */
+function previaSequenciaRRHtml(dados, nomeCliente, opcoes) {
+  dados = dados || {};
+  opcoes = opcoes || {};
+  const nome = String(nomeCliente || '').trim() || 'Maria';
+  function comNome(texto) {
+    return String(texto == null ? '' : texto)
+      .replace(/\\{\\{\\s*nome\\s*\\}\\}/gi, nome);
+  }
+  const blocos = Array.isArray(dados.blocos) ? dados.blocos : [];
+  const cabSeq = String(dados.cabecalhoSequencia || '').trim();
+  const rodSeq = String(dados.rodapeSequencia || '').trim();
+  let assinaturaUsada = false;
+  function assinarUmaVez(texto) {
+    if (assinaturaUsada || !String(texto || '').trim()) return texto;
+    assinaturaUsada = true;
+    return aplicarAssinaturaPrevia(texto);
+  }
+  const partes = [];
+  function poe(rotulo, bolha) {
+    if (opcoes.rotulos && rotulo)
+      partes.push('<div class="previaWhatsRotulo">' + esc(rotulo) + '</div>');
+    partes.push(previaWhatsBolhaHtml(bolha));
+  }
+  if (cabSeq) {
+    const cabFinal = comNome(cabSeq).replace(/\\*/g, '').trim();
+    if (cabFinal) poe('📌 Cabeçalho da sequência · primeira mensagem',
+      { corpoHtml: '<b>' + esc(cabFinal) + '</b>' });
+  }
+  blocos.forEach(function(b, i) {
+    const rotulo = 'Bloco ' + (i + 1) + ' de ' + blocos.length;
+    if (b.tipo === 'imagem') {
+      const legenda = b.legenda ? assinarUmaVez(comNome(b.legenda)) : '';
+      poe(rotulo + ' · 📷 imagem', {
+        midia: { tipo: 'image',
+          url: b.url || (b.imagemId
+            ? '/api/respostas-rapidas/imagem/' + encodeURIComponent(b.imagemId)
+            : ''),
+          nome: b.nome || 'Imagem da sequência' },
+        corpo: legenda || undefined });
+    } else if (b.tipo === 'botoes') {
+      poe(rotulo + ' · 🔘 botões de resposta', {
+        cabecalhoTexto: b.cabecalho
+          ? comNome(b.cabecalho).slice(0, 60) : '',
+        corpo: assinarUmaVez(comNome(b.texto || '')),
+        rodape: b.rodape ? comNome(b.rodape).slice(0, 60) : '',
+        botoes: (b.botoes || []).map(function(titulo) {
+          return { texto: titulo, icone: '↩' };
+        }) });
+    } else {
+      const texto = comNome(b.texto || '');
+      poe(rotulo + ' · 💬 texto',
+        { corpo: texto.trim() ? assinarUmaVez(texto) : '(texto vazio)' });
+    }
+  });
+  if (rodSeq) {
+    const rodFinal = comNome(rodSeq).replace(/_/g, '').trim();
+    if (rodFinal) poe('🏁 Rodapé da sequência · última mensagem',
+      { corpoHtml: '<i style="color:#54656f">' + esc(rodFinal) + '</i>' });
+  }
+  if (!partes.length)
+    return '<div class="previaWhatsNota">A prévia aparece aqui ' +
+      'enquanto você monta a sequência.</div>';
+  return partes.join('');
+}
+function previaTextoAgendadaHtml(texto, nomeCliente) {
+  const nome = String(nomeCliente || '').trim() || 'Maria';
+  const comNome = String(texto == null ? '' : texto)
+    .replace(/\\{\\{\\s*nome\\s*\\}\\}/gi, nome);
+  if (!comNome.trim())
+    return '<div class="previaWhatsNota">Escreve a mensagem pra ver ' +
+      'como o cliente vai receber.</div>';
+  return previaWhatsBolhaHtml({ corpo: aplicarAssinaturaPrevia(comNome) });
+}
+window.previaWhatsBolhaHtml = previaWhatsBolhaHtml;
+window.previaWhatsFundoHtml = previaWhatsFundoHtml;
+window.previaModeloAprovadoHtml = previaModeloAprovadoHtml;
+window.previaSequenciaRRHtml = previaSequenciaRRHtml;
+window.previaTextoAgendadaHtml = previaTextoAgendadaHtml;
+window.aplicarAssinaturaPrevia = aplicarAssinaturaPrevia;
+/* ===== EDITOR DE MODELO NOVO IGUAL AO FACEBOOK =====
+   Usado na conversa (aprovar e enviar sozinho pra aquele cliente) e
+   na resposta rapida (aprovar e ficar na lista, sem enviar). Nome,
+   idioma pt_BR, categoria, cabecalho (nenhum/texto/imagem/video/
+   documento com arquivo de exemplo), corpo com variaveis e campinhos
+   de exemplo dentro da previa, rodape e botoes (resposta rapida,
+   ligar, visitar site), com os limites da Meta mostrados na tela.
+   A previa e a bolha WhatsApp do componente unico, ao vivo. */
+function criarEditorModeloFacebook(caixa, opcoes) {
+  opcoes = opcoes || {};
+  try { caixa.style.containerType = 'inline-size'; } catch (e) {}
+  const inicial = opcoes.inicial || {};
+  const estado = {
+    nome: inicial.nome || '',
+    categoria: inicial.categoria || 'UTILITY',
+    cabTipo: inicial.cabTipo || 'nenhum',
+    cabTexto: inicial.cabTexto || '',
+    cabExemplo: inicial.cabExemplo || '',
+    midia: null,
+    texto: inicial.texto || '',
+    valores: Object.assign({}, inicial.valores || {}),
+    rodape: inicial.rodape || '',
+    botoes: (inicial.botoes || []).map(function(b) {
+      return { tipo: b.tipo || 'resposta', texto: b.texto || '',
+        telefone: b.telefone || '', url: b.url || '',
+        exemploUrl: b.exemploUrl || '' };
+    }),
+    enviando: false
+  };
+  const TIPOS_MIDIA = {
+    imagem: { api: 'image', rotulo: 'imagem', formatos: 'JPG ou PNG',
+      limite: 5 * 1024 * 1024, limiteTexto: '5 MB',
+      accept: 'image/jpeg,image/png' },
+    video: { api: 'video', rotulo: 'vídeo', formatos: 'MP4 ou 3GPP',
+      limite: 16 * 1024 * 1024, limiteTexto: '16 MB',
+      accept: 'video/mp4,video/3gpp' },
+    documento: { api: 'document', rotulo: 'documento',
+      formatos: 'PDF, Word, Excel, PowerPoint ou TXT',
+      limite: 32 * 1024 * 1024, limiteTexto: '32 MB',
+      accept: '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,application/pdf' }
+  };
+  function q(sel) { return caixa.querySelector(sel); }
+  function qa(sel) { return caixa.querySelectorAll(sel); }
+  function tokensCorpo() {
+    const achados = [];
+    const re = /\\{\\{([0-9]+)\\}\\}/g;
+    let m;
+    while ((m = re.exec(estado.texto)) !== null)
+      if (achados.indexOf(m[1]) === -1) achados.push(m[1]);
+    achados.sort(function(a, b) { return Number(a) - Number(b); });
+    return achados;
+  }
+  function contador(id, valor, max) {
+    const el = q('#' + id);
+    if (el) el.textContent = String(valor || '').length + '/' + max;
+  }
+  function previaCorpoHtml() {
+    const texto = estado.texto;
+    if (!texto.trim())
+      return '<span style="color:#667781">O texto do modelo aparece ' +
+        'aqui, com campinho pra preencher cada variável.</span>';
+    return esc(texto).replace(/\\{\\{([0-9]+)\\}\\}/g,
+      function(inteiro, token) {
+        const chave = 'body:' + token;
+        let valor = estado.valores[chave];
+        if (valor === undefined && token === '1' && opcoes.nomeCliente)
+          valor = opcoes.nomeCliente();
+        if (valor === undefined) valor = '';
+        estado.valores[chave] = valor;
+        return '<input class="campoInlineModelo" data-editor-modelo-campo="1" ' +
+          'data-chave="' + chave + '" aria-label="Exemplo da variável {{' +
+          token + '}}" title="Exemplo da variável {{' + token + '}}" value="' +
+          esc(valor) + '" placeholder="preenche aqui" maxlength="1000">';
+      });
+  }
+  function atualizarPrevia() {
+    const previa = q('[data-editor-modelo-previa]');
+    if (!previa) return;
+    const bolha = { botoes: [] };
+    if (estado.cabTipo === 'texto' && estado.cabTexto.trim()) {
+      bolha.cabecalhoTexto = estado.cabTexto.replace(/\\{\\{1\\}\\}/g,
+        estado.cabExemplo.trim() || '{{1}}');
+    } else if (TIPOS_MIDIA[estado.cabTipo]) {
+      bolha.midia = { tipo: estado.cabTipo === 'imagem' ? 'image'
+          : estado.cabTipo,
+        url: estado.midia && estado.cabTipo === 'imagem'
+          ? estado.midia.url : '',
+        nome: estado.midia ? estado.midia.nome
+          : (estado.cabTipo === 'imagem' ? 'Foto do cabeçalho'
+            : estado.cabTipo === 'video' ? 'Vídeo do cabeçalho'
+            : 'Documento do cabeçalho') };
+    }
+    bolha.corpoHtml = previaCorpoHtml();
+    if (estado.rodape.trim()) bolha.rodape = estado.rodape.trim();
+    bolha.botoes = estado.botoes.map(function(b) {
+      let sub = '';
+      if (b.tipo === 'ligar') sub = b.telefone;
+      else if (b.tipo === 'site')
+        sub = b.url.replace(/\\{\\{1\\}\\}$/,
+          b.exemploUrl.trim() || '{{1}}');
+      return { texto: b.texto || '(botão sem texto)',
+        icone: iconeBotaoModeloPrevia(b.tipo), sub: sub };
+    });
+    previa.innerHTML = previaWhatsFundoHtml(previaWhatsBolhaHtml(bolha),
+      '👀 Prévia — como o cliente vai ver');
+    previa.querySelectorAll('input[data-editor-modelo-campo]')
+      .forEach(function(el) {
+        ajustarCampoInlineModelo(el);
+        el.addEventListener('input', function() {
+          estado.valores[el.dataset.chave] = el.value;
+          ajustarCampoInlineModelo(el);
+        });
+      });
+    contador('editorModeloContNome', estado.nome, 512);
+    contador('editorModeloContCab', estado.cabTexto, 60);
+    contador('editorModeloContCorpo', estado.texto, 1024);
+    contador('editorModeloContRodape', estado.rodape, 60);
+  }
+  function mostrarErro(msg) {
+    const el = q('[data-editor-modelo-erro]');
+    if (!el) return;
+    el.textContent = msg ? '⚠️ ' + msg : '';
+    el.className = 'modeloFbErro' + (msg ? ' mostra' : '');
+  }
+  function contagemBotoes() {
+    const c = { resposta: 0, ligar: 0, site: 0 };
+    estado.botoes.forEach(function(b) { c[b.tipo]++; });
+    return c;
+  }
+  function desenharBotoes() {
+    const lista = q('[data-editor-modelo-botoes]');
+    if (!lista) return;
+    const rotulos = { resposta: '↩ Resposta rápida',
+      ligar: '📞 Ligar para número', site: '↗ Visitar site' };
+    lista.innerHTML = estado.botoes.map(function(b, i) {
+      let extra = '';
+      if (b.tipo === 'ligar')
+        extra = '<label class="modeloFbRotulo">Número que vai tocar ' +
+          '(com DDD)</label><input class="modeloFbCampo" ' +
+          'data-botao-telefone="' + i + '" maxlength="20" ' +
+          'placeholder="Ex.: 11 99999-0000" value="' + esc(b.telefone) + '">';
+      else if (b.tipo === 'site') {
+        extra = '<label class="modeloFbRotulo">Endereço do site ' +
+          '(https, até 2000 letras; {{1}} no final é a parte que ' +
+          'muda a cada envio)</label><input class="modeloFbCampo" ' +
+          'data-botao-url="' + i + '" maxlength="2000" ' +
+          'placeholder="https://exemplo.com.br/{{1}}" value="' +
+          esc(b.url) + '">' +
+          '<label class="modeloFbRotulo">Exemplo da parte variável ' +
+          '{{1}} do link</label><input class="modeloFbCampo" ' +
+          'data-botao-exemplo-url="' + i + '" maxlength="500" ' +
+          'placeholder="Ex.: mooca" value="' + esc(b.exemploUrl) + '">';
+      }
+      return '<div class="modeloFbBotaoLinha">' +
+        '<div class="modeloFbBotaoCab"><span>' + rotulos[b.tipo] +
+        '</span><span class="espaco"></span>' +
+        '<button type="button" class="modeloFbMini" data-botao-subir="' +
+        i + '" title="Subir botão" aria-label="Subir botão ' + (i + 1) +
+        '"' + (i === 0 ? ' disabled' : '') + '>⬆️</button>' +
+        '<button type="button" class="modeloFbMini" data-botao-descer="' +
+        i + '" title="Descer botão" aria-label="Descer botão ' + (i + 1) +
+        '"' + (i === estado.botoes.length - 1 ? ' disabled' : '') +
+        '>⬇️</button>' +
+        '<button type="button" class="modeloFbMini" data-botao-tirar="' +
+        i + '" title="Tirar botão" aria-label="Tirar botão ' + (i + 1) +
+        '">🗑️</button></div>' +
+        '<label class="modeloFbRotulo">Texto do botão ' +
+        '<span class="modeloFbContador">' + b.texto.length + '/25</span>' +
+        '</label><input class="modeloFbCampo" data-botao-texto="' + i +
+        '" maxlength="25" placeholder="Ex.: Tenho interesse" value="' +
+        esc(b.texto) + '">' + extra + '</div>';
+    }).join('');
+    lista.querySelectorAll('[data-botao-texto]').forEach(function(el) {
+      el.addEventListener('input', function() {
+        estado.botoes[Number(el.dataset.botaoTexto)].texto = el.value;
+        const cont = el.parentNode.querySelector('.modeloFbContador');
+        if (cont) cont.textContent = el.value.length + '/25';
+        atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-telefone]').forEach(function(el) {
+      el.addEventListener('input', function() {
+        estado.botoes[Number(el.dataset.botaoTelefone)].telefone = el.value;
+        atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-url]').forEach(function(el) {
+      el.addEventListener('input', function() {
+        estado.botoes[Number(el.dataset.botaoUrl)].url = el.value;
+        atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-exemplo-url]').forEach(function(el) {
+      el.addEventListener('input', function() {
+        estado.botoes[Number(el.dataset.botaoExemploUrl)].exemploUrl =
+          el.value;
+        atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-tirar]').forEach(function(el) {
+      el.addEventListener('click', function() {
+        estado.botoes.splice(Number(el.dataset.botaoTirar), 1);
+        desenharBotoes(); atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-subir]').forEach(function(el) {
+      el.addEventListener('click', function() {
+        const i = Number(el.dataset.botaoSubir);
+        const tmp = estado.botoes[i - 1];
+        estado.botoes[i - 1] = estado.botoes[i];
+        estado.botoes[i] = tmp;
+        desenharBotoes(); atualizarPrevia();
+      });
+    });
+    lista.querySelectorAll('[data-botao-descer]').forEach(function(el) {
+      el.addEventListener('click', function() {
+        const i = Number(el.dataset.botaoDescer);
+        const tmp = estado.botoes[i + 1];
+        estado.botoes[i + 1] = estado.botoes[i];
+        estado.botoes[i] = tmp;
+        desenharBotoes(); atualizarPrevia();
+      });
+    });
+    const c = contagemBotoes();
+    const total = estado.botoes.length;
+    const btnResp = q('[data-editor-modelo-add-resposta]');
+    const btnLigar = q('[data-editor-modelo-add-ligar]');
+    const btnSite = q('[data-editor-modelo-add-site]');
+    if (btnResp) btnResp.disabled = total >= 10 || c.resposta >= 10;
+    if (btnLigar) btnLigar.disabled = total >= 10 || c.ligar >= 1;
+    if (btnSite) btnSite.disabled = total >= 10 || c.site >= 2;
+    const dica = q('[data-editor-modelo-botoes-dica]');
+    if (dica) dica.textContent = 'Até 10 botões no total: resposta ' +
+      'rápida até 10, visitar site até 2, ligar 1. Texto de cada ' +
+      'botão até 25 letras. Respostas rápidas ficam juntas, no ' +
+      'começo ou no fim. Agora: ' + total + ' botão(ões).';
+  }
+  function desenharCabecalho() {
+    const area = q('[data-editor-modelo-cab-area]');
+    if (!area) return;
+    if (estado.cabTipo === 'texto') {
+      area.innerHTML =
+        '<label class="modeloFbRotulo" for="editorModeloCabTexto">' +
+        'Texto do cabeçalho <span class="modeloFbContador" ' +
+        'id="editorModeloContCab"></span></label>' +
+        '<input id="editorModeloCabTexto" class="modeloFbCampo" ' +
+        'maxlength="60" placeholder="Ex.: Vivaz — Rua da Mooca" value="' +
+        esc(estado.cabTexto) + '">' +
+        '<div class="modeloFbDica">Sai em destaque no topo da ' +
+        'mensagem. Até 60 letras, uma linha, no máximo uma variável ' +
+        '{{1}}.</div>' +
+        '<label class="modeloFbRotulo" for="editorModeloCabExemplo">' +
+        'Exemplo da variável {{1}} do cabeçalho (se usar)</label>' +
+        '<input id="editorModeloCabExemplo" class="modeloFbCampo" ' +
+        'maxlength="60" placeholder="Ex.: Maria" value="' +
+        esc(estado.cabExemplo) + '">';
+      q('#editorModeloCabTexto').addEventListener('input', function(e) {
+        estado.cabTexto = e.target.value; atualizarPrevia();
+      });
+      q('#editorModeloCabExemplo').addEventListener('input', function(e) {
+        estado.cabExemplo = e.target.value; atualizarPrevia();
+      });
+    } else if (TIPOS_MIDIA[estado.cabTipo]) {
+      const regra = TIPOS_MIDIA[estado.cabTipo];
+      const midia = estado.midia;
+      area.innerHTML = '<div class="modeloFbMidiaCaixa">' +
+        '<input type="file" data-editor-modelo-arquivo accept="' +
+        regra.accept + '" style="display:none">' +
+        '<button type="button" class="btnEscolherMidia" ' +
+        'data-editor-modelo-escolher>' +
+        (estado.cabTipo === 'imagem' ? '📷 Escolher imagem de exemplo'
+          : estado.cabTipo === 'video' ? '🎥 Escolher vídeo de exemplo'
+          : '📄 Escolher documento de exemplo') + '</button>' +
+        '<div class="modeloFbMidiaStatus" data-editor-modelo-midia-status>' +
+        (midia && midia.subindo ? '⏳ Subindo o arquivo de exemplo...'
+          : midia && midia.midiaExemploId
+            ? '✅ ' + esc(midia.nome) + ' pronto como exemplo. ' +
+              'É essa mídia que o cliente vê no topo.'
+            : 'Arquivo de exemplo pra Meta aprovar: ' + regra.formatos +
+              ', até ' + regra.limiteTexto + '.') + '</div>' +
+        (midia ? '<div style="margin-top:9px;display:flex;gap:8px">' +
+          '<button type="button" class="modeloFbMini" ' +
+          'data-editor-modelo-trocar>Trocar</button>' +
+          '<button type="button" class="modeloFbMini" ' +
+          'data-editor-modelo-remover-midia>Remover</button></div>' : '') +
+        '</div>';
+      const inputArquivo = q('[data-editor-modelo-arquivo]');
+      const abrirEscolha = function() { inputArquivo.click(); };
+      q('[data-editor-modelo-escolher]').addEventListener('click',
+        abrirEscolha);
+      const btnTrocar = q('[data-editor-modelo-trocar]');
+      if (btnTrocar) btnTrocar.addEventListener('click', abrirEscolha);
+      const btnRemover = q('[data-editor-modelo-remover-midia]');
+      if (btnRemover) btnRemover.addEventListener('click', function() {
+        if (estado.midia && estado.midia.url)
+          URL.revokeObjectURL(estado.midia.url);
+        estado.midia = null;
+        desenharCabecalho(); atualizarPrevia();
+      });
+      inputArquivo.addEventListener('change', async function() {
+        const arq = inputArquivo.files && inputArquivo.files[0];
+        inputArquivo.value = '';
+        if (!arq) return;
+        const regraAtual = TIPOS_MIDIA[estado.cabTipo];
+        if (arq.size > regraAtual.limite) {
+          mostrarErro('A ' + regraAtual.rotulo + ' de exemplo passou de ' +
+            regraAtual.limiteTexto + ', que é o limite da Meta. ' +
+            'Escolhe uma menor.');
+          return;
+        }
+        if (estado.midia && estado.midia.url)
+          URL.revokeObjectURL(estado.midia.url);
+        const estadoUpload = { tipo: estado.cabTipo, nome: arq.name,
+          url: URL.createObjectURL(arq), midiaExemploId: '',
+          subindo: true };
+        estado.midia = estadoUpload;
+        mostrarErro('');
+        desenharCabecalho(); atualizarPrevia();
+        try {
+          const r = await fetch('/api/modelo-novo/midia-exemplo?tipo=' +
+            regraAtual.api + '&nome=' + encodeURIComponent(arq.name), {
+            method: 'POST',
+            headers: { 'Content-Type': arq.type ||
+              ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+                 mp4: 'video/mp4', '3gp': 'video/3gpp',
+                 pdf: 'application/pdf', doc: 'application/msword',
+                 docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                 xls: 'application/vnd.ms-excel',
+                 xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                 ppt: 'application/vnd.ms-powerpoint',
+                 pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                 txt: 'text/plain' }[(arq.name.split('.').pop() || '')
+                   .toLowerCase()] || 'application/octet-stream') },
+            body: arq });
+          const d = await r.json().catch(function() { return {}; });
+          if (!r.ok || d.erro) throw new Error(d.erro ||
+            'Não consegui subir o arquivo de exemplo.');
+          if (estado.midia !== estadoUpload) return;
+          estadoUpload.midiaExemploId = d.midiaExemploId;
+          estadoUpload.subindo = false;
+        } catch (e) {
+          if (estado.midia !== estadoUpload) return;
+          estado.midia = null;
+          URL.revokeObjectURL(estadoUpload.url);
+          mostrarErro(e.message);
+        }
+        desenharCabecalho(); atualizarPrevia();
+      });
+    } else {
+      area.innerHTML = '<div class="modeloFbDica">Sem cabeçalho: a ' +
+        'mensagem começa direto pelo texto.</div>';
+    }
+    atualizarPrevia();
+  }
+  function escolherCategoria(categoria) {
+    estado.categoria = categoria;
+    ['UTILITY', 'MARKETING'].forEach(function(c) {
+      const b = q('[data-editor-modelo-cat="' + c + '"]');
+      if (b) {
+        b.classList.toggle('ativa', c === categoria);
+        b.setAttribute('aria-pressed', c === categoria ? 'true' : 'false');
+      }
+    });
+  }
+  caixa.innerHTML =
+    '<div class="modeloFbGrade">' +
+    '<div class="modeloFbSecNome">' +
+    '<label class="modeloFbRotulo" for="editorModeloNome">Nome do ' +
+    'modelo <span class="modeloFbContador" id="editorModeloContNome">' +
+    '</span></label>' +
+    '<input id="editorModeloNome" class="modeloFbCampo" maxlength="512" ' +
+    'placeholder="Ex.: material_mooca_1" value="' + esc(estado.nome) + '">' +
+    '<div class="modeloFbDica">Só letras minúsculas, números e _ ' +
+    '(sem espaço nem acento), até 512 letras. Idioma: português ' +
+    '(pt_BR).' + (opcoes.nomeOpcional
+      ? ' Se deixar vazio, gero um nome sozinho.' : '') + '</div>' +
+    '<div class="modeloNovoCategorias" role="group" ' +
+    'aria-label="Categoria do modelo">' +
+    '<button type="button" data-editor-modelo-cat="UTILITY">' +
+    'Utilidade</button>' +
+    '<button type="button" data-editor-modelo-cat="MARKETING">' +
+    'Marketing</button></div>' +
+    '<div class="modeloFbDica">Utilidade é aviso de algo já ' +
+    'combinado; Marketing é divulgação/oferta. Quem aprova é a ' +
+    'Meta, e ela pode trocar a categoria na análise.</div></div>' +
+    '<div class="modeloFbSecCab">' +
+    '<label class="modeloFbRotulo" for="editorModeloCabTipo">' +
+    'Cabeçalho (opcional)</label>' +
+    '<select id="editorModeloCabTipo" class="modeloFbCampo">' +
+    '<option value="nenhum">Nenhum</option>' +
+    '<option value="texto">Texto</option>' +
+    '<option value="imagem">Imagem</option>' +
+    '<option value="video">Vídeo</option>' +
+    '<option value="documento">Documento</option></select>' +
+    '<div data-editor-modelo-cab-area></div></div>' +
+    '<div class="modeloFbSecCorpo">' +
+    '<label class="modeloFbRotulo" for="editorModeloTexto">Corpo do ' +
+    'modelo <span class="modeloFbContador" id="editorModeloContCorpo">' +
+    '</span></label>' +
+    '<textarea id="editorModeloTexto" class="modeloFbCampo" rows="4" ' +
+    'maxlength="1024" placeholder="Ex.: Olá {{1}}, seu apartamento ' +
+    'na Mooca está reservado. Posso te ligar hoje?">' +
+    esc(estado.texto) + '</textarea>' +
+    '<button type="button" class="modeloFbVarBtn" ' +
+    'data-editor-modelo-add-var>➕ Adicionar variável</button>' +
+    '<div class="modeloFbDica">Até 1024 letras. Variáveis {{1}}, ' +
+    '{{2}} em ordem, sem começar/terminar com variável e sem duas ' +
+    'coladas. Preenche o exemplo de cada uma nos campinhos da ' +
+    'prévia: a Meta pede pra aprovar.</div></div>' +
+    '<div class="modeloFbSecPrevia"><div data-editor-modelo-previa>' +
+    '</div></div>' +
+    '<div class="modeloFbSecRodape">' +
+    '<label class="modeloFbRotulo" for="editorModeloRodape">Rodapé ' +
+    '(opcional) <span class="modeloFbContador" ' +
+    'id="editorModeloContRodape"></span></label>' +
+    '<input id="editorModeloRodape" class="modeloFbCampo" maxlength="60" ' +
+    'placeholder="Ex.: Guaraci | Vivaz" value="' + esc(estado.rodape) +
+    '">' +
+    '<div class="modeloFbDica">Até 60 letras, uma linha, sem ' +
+    'variável. Sai discreto no fim da mensagem.</div></div>' +
+    '<div class="modeloFbSecBotoes">' +
+    '<span class="modeloFbRotulo">Botões (opcionais)</span>' +
+    '<div data-editor-modelo-botoes></div>' +
+    '<div class="modeloFbAdicionar">' +
+    '<button type="button" data-editor-modelo-add-resposta>' +
+    '➕ Resposta rápida</button>' +
+    '<button type="button" data-editor-modelo-add-ligar>' +
+    '➕ Ligar</button>' +
+    '<button type="button" data-editor-modelo-add-site>' +
+    '➕ Visitar site</button></div>' +
+    '<div class="modeloFbDica" data-editor-modelo-botoes-dica></div>' +
+    '</div>' +
+    '<div class="modeloFbSecAcoes">' +
+    '<div class="modeloFbErro" data-editor-modelo-erro role="alert">' +
+    '</div></div></div>';
+  q('#editorModeloNome').addEventListener('input', function(e) {
+    estado.nome = e.target.value; atualizarPrevia();
+  });
+  qa('[data-editor-modelo-cat]').forEach(function(b) {
+    b.addEventListener('click', function() {
+      escolherCategoria(b.dataset.editorModeloCat);
+    });
+  });
+  const selCab = q('#editorModeloCabTipo');
+  selCab.value = estado.cabTipo;
+  selCab.addEventListener('change', function() {
+    estado.cabTipo = selCab.value;
+    if (estado.midia && estado.midia.tipo !== estado.cabTipo) {
+      if (estado.midia.url) URL.revokeObjectURL(estado.midia.url);
+      estado.midia = null;
+    }
+    desenharCabecalho();
+  });
+  q('#editorModeloTexto').addEventListener('input', function(e) {
+    estado.texto = e.target.value; atualizarPrevia();
+  });
+  q('[data-editor-modelo-add-var]').addEventListener('click', function() {
+    const campo = q('#editorModeloTexto');
+    const tokens = tokensCorpo();
+    const proxima = tokens.length
+      ? Math.max.apply(null, tokens.map(Number)) + 1 : 1;
+    const insercao = '{{' + proxima + '}}';
+    const ini = campo.selectionStart != null ? campo.selectionStart
+      : campo.value.length;
+    const fim = campo.selectionEnd != null ? campo.selectionEnd : ini;
+    campo.value = campo.value.slice(0, ini) + insercao +
+      campo.value.slice(fim);
+    estado.texto = campo.value;
+    campo.focus();
+    try {
+      campo.setSelectionRange(ini + insercao.length,
+        ini + insercao.length);
+    } catch (e) {}
+    atualizarPrevia();
+  });
+  q('#editorModeloRodape').addEventListener('input', function(e) {
+    estado.rodape = e.target.value; atualizarPrevia();
+  });
+  function adicionarBotao(tipo, textoPadrao) {
+    estado.botoes.push({ tipo: tipo, texto: textoPadrao || '',
+      telefone: '', url: '', exemploUrl: '' });
+    desenharBotoes(); atualizarPrevia();
+    const campos = qa('[data-botao-texto]');
+    const ultimo = campos[campos.length - 1];
+    if (ultimo) ultimo.focus();
+  }
+  q('[data-editor-modelo-add-resposta]').addEventListener('click',
+    function() { adicionarBotao('resposta', ''); });
+  q('[data-editor-modelo-add-ligar]').addEventListener('click',
+    function() { adicionarBotao('ligar', 'Ligar agora'); });
+  q('[data-editor-modelo-add-site]').addEventListener('click',
+    function() { adicionarBotao('site', 'Ver site'); });
+  escolherCategoria(estado.categoria);
+  desenharCabecalho();
+  desenharBotoes();
+  atualizarPrevia();
+  function validar() {
+    const nome = estado.nome.trim();
+    if (nome && !/^[a-z0-9_]{1,512}$/.test(nome))
+      return 'Nome do modelo: só letras minúsculas, números e _ (sem espaço nem acento). Ex.: material_mooca_1';
+    if (!nome && !opcoes.nomeOpcional)
+      return 'Dá um nome pro modelo (só letras minúsculas, números e _).';
+    if (estado.cabTipo === 'texto') {
+      if (!estado.cabTexto.trim())
+        return 'Escreve o texto do cabeçalho ou escolhe sem cabeçalho.';
+      if (estado.cabTexto.length > 60)
+        return 'Cabeçalho passou de 60 letras (limite da Meta).';
+      const tokensCab = estado.cabTexto.match(/\\{\\{([0-9]+)\\}\\}/g) || [];
+      if (tokensCab.length > 1 ||
+          (tokensCab.length && tokensCab[0] !== '{{1}}'))
+        return 'Cabeçalho de texto aceita no máximo uma variável, a {{1}}.';
+      if (tokensCab.length && !estado.cabExemplo.trim())
+        return 'Preenche o exemplo da variável {{1}} do cabeçalho.';
+    } else if (TIPOS_MIDIA[estado.cabTipo]) {
+      if (estado.midia && estado.midia.subindo)
+        return 'Espera o arquivo de exemplo terminar de subir.';
+      if (!estado.midia || !estado.midia.midiaExemploId)
+        return 'Escolhe o arquivo de exemplo do cabeçalho pra Meta aprovar.';
+    }
+    if (!estado.texto.trim()) return 'Escreve o corpo do modelo primeiro.';
+    if (estado.texto.length > 1024)
+      return 'Corpo passou de 1024 letras (limite da Meta).';
+    const tokens = tokensCorpo();
+    for (let i = 0; i < tokens.length; i++) {
+      if (Number(tokens[i]) !== i + 1)
+        return 'As variáveis precisam ir em ordem: {{1}}, {{2}}, {{3}}... sem pular número.';
+      if (!String(estado.valores['body:' + tokens[i]] || '').trim())
+        return 'Falta preencher o exemplo da variável {{' + tokens[i] +
+          '}} no campinho da prévia.';
+    }
+    if (/^\\{\\{\\d+\\}\\}/.test(estado.texto.trim()) ||
+        /\\{\\{\\d+\\}\\}$/.test(estado.texto.trim()))
+      return 'O corpo não pode começar nem terminar com variável. Põe uma palavrinha antes/depois.';
+    if (/\\{\\{\\d+\\}\\}\\s*\\{\\{\\d+\\}\\}/.test(estado.texto))
+      return 'Não põe duas variáveis coladas. Separa com um texto no meio.';
+    if (estado.rodape.length > 60)
+      return 'Rodapé passou de 60 letras (limite da Meta).';
+    if (/\\{\\{/.test(estado.rodape))
+      return 'Rodapé não aceita variável. Tira o {{...}} do rodapé.';
+    const c = contagemBotoes();
+    if (estado.botoes.length > 10)
+      return 'Modelo aceita no máximo 10 botões no total.';
+    if (c.site > 2) return 'No máximo 2 botões de visitar site.';
+    if (c.ligar > 1) return 'No máximo 1 botão de ligar.';
+    const rotulos = {};
+    for (let i = 0; i < estado.botoes.length; i++) {
+      const b = estado.botoes[i];
+      if (!b.texto.trim())
+        return 'Botão ' + (i + 1) + ' está sem texto.';
+      if (b.texto.length > 25)
+        return 'Botão "' + b.texto.slice(0, 30) + '" passou de 25 letras (limite da Meta).';
+      if (rotulos[b.texto.trim().toLowerCase()])
+        return 'Botão repetido: "' + b.texto.trim() + '".';
+      rotulos[b.texto.trim().toLowerCase()] = true;
+      if (b.tipo === 'ligar' &&
+          b.telefone.replace(/\\D/g, '').length < 10)
+        return 'Botão de ligar "' + b.texto + '": escreve um telefone válido com DDD.';
+      if (b.tipo === 'site') {
+        if (!/^https:\\/\\//i.test(b.url.trim()))
+          return 'Botão de site "' + b.texto + '": cola um endereço https completo.';
+        if (/\\{\\{/.test(b.url) && !/\\{\\{1\\}\\}$/.test(b.url.trim()))
+          return 'A variável {{1}} do botão de site vai no final do endereço.';
+        if (/\\{\\{1\\}\\}$/.test(b.url.trim()) && !b.exemploUrl.trim())
+          return 'Preenche o exemplo da parte variável do link do botão "' + b.texto + '".';
+      }
+    }
+    const indicesResp = estado.botoes
+      .map(function(b, i) { return b.tipo === 'resposta' ? i : -1; })
+      .filter(function(i) { return i >= 0; });
+    if (indicesResp.length && indicesResp.length < estado.botoes.length &&
+        indicesResp[indicesResp.length - 1] - indicesResp[0] + 1 !==
+          indicesResp.length)
+      return 'Botões de resposta rápida precisam ficar juntos, todos no começo ou todos no fim (regra da Meta). Reordena com as setinhas.';
+    return '';
+  }
+  return {
+    estado: estado,
+    mostrarErro: mostrarErro,
+    validar: function() {
+      const erro = validar();
+      mostrarErro(erro);
+      return erro;
+    },
+    dados: function() {
+      const valores = {};
+      tokensCorpo().forEach(function(t) {
+        valores['body:' + t] = String(estado.valores['body:' + t] || '')
+          .trim();
+      });
+      if (estado.cabTipo === 'texto' && estado.cabExemplo.trim())
+        valores['header:1'] = estado.cabExemplo.trim();
+      estado.botoes.forEach(function(b, i) {
+        if (b.tipo === 'site' && b.exemploUrl.trim())
+          valores['button:' + i + ':1'] = b.exemploUrl.trim();
+      });
+      return {
+        nome: estado.nome.trim() || undefined,
+        categoria: estado.categoria,
+        idioma: 'pt_BR',
+        cabecalho: { tipo: estado.cabTipo,
+          texto: estado.cabTipo === 'texto' ? estado.cabTexto.trim() : '',
+          exemplo: estado.cabTipo === 'texto'
+            ? estado.cabExemplo.trim() : '',
+          midiaExemploId: estado.midia && TIPOS_MIDIA[estado.cabTipo]
+            ? estado.midia.midiaExemploId : '' },
+        texto: estado.texto.trim(),
+        variaveis: valores,
+        rodape: estado.rodape.trim(),
+        botoes: estado.botoes.map(function(b) {
+          return { tipo: b.tipo, texto: b.texto.trim(),
+            telefone: b.telefone.trim(), url: b.url.trim(),
+            exemploUrl: b.exemploUrl.trim() };
+        })
+      };
+    },
+    destruir: function() {
+      if (estado.midia && estado.midia.url)
+        URL.revokeObjectURL(estado.midia.url);
+    }
+  };
+}
+window.criarEditorModeloFacebook = criarEditorModeloFacebook;
 function textoPreviaModelo(m,valores){if(!m)return '';valores=valores||{};
 const c=componentesModelo(m);let saida='';
 if(c.cab&&c.cab.text)saida+=substituirTextoModelo(c.cab.text,valores,'header')+'\\n\\n';
@@ -23106,26 +24476,44 @@ html+='<label>'+esc(v.rotulo)+'</label><div class="campoMidiaModelo">'+
 '<details class="linkMidiaModelo"><summary>ou colar o link da mídia</summary>'+
 '<input id="'+prefixo+'LinkMidia" placeholder="https://..." value="'+esc(est&&est.link?est.link:'')+'" oninput="linkMidiaModelo(\\''+prefixo+'\\',this.value)"></details>'+
 '</div>'});
-let previa='';
+/* Previa do modelo escolhido = bolha WhatsApp (componente unico):
+   midia do cabecalho no topo, cabecalho de texto em destaque, corpo
+   com campinhos dentro, rodape discreto e botoes embaixo da bolha. */
+const varMidiaPrevia=vars.find(function(v){return v.chave==='header:midia'});
+let previa='<div class="previaWhatsFundo"><div class="previaWhatsTitulo">👀 Prévia — como o cliente vai ver (preenche nos campinhos)</div><div class="previaWhats"><div class="previaWhatsBolha">';
+if(varMidiaPrevia){const estIni=midiaModeloEscolhida[prefixo];
+previa+='<div id="'+prefixo+'PreviaCabMidia">'+previaWhatsMidiaHtml({tipo:varMidiaPrevia.tipo,url:estIni&&varMidiaPrevia.tipo==='image'?(estIni.url||estIni.link||''):'' ,nome:estIni?estIni.nome||'':''})+'</div>'}
 if(c.cab&&c.cab.text)previa+='<div class="cabecalhoModeloPrevia">'+textoComCampos(c.cab.text,function(t){return 'header:'+t})+'</div>';
-if(c.corpo&&c.corpo.text)previa+=textoComCampos(c.corpo.text,function(t){return 'body:'+t});
-if(!previa&&m.texto)previa=textoComCampos(m.texto,function(t){return 'body:'+t});
+let corpoPrevia='';
+if(c.corpo&&c.corpo.text)corpoPrevia=textoComCampos(c.corpo.text,function(t){return 'body:'+t});
+if(!corpoPrevia&&m.texto)corpoPrevia=textoComCampos(m.texto,function(t){return 'body:'+t});
+previa+=corpoPrevia;
 if(c.rodape&&c.rodape.text)previa+='<div class="rodapeModeloPrevia">'+textoComCampos(c.rodape.text,function(t){return 'body:'+t})+'</div>';
+previa+='<span class="previaWhatsHora">agora ✓✓</span></div>';
 const botoes=(c.botoes&&c.botoes.buttons)||[];
 if(botoes.length){let botoesHtml='';
 botoes.forEach(function(b,i){const tb=String(b.type||'').toUpperCase();let extra='';
 if(tb==='URL'){const url=b.url||'';
-if(tokensTextoModelo(url).length)extra='<div class="linkBotaoModelo">'+textoComCampos(url,function(t){return 'button:'+i+':'+t})+'</div>'}
+extra='<span class="subBotao">'+(tokensTextoModelo(url).length?textoComCampos(url,function(t){return 'button:'+i+':'+t}):esc(url))+'</span>'}
+else if(tb==='PHONE_NUMBER'){extra='<span class="subBotao">'+esc(b.phone_number||'')+'</span>'}
 else if(tb==='COPY_CODE'){const v=porChave['button:'+i+':codigo'];
-if(v)extra='<div class="linkBotaoModelo">'+campoInline(v)+'</div>'}
-botoesHtml+='<div class="botaoModeloPrevia">[ '+textoComCampos(b.text||'',function(t){return 'body:'+t})+' ]'+extra+'</div>'});
-previa+='<div class="botoesModeloPrevia">'+botoesHtml+'</div>'}
+if(v)extra='<span class="subBotao">'+campoInline(v)+'</span>'}
+botoesHtml+='<div class="previaWhatsBotao">'+iconeBotaoModeloPrevia(tb)+' '+textoComCampos(b.text||'',function(t){return 'body:'+t})+extra+'</div>'});
+previa+='<div class="previaWhatsBotoes botoesModeloPrevia">'+botoesHtml+'</div>'}
+previa+='</div></div>';
 html+='<div class="previaVariaveis modeloInline" id="'+prefixo+'Previa" data-inline="1">'+previa+'</div>';
 const naoMostradas=vars.filter(function(v){return v.chave!=='header:midia'&&!ocorrencias[v.chave]});
 if(naoMostradas.length){let extras='';
 naoMostradas.forEach(function(v){extras+='<label>'+esc(v.rotulo)+'</label>'+campoInline(v)});
 html+='<div class="extrasModelo">'+extras+'</div>'}
 return html}
+function atualizarMidiaCabecalhoPrevia(prefixo){
+const alvo=document.getElementById(prefixo+'PreviaCabMidia');if(!alvo)return;
+const modelo=prefixo==='varModelo'?modeloObj:prefixo==='varCampanha'?modeloCampanhaObj:prefixo==='varLote'?window.modeloLoteObj:modeloDisparoObj;
+const varMidia=modelo?variaveisDoModelo(modelo).find(function(v){return v.chave==='header:midia'}):null;
+if(!varMidia){alvo.innerHTML='';return}
+const est=midiaModeloEscolhida[prefixo];
+alvo.innerHTML=previaWhatsMidiaHtml({tipo:varMidia.tipo,url:est&&varMidia.tipo==='image'?(est.url||est.link||''):'',nome:est?est.nome||'':''})}
 function atualizarCaixaMidia(prefixo){
 const est=midiaModeloEscolhida[prefixo];
 const oculto=document.querySelector('input[data-modelo-campo="'+prefixo+'"][data-chave="header:midia"]');
@@ -23134,6 +24522,7 @@ if(oculto)oculto.value=est&&est.id?'id:'+est.id:(est&&est.link?est.link:'');
 if(ocultoNome)ocultoNome.value=est?est.nome||'':'';
 const acoes=document.getElementById(prefixo+'AcoesMidia');
 if(acoes)acoes.style.display=est&&(est.id||est.link)?'flex':'none';
+atualizarMidiaCabecalhoPrevia(prefixo);
 if(prefixo==='varModelo')atualizarPreviaModelo();else if(prefixo==='varCampanha')atualizarPreviaCampanha();else if(prefixo==='varLote'){if(typeof window.atualizarPreviaLote==='function')window.atualizarPreviaLote()}else atualizarPreviaDisparo()}
 async function selecionarMidiaModelo(input,prefixo,tipo){
 const arq=input.files&&input.files[0];input.value='';if(!arq)return;
@@ -23190,14 +24579,16 @@ const status=document.getElementById(prefixo+'StatusMidia');
 if(status)status.textContent=valor.trim()?'✅ Link da mídia preenchido':'Toca no botão e escolhe do seu aparelho';
 atualizarCaixaMidia(prefixo)}
 function atualizarPreviaModelo(){if(!modeloObj)return;const el=document.getElementById('varModeloPrevia');
+atualizarMidiaCabecalhoPrevia('varModelo');
 if(el&&el.dataset.inline){el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);return}
-if(el)el.textContent=textoPreviaModelo(modeloObj,coletarValoresModelo('varModelo'))}
+if(el)el.innerHTML=previaWhatsFundoHtml(previaModeloAprovadoHtml(modeloObj,coletarValoresModelo('varModelo')),null)}
 function atualizarPreviaDisparo(){if(!modeloDisparoObj)return;const valores=coletarValoresModelo('varDisparo');
 const el=document.getElementById('varDisparoPrevia');
+atualizarMidiaCabecalhoPrevia('varDisparo');
 if(el&&el.dataset.inline)el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);
-else if(el)el.textContent=textoPreviaModelo(modeloDisparoObj,valores);
+else if(el)el.innerHTML=previaWhatsFundoHtml(previaModeloAprovadoHtml(modeloDisparoObj,valores),null);
 const caixa=document.getElementById('previaModeloDisparo');
-if(caixa&&caixa.style.display!=='none')caixa.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(modeloDisparoObj.nome)+'</div>'+esc(textoPreviaModelo(modeloDisparoObj,valores))}
+if(caixa&&caixa.style.display!=='none')caixa.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(modeloDisparoObj.nome)+'</div>'+previaWhatsFundoHtml(previaModeloAprovadoHtml(modeloDisparoObj,valores),null)}
 function renderizarVariaveisModelo(){modeloNovoAberto=false;const caixa=document.getElementById('caixaVariaveisModelo');if(!caixa)return;
 if(!modeloObj){caixa.style.display='none';caixa.innerHTML='';return}
 caixa.innerHTML=camposVariaveisHtml(modeloObj,'varModelo',false);caixa.style.display='block';atualizarPreviaModelo();
@@ -23208,11 +24599,11 @@ caixa.innerHTML=camposVariaveisHtml(modeloDisparoObj,'varDisparo',true);caixa.st
 if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');
 const valores=modeloObj&&modeloObj.nome===m.nome?coletarValoresModelo('varModelo'):{};
-c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(textoPreviaModelo(m,valores));c.style.display='block'}
+c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+previaWhatsFundoHtml(previaModeloAprovadoHtml(m,valores),null);c.style.display='block'}
 function esconderPrevia(){document.getElementById('previaModelo').style.display='none'}
 function mostrarPreviaDisparo(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModeloDisparo');if(!c)return;
 const valores=modeloDisparoObj&&modeloDisparoObj.nome===m.nome?coletarValoresModelo('varDisparo'):{};
-c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+esc(textoPreviaModelo(m,valores));c.style.display='block'}
+c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+previaWhatsFundoHtml(previaModeloAprovadoHtml(m,valores),null);c.style.display='block'}
 function escolherModelo(i){const m=modelosLista[i];if(!m)return;modeloEscolhido=m.nome;modeloObj=m;modeloConversaTel=atual;
 document.getElementById('modeloBtn').textContent=m.nome+' ▾';
 document.getElementById('listaModelos').classList.remove('aberta');esconderPrevia();renderizarVariaveisModelo()}
@@ -24126,8 +25517,8 @@ function avisoEmbaixo(msg){
    Escreve o modelo, escolhe Utilidade ou Marketing, toca Aprovar:
    o painel cria na Meta e envia sozinho pra esse cliente quando a
    Meta aprovar. Status fica na conversa, com cancelar a espera. */
-var modeloNovoAberto=false,modeloNovoTel='',modeloNovoCategoria='UTILITY',modeloNovoEnviando=false;
-var modeloNovoValores={},modeloNovoStatusTel='',modeloNovoTimer=null;
+var modeloNovoAberto=false,modeloNovoTel='',modeloNovoEnviando=false;
+var modeloNovoEditor=null,modeloNovoStatusTel='',modeloNovoTimer=null;
 function abrirModeloNovo(){
 const telefone=String(((typeof atual!=='undefined'&&atual)?atual:'')||'').replace(/[^0-9]/g,'');
 if(!telefone)return avisoEmbaixo('Abre uma conversa primeiro.');
@@ -24138,79 +25529,42 @@ const btnModelo=document.getElementById('modeloBtn');if(btnModelo)btnModelo.text
 const lista=document.getElementById('listaModelos');if(lista)lista.classList.remove('aberta');
 try{esconderPrevia()}catch(e){}
 renderizarModeloNovo();
-const texto=document.getElementById('modeloNovoTexto');if(texto)texto.focus()}
-function fecharModeloNovo(){modeloNovoAberto=false;modeloNovoTel='';modeloNovoValores={};
+const texto=document.getElementById('editorModeloTexto');if(texto)texto.focus()}
+function fecharModeloNovo(){modeloNovoAberto=false;modeloNovoTel='';
+if(modeloNovoEditor){modeloNovoEditor.destruir();modeloNovoEditor=null}
 const caixa=document.getElementById('caixaVariaveisModelo');
 if(caixa&&!modeloObj){caixa.style.display='none';caixa.innerHTML=''}}
-function tokensModeloNovo(texto){const achados=[];const re=/\{\{([0-9]+)\}\}/g;let m;
-while((m=re.exec(String(texto||'')))!==null)if(achados.indexOf(m[1])===-1)achados.push(m[1]);
-achados.sort(function(a,b){return Number(a)-Number(b)});return achados}
-function coletarValoresModeloNovo(){
-document.querySelectorAll('input[data-modelo-novo-campo]').forEach(function(el){
-modeloNovoValores[el.dataset.chave]=el.value});
-return modeloNovoValores}
-function previaModeloNovoHtml(texto){
-return esc(texto).replace(/\{\{([0-9]+)\}\}/g,function(inteiro,token){
-const chave='body:'+token;
-let valor=modeloNovoValores[chave];
-if(valor===undefined&&token==='1')valor=nomeClienteAtual();
-return '<input class="campoInlineModelo" data-modelo-novo-campo="1" data-chave="'+chave+'" aria-label="Variável {{'+token+'}}" title="Variável {{'+token+'}}" value="'+esc(valor||'')+'" placeholder="preenche aqui" maxlength="1000" oninput="modeloNovoValores[this.dataset.chave]=this.value;ajustarCampoInlineModelo(this)">'})}
-function atualizarPreviaModeloNovo(){
-coletarValoresModeloNovo();
-const textoEl=document.getElementById('modeloNovoTexto');
-const previa=document.getElementById('modeloNovoPrevia');
-if(!textoEl||!previa)return;
-const texto=textoEl.value;
-previa.innerHTML=texto.trim()?previaModeloNovoHtml(texto):'<span style="color:#667781">A prévia aparece aqui, com campinho pra preencher cada variável.</span>';
-previa.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo)}
-function escolherCategoriaModeloNovo(categoria){
-modeloNovoCategoria=categoria;
-['UTILITY','MARKETING'].forEach(function(c){
-const b=document.getElementById('modeloNovoCat'+c);
-if(b){b.classList.toggle('ativa',c===categoria);b.setAttribute('aria-pressed',c===categoria?'true':'false')}})}
 function renderizarModeloNovo(){
 const caixa=document.getElementById('caixaVariaveisModelo');if(!caixa)return;
-const textoAntes=(document.getElementById('modeloNovoTexto')||{}).value||'';
-caixa.innerHTML='<div class="tituloVariaveis"><button type="button" class="fecharAreaModelo" onclick="fecharModeloNovo()" aria-label="Fechar modelo novo" title="Fechar modelo novo">✕</button>📝 Modelo novo pra essa conversa</div>'+
-'<label for="modeloNovoTexto">Texto do modelo (usa {{1}}, {{2}} pras variáveis)</label>'+
-'<textarea id="modeloNovoTexto" rows="3" maxlength="1024" placeholder="Ex.: Olá {{1}}, seu apartamento na Mooca está reservado. Posso te ligar hoje?" oninput="atualizarPreviaModeloNovo()">'+esc(textoAntes)+'</textarea>'+
-'<div class="previaVariaveis modeloInline" id="modeloNovoPrevia" data-inline="1"></div>'+
-'<div class="modeloNovoCategorias" role="group" aria-label="Categoria do modelo">'+
-'<button type="button" id="modeloNovoCatUTILITY" onclick="escolherCategoriaModeloNovo(\\'UTILITY\\')">Utilidade</button>'+
-'<button type="button" id="modeloNovoCatMARKETING" onclick="escolherCategoriaModeloNovo(\\'MARKETING\\')">Marketing</button></div>'+
-'<div class="modeloNovoAviso">Quem aprova é a Meta, e ela pode trocar a categoria na análise. Assim que aprovar, envio sozinho só pra esse cliente.</div>'+
+if(modeloNovoEditor){modeloNovoEditor.destruir();modeloNovoEditor=null}
+caixa.innerHTML='<div class="tituloVariaveis"><button type="button" class="fecharAreaModelo" onclick="fecharModeloNovo()" aria-label="Fechar modelo novo" title="Fechar modelo novo">✕</button>📝 Modelo novo pra essa conversa — igual ao Facebook</div>'+
+'<div id="editorModeloNovoConversa"></div>'+
+'<div class="modeloNovoAviso">Quem aprova é a Meta, e ela pode trocar a categoria na análise. Assim que aprovar, envio sozinho só pra esse cliente, uma vez só.</div>'+
 '<button type="button" id="btnAprovarModeloNovo" onclick="aprovarModeloNovo()">Aprovar</button>';
 caixa.style.display='block';
-escolherCategoriaModeloNovo(modeloNovoCategoria);
-atualizarPreviaModeloNovo();
+modeloNovoEditor=criarEditorModeloFacebook(
+document.getElementById('editorModeloNovoConversa'),
+{nomeOpcional:true,nomeCliente:function(){return nomeClienteAtual()}});
 caixa.scrollTop=0;if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 async function aprovarModeloNovo(){
-if(modeloNovoEnviando)return;
+if(modeloNovoEnviando||!modeloNovoEditor)return;
 const telefone=modeloNovoTel||String(((typeof atual!=='undefined'&&atual)?atual:'')||'').replace(/[^0-9]/g,'');
-const textoEl=document.getElementById('modeloNovoTexto');
-const texto=textoEl?textoEl.value.trim():'';
 if(!telefone)return avisoEmbaixo('Abre uma conversa primeiro.');
-if(!texto)return avisoEmbaixo('Escreve o texto do modelo primeiro.');
-coletarValoresModeloNovo();
-const tokens=tokensModeloNovo(texto);
-for(let i=0;i<tokens.length;i++){
-if(Number(tokens[i])!==i+1)return avisoEmbaixo('As variáveis precisam ir em ordem: {{1}}, {{2}}, {{3}}... sem pular número.');
-if(!String(modeloNovoValores['body:'+tokens[i]]||'').trim()){
-const campo=document.querySelector('input[data-modelo-novo-campo][data-chave="body:'+tokens[i]+'"]');
-if(campo)campo.focus();
-return avisoEmbaixo('Falta preencher a variável {{'+tokens[i]+'}} no campinho da prévia.')}}
+const erroValidacao=modeloNovoEditor.validar();
+if(erroValidacao)return avisoEmbaixo(erroValidacao);
 modeloNovoEnviando=true;
 const btn=document.getElementById('btnAprovarModeloNovo');
 if(btn){btn.disabled=true;btn.textContent='Mandando pra Meta...'}
 try{
+const dados=modeloNovoEditor.dados();dados.telefone=telefone;
 const r=await fetch('/api/modelo-novo',{method:'POST',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({telefone:telefone,texto:texto,categoria:modeloNovoCategoria,variaveis:modeloNovoValores})});
+body:JSON.stringify(dados)});
 const d=await r.json().catch(function(){return{}});
 if(!r.ok||d.erro)throw new Error(d.erro||'Não consegui criar o modelo agora.');
 fecharModeloNovo();
 avisoEmbaixo(d.aviso||'Modelo mandado pra Meta. Assim que aprovar, envio sozinho pra esse cliente.');
 carregarStatusModeloNovo(telefone);
-}catch(e){avisoEmbaixo(e.message)}
+}catch(e){modeloNovoEditor.mostrarErro(e.message);avisoEmbaixo(e.message)}
 finally{modeloNovoEnviando=false;
 if(btn){btn.disabled=false;btn.textContent='Aprovar'}}}
 function rotuloCategoriaModeloNovo(categoria){return categoria==='MARKETING'?'Marketing':'Utilidade'}
@@ -24247,11 +25601,11 @@ const categoria=rotuloCategoriaModeloNovo(item.categoriaMeta||item.categoria);
 const trocou=item.categoriaMeta&&item.categoriaMeta!==item.categoria;
 let html='';
 if(item.status==='criando'||item.status==='aguardando'||item.status==='enviando'){
-html='<span>⏳ Modelo novo ('+categoria+') '+(item.status==='enviando'?'aprovado, enviando...':'aguardando aprovação da Meta. Assim que aprovar, envio sozinho pra esse cliente.')+(trocou?' A Meta trocou a categoria pra '+categoria+'.':'')+'</span>'+
+html='<span>⏳ Modelo novo "'+esc(item.nomeModelo||'')+'" ('+categoria+') '+(item.status==='enviando'?'aprovado, enviando...':'aguardando aprovação da Meta. Assim que aprovar, envio sozinho pra esse cliente.')+(trocou?' A Meta trocou a categoria pra '+categoria+'.':'')+'</span>'+
 (item.status==='enviando'?'':'<button type="button" onclick="cancelarModeloNovo(\\''+esc(item.id)+'\\')">Cancelar espera</button>');
 }else if(item.status==='enviado'){
 if(Date.now()-(item.atualizadoEm||0)>24*60*60*1000){el.style.display='none';el.innerHTML='';return}
-html='<span>✅ Modelo novo ('+categoria+') aprovado e enviado pra esse cliente.</span>'+
+html='<span>✅ Modelo novo "'+esc(item.nomeModelo||'')+'" ('+categoria+') aprovado e enviado pra esse cliente.</span>'+
 '<button type="button" onclick="dispensarStatusModeloNovo(\\''+esc(item.id)+'\\',\\''+esc(item.status)+'\\')" aria-label="Fechar aviso">✕</button>';
 }else if(item.status==='recusado'||item.status==='erro-envio'||item.status==='incerto'){
 html='<span>⚠️ '+esc(item.erro||'O modelo novo não foi enviado.')+'</span>'+
@@ -24543,6 +25897,7 @@ const naoSalvos=[];
 try{const campoAtual=document.getElementById('texto');if(campoAtual&&campoAtual.value.trim())naoSalvos.push('mensagem digitada');}catch(e){}
 try{if(typeof fichaSuja!=='undefined'&&fichaSuja)naoSalvos.push('ficha do cliente sem salvar');}catch(e){}
 try{if(document.querySelector('#caixaVariaveisModelo input[data-modelo-campo]')&&modeloEscolhido)naoSalvos.push('modelo preenchido');}catch(e){}
+try{const mn=document.querySelector('#editorModeloNovoConversa textarea');if(mn&&mn.value.trim())naoSalvos.push('modelo novo em montagem');}catch(e){}
 try{const tarefaModal=document.getElementById('tarefaFechar');const modalFecharAberto=document.getElementById('modalFechar');if(modalFecharAberto&&modalFecharAberto.style.display==='flex'&&tarefaModal&&tarefaModal.value.trim())naoSalvos.push('tarefa do fechar conversa');}catch(e){}
 try{document.querySelectorAll('#telaConfiguracoes input,#telaConfiguracoes textarea').forEach(function(campo){if(campo.type!=='checkbox'&&campo.type!=='file'&&campo.value&&campo.value!==campo.defaultValue&&naoSalvos.indexOf('configuração digitada')===-1)naoSalvos.push('configuração digitada')})}catch(e){}
 if(naoSalvos.length&&!confirm('Tem coisa não salva aqui: '+naoSalvos.join(', ')+'. Atualizar agora pode perder. Atualizar mesmo assim?'))return;
@@ -26105,6 +27460,7 @@ async function carregarAssinatura() {
     versaoAssinaturaAtual = d.versaoAssinatura || null;
     if (ligada) ligada.checked = d.ligada !== false;
     if (nomeEl && d.nome) nomeEl.value = d.nome;
+    window.__assinaturaPainel = { ligada: d.ligada !== false, nome: d.nome || '', carregada: true };
     atualizarPreviaAssinatura();
     if (d.erroCarga) {
       const f = document.getElementById('assinaturaFeedback');
@@ -26136,6 +27492,7 @@ async function salvarAssinatura() {
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao salvar');
     versaoAssinaturaAtual = d.versaoAssinatura || versaoAssinaturaAtual;
+    window.__assinaturaPainel = { ligada: d.ligada !== false, nome: d.nome || nomeEnviadoAssinatura, carregada: true };
     if (f) {
       f.textContent = (d.ligada ? '✍️ Assinatura ligada: ' + d.nome + ':' : '⏸️ Assinatura desligada.') +
         (d.semBanco ? ' (sem banco: vale até o servidor reiniciar)' : '');
@@ -26468,7 +27825,7 @@ function mostrarPreviaCampanha(i) {
   const m = modelosLista[i]; if (!m) return;
   const c = document.getElementById('previaModeloCampanha');
   const valores = modeloCampanhaObj && modeloCampanhaObj.nome === m.nome ? coletarValoresModelo('varCampanha') : {};
-  c.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + esc(textoPreviaModelo(m, valores));
+  c.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(m.nome) + '</div>' + previaWhatsFundoHtml(previaModeloAprovadoHtml(m, valores), null);
   c.style.display = 'block';
 }
 function escolherModeloCampanha(i) {
@@ -26488,12 +27845,13 @@ function atualizarPreviaCampanha() {
   if (!modeloCampanhaObj) return;
   const valores = coletarValoresModelo('varCampanha');
   const el = document.getElementById('varCampanhaPrevia');
+  atualizarMidiaCabecalhoPrevia('varCampanha');
   if (el && el.dataset.inline) el.querySelectorAll('.campoInlineModelo').forEach(ajustarCampoInlineModelo);
-  else if (el) el.textContent = textoPreviaModelo(modeloCampanhaObj, valores);
+  else if (el) el.innerHTML = previaWhatsFundoHtml(previaModeloAprovadoHtml(modeloCampanhaObj, valores), null);
   const caixa = document.getElementById('previaModeloCampanha');
   if (caixa && caixa.style.display !== 'none')
     caixa.innerHTML = '<div class="previaTitulo">👀 Prévia: ' + esc(modeloCampanhaObj.nome) + '</div>' +
-      esc(textoPreviaModelo(modeloCampanhaObj, valores));
+      previaWhatsFundoHtml(previaModeloAprovadoHtml(modeloCampanhaObj, valores), null);
 }
 function valorPublicoCampanha() {
   const tipo = document.getElementById('campanhaPublicoTipo').value;
