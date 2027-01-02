@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-melhorias-235-1';
+const VERSAO_PAINEL = '2027-01-02-rapidas-imagens-236-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -3036,6 +3036,12 @@ function garantirTabelaModelosNovos() {
       'meta_id TEXT, erro TEXT, operador TEXT, wamid TEXT, ' +
       'criado_em BIGINT, atualizado_em BIGINT, proxima_conferencia BIGINT, ' +
       'tentativas INT)')
+      .then(() => banco.query(
+        'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS origem TEXT'))
+      .then(() => banco.query(
+        'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS componentes TEXT'))
+      .then(() => banco.query(
+        'ALTER TABLE modelos_novos_fila ADD COLUMN IF NOT EXISTS resposta_rapida_id TEXT'))
       .then(() => true)
       .catch(e => { promessaTabelaModelosNovos = null; throw e; });
   }
@@ -3090,7 +3096,7 @@ async function atualizarModeloNovoFila(id, campos) {
     ', atualizado_em=$' + (chaves.length + 2) + ' WHERE id=$1',
     [id, ...chaves.map(c => campos[c]), Date.now()]);
 }
-async function criarModeloNaMeta(nomeModelo, categoria, texto, tokens, variaveis) {
+async function criarModeloNaMeta(nomeModelo, categoria, texto, tokens, variaveis, componentesProntos) {
   if (!process.env.WABA_ID)
     throw new Error('Não consegui criar o modelo: falta o WABA_ID no Render.');
   if (!WHATSAPP_TOKEN)
@@ -3098,13 +3104,15 @@ async function criarModeloNaMeta(nomeModelo, categoria, texto, tokens, variaveis
   const componente = { type: 'BODY', text: texto };
   if (tokens.length)
     componente.example = { body_text: [tokens.map(t => variaveis['body:' + t])] };
+  const componentes = Array.isArray(componentesProntos) &&
+    componentesProntos.length ? componentesProntos : [componente];
   const r = await fetchMeta('https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
     '/message_templates', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + WHATSAPP_TOKEN, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: nomeModelo, language: 'pt_BR', category: categoria,
-      allow_category_change: true, components: [componente]
+      allow_category_change: true, components: componentes
     })
   }, 30000);
   const dados = await r.json().catch(() => ({}));
@@ -3250,7 +3258,18 @@ async function conferirModelosNovos(forcarId) {
           await atualizarModeloNovoFila(item.id,
             { categoria_meta: categoriaMeta, meta_id: dados.id || item.meta_id });
           item.categoria_meta = categoriaMeta;
-          await enviarModeloNovoAprovado(item);
+          if (item.origem === 'resposta-rapida') {
+            // Modelo de biblioteca: aprovar NAO envia pra ninguem.
+            // Fica disponivel na lista de modelos pra ele usar fora
+            // da janela de 24h, confirmando na hora do envio.
+            await atualizarModeloNovoFila(item.id,
+              { status: 'aprovado', erro: null });
+            try { cacheModelos.ts = 0; } catch (e) {}
+            console.log('modelo de resposta rapida aprovado (sem envio)',
+              item.nome_modelo);
+          } else {
+            await enviarModeloNovoAprovado(item);
+          }
         } else if (['REJECTED', 'DISABLED', 'DELETED'].includes(statusMeta)) {
           const motivo = dados.rejected_reason && dados.rejected_reason !== 'NONE'
             ? ' Motivo da Meta: ' + dados.rejected_reason + '.' : '';
@@ -3292,6 +3311,8 @@ function itemModeloNovoPublico(item) {
     id: item.id, telefone: item.telefone, nomeModelo: item.nome_modelo,
     categoria: item.categoria, categoriaMeta: item.categoria_meta || null,
     texto: item.texto, status: item.status, erro: item.erro || null,
+    origem: item.origem || null,
+    respostaRapidaId: item.resposta_rapida_id || null,
     criadoEm: Number(item.criado_em) || null,
     atualizadoEm: Number(item.atualizado_em) || null
   };
@@ -12712,7 +12733,8 @@ const PK_BACKUP = {
   campanha_destinatarios: 'id', mensagens: 'id',
   biblioteca_audio: 'arquivo', etiquetas_historico: 'id',
   pastas_credito: 'telefone', anuncios_gastos: 'id', modelos_novos_fila: 'id',
-  respostas_rapidas: 'id', visitas_agendadas: 'id',
+  respostas_rapidas: 'id', respostas_rapidas_imagens: 'id',
+  visitas_agendadas: 'id',
   mensagens_agendadas: 'id'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
@@ -16699,6 +16721,7 @@ const PARADA_CONFIG_PADRAO = { ligado: true, horas: 4 };
 let paradaConfigCache = null, paradaConfigCacheTs = 0;
 let paradaConfigMemoria = null;
 const respostasRapidasMemoria = new Map();
+const respostasRapidasImagensMemoria = new Map();
 const visitasMemoria = new Map();
 let respostasRapidasSemeadasMemoria = false;
 let promessaTabelasMelhorias = null;
@@ -16707,6 +16730,11 @@ function garantirTabelasMelhorias() {
   if (!promessaTabelasMelhorias) {
     promessaTabelasMelhorias = (async () => {
       await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas (id TEXT PRIMARY KEY, titulo TEXT, texto TEXT, ordem INT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      // Sequencia de blocos (texto/imagem) em JSON; texto antigo fica
+      // como resumo/compatibilidade. Imagens em tabela propria
+      // (base64), entra no backup automatico como qualquer tabela.
+      await banco.query('ALTER TABLE respostas_rapidas ADD COLUMN IF NOT EXISTS blocos TEXT');
+      await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas_imagens (id TEXT PRIMARY KEY, mime TEXT, nome TEXT, tamanho INT, sha256 TEXT, conteudo TEXT, criado_em BIGINT, criado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS visitas_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, quando BIGINT, lembrete_min INT, lembrete_em BIGINT, lembrete_enviado_em BIGINT, status TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS mensagens_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, texto TEXT, quando BIGINT, status TEXT, erro TEXT, criado_em BIGINT, criado_por TEXT, atualizado_em BIGINT, enviado_em BIGINT)');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_agendadas_status_quando_idx ON mensagens_agendadas (status, quando)');
@@ -16814,12 +16842,242 @@ const RESPOSTAS_RAPIDAS_EXEMPLOS = [
   { titulo: 'Endereço', texto: 'Olá {{nome}}! O endereço é ____. Te espero lá, qualquer coisa me chama aqui.' },
   { titulo: 'Agendar visita', texto: 'Olá {{nome}}! Quer agendar uma visita? Tenho horário ____ ou ____. Qual fica melhor pra você?' }
 ];
+const RR_MAX_BLOCOS = 12;
+const RR_MAX_IMAGENS = 8;
+const RR_MAX_TEXTO_BLOCO = 1000;
+const RR_MAX_LEGENDA = 500;
+const RR_MAX_IMAGEM_BYTES = 3 * 1024 * 1024;
+const RR_MAX_IMAGENS_GUARDADAS = 200;
+function blocosRespostaRapida(l) {
+  // Linha antiga (sem blocos): vira um bloco de texto, igual ao uso
+  // aprovado. JSON quebrado nao derruba a lista: volta pro texto.
+  let bruto = null;
+  if (l && Array.isArray(l.blocos)) bruto = l.blocos;
+  else if (l && typeof l.blocos === 'string' && l.blocos.trim()) {
+    try { bruto = JSON.parse(l.blocos); } catch (e) { bruto = null; }
+  }
+  if (Array.isArray(bruto)) {
+    const limpos = [];
+    for (const b of bruto.slice(0, RR_MAX_BLOCOS)) {
+      if (!b || typeof b !== 'object') continue;
+      if (b.tipo === 'imagem' && b.imagemId)
+        limpos.push({ tipo: 'imagem', imagemId: String(b.imagemId),
+          legenda: String(b.legenda || '').slice(0, RR_MAX_LEGENDA) });
+      else if (b.tipo === 'botoes' && Array.isArray(b.botoes) &&
+          b.botoes.length)
+        limpos.push({ tipo: 'botoes',
+          texto: String(b.texto || '').slice(0, 500),
+          cabecalho: String(b.cabecalho || '').slice(0, 60),
+          rodape: String(b.rodape || '').slice(0, 60),
+          botoes: b.botoes.slice(0, 3)
+            .map(t => String(t || '').slice(0, 20)).filter(Boolean) });
+      else if (b.tipo === 'texto' && String(b.texto || '').trim())
+        limpos.push({ tipo: 'texto',
+          texto: String(b.texto).slice(0, RR_MAX_TEXTO_BLOCO) });
+    }
+    if (limpos.length) return limpos;
+  }
+  const texto = String((l && l.texto) || '');
+  return texto.trim() ? [{ tipo: 'texto', texto: texto }] : [];
+}
+function blocoRespostaRapidaPublico(b) {
+  if (b.tipo === 'botoes')
+    return { tipo: 'botoes', texto: b.texto || '',
+      cabecalho: b.cabecalho || '', rodape: b.rodape || '',
+      botoes: (b.botoes || []).slice(0, 3) };
+  if (b.tipo === 'imagem')
+    return { tipo: 'imagem', imagemId: b.imagemId, legenda: b.legenda || '',
+      url: '/api/respostas-rapidas/imagem/' +
+        encodeURIComponent(b.imagemId) };
+  return { tipo: 'texto', texto: b.texto || '' };
+}
 function respostaRapidaPublica(l) {
   if (!l) return null;
+  const blocos = blocosRespostaRapida(l).map(blocoRespostaRapidaPublico);
   return { id: String(l.id), titulo: l.titulo || '', texto: l.texto || '',
+    blocos: blocos,
+    temImagem: blocos.some(b => b.tipo === 'imagem'),
+    temBotoes: blocos.some(b => b.tipo === 'botoes'),
     ordem: Number(l.ordem) || 0,
     criadoEm: Number(l.criado_em) || null,
     atualizadoEm: Number(l.atualizado_em) || null };
+}
+function textoResumoBlocosRR(blocos) {
+  const primeiroTexto = blocos.find(b => b.tipo === 'texto');
+  if (primeiroTexto) return primeiroTexto.texto.slice(0, 1000);
+  const primeiroBotoes = blocos.find(b => b.tipo === 'botoes');
+  if (primeiroBotoes) return String(primeiroBotoes.texto || '')
+    .slice(0, 1000);
+  const primeiraImagem = blocos.find(b => b.tipo === 'imagem');
+  return ('📷 ' + ((primeiraImagem && primeiraImagem.legenda) || 'Imagem'))
+    .slice(0, 1000);
+}
+async function validarBlocosRespostaRapida(bruto) {
+  if (!Array.isArray(bruto) || !bruto.length)
+    throw new Error('Monta a resposta com pelo menos um bloco de texto ou imagem.');
+  if (bruto.length > RR_MAX_BLOCOS)
+    throw new Error('Sequência longa demais: no máximo ' + RR_MAX_BLOCOS +
+      ' blocos por resposta rápida.');
+  const blocos = [];
+  let imagens = 0;
+  for (let i = 0; i < bruto.length; i++) {
+    const b = bruto[i] || {};
+    if (b.tipo === 'texto') {
+      const texto = String(b.texto || '').trim();
+      if (!texto)
+        throw new Error('O bloco ' + (i + 1) + ' de texto está vazio. Escreve o texto ou apaga o bloco.');
+      if (texto.length > RR_MAX_TEXTO_BLOCO)
+        throw new Error('O bloco ' + (i + 1) + ' passou de ' +
+          RR_MAX_TEXTO_BLOCO + ' letras. Encurta ou divide em dois blocos.');
+      blocos.push({ tipo: 'texto', texto: texto });
+    } else if (b.tipo === 'imagem') {
+      imagens++;
+      const imagemId = String(b.imagemId || '').trim();
+      const legenda = String(b.legenda || '').trim();
+      if (!/^[A-Za-z0-9_-]{4,80}$/.test(imagemId))
+        throw new Error('O bloco ' + (i + 1) + ' está sem imagem. Escolhe a foto/planta de novo.');
+      if (legenda.length > RR_MAX_LEGENDA)
+        throw new Error('A legenda do bloco ' + (i + 1) + ' passou de ' +
+          RR_MAX_LEGENDA + ' letras. Encurta a legenda.');
+      blocos.push({ tipo: 'imagem', imagemId: imagemId, legenda: legenda });
+    } else if (b.tipo === 'botoes') {
+      const texto = String(b.texto || '').trim();
+      const cabecalho = String(b.cabecalho || '').trim();
+      const rodape = String(b.rodape || '').trim();
+      if (!texto)
+        throw new Error('O bloco ' + (i + 1) + ' de botões está sem a pergunta/texto. Escreve o texto que vai acima dos botões.');
+      if (texto.length > 500)
+        throw new Error('O texto do bloco ' + (i + 1) + ' de botões passou de 500 letras. Encurta a pergunta.');
+      if (cabecalho.length > 60)
+        throw new Error('O cabeçalho do bloco ' + (i + 1) + ' passou de 60 letras (limite do WhatsApp). Encurta o cabeçalho.');
+      if (rodape.length > 60)
+        throw new Error('O rodapé do bloco ' + (i + 1) + ' passou de 60 letras (limite do WhatsApp). Encurta o rodapé.');
+      const titulos = (Array.isArray(b.botoes) ? b.botoes : [])
+        .map(t => String(t || '').trim());
+      if (!titulos.length || titulos.some(t => !t))
+        throw new Error('O bloco ' + (i + 1) + ' precisa de pelo menos 1 botão com texto (ex.: Tenho interesse).');
+      if (titulos.length > 3)
+        throw new Error('O WhatsApp aceita no máximo 3 botões por mensagem. O bloco ' + (i + 1) + ' ficou com ' + titulos.length + '.');
+      const longo = titulos.find(t => t.length > 20);
+      if (longo)
+        throw new Error('Botão "' + longo.slice(0, 30) + '" passou de 20 letras (limite do WhatsApp). Encurta o texto do botão.');
+      const vistos = new Set();
+      for (const t of titulos) {
+        const chaveTitulo = t.toLowerCase();
+        if (vistos.has(chaveTitulo))
+          throw new Error('Botão repetido no bloco ' + (i + 1) + ': "' + t + '". Cada botão precisa de um texto diferente.');
+        vistos.add(chaveTitulo);
+      }
+      blocos.push({ tipo: 'botoes', texto: texto,
+        cabecalho: cabecalho, rodape: rodape, botoes: titulos });
+    } else {
+      throw new Error('Bloco ' + (i + 1) + ' não reconhecido. Usa texto, imagem ou botões.');
+    }
+  }
+  if (imagens > RR_MAX_IMAGENS)
+    throw new Error('Imagens demais numa resposta só: no máximo ' +
+      RR_MAX_IMAGENS + ' por sequência.');
+  const ids = [...new Set(blocos.filter(b => b.tipo === 'imagem')
+    .map(b => b.imagemId))];
+  if (ids.length) {
+    let achadas;
+    if (!banco) {
+      achadas = new Set(ids.filter(id =>
+        respostasRapidasImagensMemoria.has(id)));
+    } else {
+      await garantirTabelasMelhorias();
+      const r = await banco.query(
+        'SELECT id FROM respostas_rapidas_imagens WHERE id = ANY($1)',
+        [ids]);
+      achadas = new Set(r.rows.map(l => String(l.id)));
+    }
+    const faltando = ids.filter(id => !achadas.has(id));
+    if (faltando.length)
+      throw new Error('Uma imagem da sequência não está mais guardada no painel. Escolhe a foto/planta de novo e salva.');
+  }
+  return blocos;
+}
+async function imagensReferenciadasRR() {
+  // Conjunto de imagemId usados em alguma resposta. Se alguma linha
+  // estiver ilegivel, lanca: limpeza nenhuma apaga no escuro.
+  const usadas = new Set();
+  const ler = (blocosBruto) => {
+    if (!blocosBruto) return;
+    const lista = Array.isArray(blocosBruto) ? blocosBruto
+      : JSON.parse(blocosBruto);
+    if (!Array.isArray(lista)) throw new Error('blocos ilegíveis');
+    for (const b of lista)
+      if (b && b.tipo === 'imagem' && b.imagemId)
+        usadas.add(String(b.imagemId));
+  };
+  if (!banco) {
+    for (const l of respostasRapidasMemoria.values()) ler(l.blocos);
+    return usadas;
+  }
+  await garantirTabelasMelhorias();
+  const r = await banco.query('SELECT blocos FROM respostas_rapidas');
+  for (const l of r.rows) ler(l.blocos);
+  return usadas;
+}
+async function apagarImagensSemUsoRR(idsCandidatos) {
+  const ids = [...new Set((idsCandidatos || []).filter(Boolean)
+    .map(String))];
+  if (!ids.length) return 0;
+  try {
+    const usadas = await imagensReferenciadasRR();
+    const apagar = ids.filter(id => !usadas.has(id));
+    if (!apagar.length) return 0;
+    if (!banco) {
+      apagar.forEach(id => respostasRapidasImagensMemoria.delete(id));
+    } else {
+      await banco.query(
+        'DELETE FROM respostas_rapidas_imagens WHERE id = ANY($1)',
+        [apagar]);
+    }
+    return apagar.length;
+  } catch (e) {
+    console.log('respostas rapidas: limpeza de imagem adiada', e.message);
+    return 0;
+  }
+}
+let ultimaLimpezaImagensRR = 0;
+async function limparImagensOrfasRR() {
+  // Upload que nao virou resposta salva (cancelou no meio) nao fica
+  // pra sempre: orfa com mais de 1h sai. No maximo 1x a cada 10 min.
+  const agora = Date.now();
+  if (agora - ultimaLimpezaImagensRR < 10 * 60000) return;
+  ultimaLimpezaImagensRR = agora;
+  try {
+    const usadas = await imagensReferenciadasRR();
+    const corte = agora - 3600000;
+    if (!banco) {
+      for (const [id, img] of [...respostasRapidasImagensMemoria])
+        if (!usadas.has(id) && Number(img.criado_em || 0) < corte)
+          respostasRapidasImagensMemoria.delete(id);
+      return;
+    }
+    const r = await banco.query(
+      'SELECT id FROM respostas_rapidas_imagens WHERE criado_em < $1',
+      [corte]);
+    await apagarImagensSemUsoRR(r.rows.map(l => String(l.id))
+      .filter(id => !usadas.has(id)));
+  } catch (e) {
+    console.log('respostas rapidas: limpeza de orfas adiada', e.message);
+  }
+}
+async function lerImagemRespostaRapida(id) {
+  if (!banco) return respostasRapidasImagensMemoria.get(id) || null;
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    'SELECT * FROM respostas_rapidas_imagens WHERE id = $1', [id]);
+  return r.rows[0] || null;
+}
+async function lerRespostaRapidaPorId(id) {
+  if (!banco) return respostasRapidasMemoria.get(id) || null;
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    'SELECT * FROM respostas_rapidas WHERE id = $1', [id]);
+  return r.rows[0] || null;
 }
 function novoIdMelhorias(prefixo) {
   return prefixo + Date.now().toString(36) + '_' +
@@ -16878,48 +17136,74 @@ app.post('/api/respostas-rapidas', async (req, res) => {
   if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
   const corpo = req.body || {};
   const titulo = String(corpo.titulo || '').trim().slice(0, 60);
-  const texto = String(corpo.texto || '').trim().slice(0, 1000);
   if (!titulo) return res.status(400).json({ erro: 'Dá um nome pra resposta rápida (ex.: Preço).' });
-  if (!texto) return res.status(400).json({ erro: 'Escreve o texto da resposta rápida.' });
   try {
     await semearRespostasRapidasSePreciso();
     const agora = Date.now();
     const idPedido = String(corpo.id || '').trim();
+    const existente = idPedido
+      ? await lerRespostaRapidaPorId(idPedido) : null;
+    if (idPedido && !existente)
+      return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+    let blocos;
+    if (corpo.blocos !== undefined) {
+      blocos = await validarBlocosRespostaRapida(corpo.blocos);
+    } else {
+      // Cliente antigo (so texto): nao apaga sequencia com imagem.
+      if (existente && blocosRespostaRapida(existente)
+          .some(b => b.tipo === 'imagem' || b.tipo === 'botoes'))
+        return res.status(400).json({ erro: 'Essa resposta tem imagem/botões e essa tela antiga não sabe editar. Atualiza a página do painel e tenta de novo.' });
+      const texto = String(corpo.texto || '').trim();
+      if (!texto) return res.status(400).json({ erro: 'Escreve o texto da resposta rápida.' });
+      blocos = await validarBlocosRespostaRapida(
+        [{ tipo: 'texto', texto: texto }]);
+    }
+    const textoResumo = textoResumoBlocosRR(blocos);
+    const blocosJson = JSON.stringify(blocos);
+    const imagensAntes = existente
+      ? blocosRespostaRapida(existente)
+          .filter(b => b.tipo === 'imagem').map(b => b.imagemId)
+      : [];
+    let linhaSalva;
     if (!banco) {
-      let linha = idPedido ? respostasRapidasMemoria.get(idPedido) : null;
-      if (idPedido && !linha)
-        return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+      let linha = existente;
       if (!linha) {
         if (respostasRapidasMemoria.size >= 50)
           return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
-        linha = { id: novoIdMelhorias('rr_'), ordem: respostasRapidasMemoria.size,
-          criado_em: agora };
+        linha = { id: novoIdMelhorias('rr_'),
+          ordem: respostasRapidasMemoria.size, criado_em: agora };
         respostasRapidasMemoria.set(linha.id, linha);
       }
-      linha.titulo = titulo; linha.texto = texto;
+      linha.titulo = titulo; linha.texto = textoResumo;
+      linha.blocos = blocosJson;
       linha.atualizado_em = agora; linha.atualizado_por = operador;
-      return res.json({ ok: true, semBanco: true,
-        resposta: respostaRapidaPublica(linha),
-        respostas: await listarRespostasRapidas() });
+      linhaSalva = linha;
+    } else {
+      await garantirTabelasMelhorias();
+      if (idPedido) {
+        const r = await banco.query('UPDATE respostas_rapidas SET titulo=$2, texto=$3, blocos=$4, atualizado_em=$5, atualizado_por=$6 WHERE id=$1 RETURNING *',
+          [idPedido, titulo, textoResumo, blocosJson, agora, operador]);
+        if (!r.rows.length)
+          return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+        linhaSalva = r.rows[0];
+      } else {
+        const rQtd = await banco.query('SELECT COUNT(*) AS total FROM respostas_rapidas');
+        const total = Number(rQtd.rows[0] && rQtd.rows[0].total) || 0;
+        if (total >= 50)
+          return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
+        const r = await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,blocos,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+          [novoIdMelhorias('rr_'), titulo, textoResumo, blocosJson, total, agora, agora, operador]);
+        linhaSalva = r.rows[0];
+      }
     }
-    await garantirTabelasMelhorias();
-    if (idPedido) {
-      const r = await banco.query('UPDATE respostas_rapidas SET titulo=$2, texto=$3, atualizado_em=$4, atualizado_por=$5 WHERE id=$1 RETURNING *',
-        [idPedido, titulo, texto, agora, operador]);
-      if (!r.rows.length)
-        return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
-      return res.json({ ok: true, semBanco: false,
-        resposta: respostaRapidaPublica(r.rows[0]),
-        respostas: await listarRespostasRapidas() });
-    }
-    const rQtd = await banco.query('SELECT COUNT(*) AS total FROM respostas_rapidas');
-    const total = Number(rQtd.rows[0] && rQtd.rows[0].total) || 0;
-    if (total >= 50)
-      return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
-    const r = await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
-      [novoIdMelhorias('rr_'), titulo, texto, total, agora, agora, operador]);
-    res.json({ ok: true, semBanco: false,
-      resposta: respostaRapidaPublica(r.rows[0]),
+    // Imagem que saiu da sequencia e nao esta em nenhuma outra: apaga.
+    const imagensDepois = new Set(blocos
+      .filter(b => b.tipo === 'imagem').map(b => b.imagemId));
+    await apagarImagensSemUsoRR(
+      imagensAntes.filter(id => !imagensDepois.has(id)));
+    limparImagensOrfasRR();
+    res.json({ ok: true, semBanco: !banco,
+      resposta: respostaRapidaPublica(linhaSalva),
       respostas: await listarRespostasRapidas() });
   } catch (e) {
     res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a resposta rápida.') });
@@ -16930,15 +17214,493 @@ app.post('/api/respostas-rapidas/excluir', async (req, res) => {
   const id = String((req.body || {}).id || '').trim();
   if (!id) return res.status(400).json({ erro: 'Escolhe a resposta rápida pra apagar.' });
   try {
+    const existente = await lerRespostaRapidaPorId(id);
+    const imagens = existente
+      ? blocosRespostaRapida(existente)
+          .filter(b => b.tipo === 'imagem').map(b => b.imagemId)
+      : [];
     if (!banco) respostasRapidasMemoria.delete(id);
     else {
       await garantirTabelasMelhorias();
       await banco.query('DELETE FROM respostas_rapidas WHERE id = $1', [id]);
     }
+    await apagarImagensSemUsoRR(imagens);
     res.json({ ok: true, semBanco: !banco,
       respostas: await listarRespostasRapidas() });
   } catch (e) {
     res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui apagar a resposta rápida.') });
+  }
+});
+/* Imagem da resposta rapida: sobe do aparelho/computador (a tela ja
+   comprime antes), fica guardada no painel e so sai pra Meta no
+   envio confirmado, pelo mesmo subirMidia do anexo comum. */
+app.post('/api/respostas-rapidas/imagem', (req, res, next) => {
+  if (!operadorDoPedido(req))
+    return res.status(401).json({ erro: 'nao autorizado' });
+  lerCorpoComLimite(RR_MAX_IMAGEM_BYTES,
+    'Essa imagem passou de 3 MB mesmo depois de comprimir. ' +
+    'Escolhe uma foto/planta menor e tenta de novo.')(req, res, next);
+}, async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const mime = String(req.headers['content-type'] || '')
+      .split(';')[0].trim().toLowerCase();
+    if (!['image/jpeg', 'image/png'].includes(mime))
+      return res.status(400).json({ erro: 'Essa imagem não serve: manda foto/planta em JPG ou PNG.' });
+    if (!req.body || !req.body.length)
+      return res.status(400).json({ erro: 'Nenhuma imagem chegou. Escolhe a foto/planta de novo.' });
+    if (req.body.length > RR_MAX_IMAGEM_BYTES)
+      return res.status(400).json({ erro: 'Essa imagem passou de 3 MB. Escolhe uma menor.' });
+    const nomeBruto = String(req.query.nome || '').slice(0, 120)
+      .replace(/[^\w.\- ]+/g, '').trim();
+    const nome = nomeBruto ||
+      ('imagem.' + (mime === 'image/png' ? 'png' : 'jpg'));
+    if (!validarArquivoDeclarado(req.body, mime).ok)
+      return res.status(400).json({ erro: erroArquivoNaoConfere(nome) });
+    await limparImagensOrfasRR();
+    let guardadas;
+    if (!banco) guardadas = respostasRapidasImagensMemoria.size;
+    else {
+      await garantirTabelasMelhorias();
+      const rQtd = await banco.query(
+        'SELECT COUNT(*) AS total FROM respostas_rapidas_imagens');
+      guardadas = Number(rQtd.rows[0] && rQtd.rows[0].total) || 0;
+    }
+    if (guardadas >= RR_MAX_IMAGENS_GUARDADAS)
+      return res.status(400).json({ erro: 'O painel já guarda ' +
+        RR_MAX_IMAGENS_GUARDADAS + ' imagens de respostas rápidas. ' +
+        'Apaga uma resposta com imagem que não usa mais e tenta de novo.' });
+    const linha = { id: novoIdMelhorias('rri_'), mime: mime, nome: nome,
+      tamanho: req.body.length,
+      sha256: require('crypto').createHash('sha256')
+        .update(req.body).digest('hex'),
+      conteudo: req.body.toString('base64'),
+      criado_em: Date.now(), criado_por: operador };
+    if (!banco) respostasRapidasImagensMemoria.set(linha.id, linha);
+    else await banco.query(
+      'INSERT INTO respostas_rapidas_imagens (id,mime,nome,tamanho,sha256,conteudo,criado_em,criado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [linha.id, linha.mime, linha.nome, linha.tamanho, linha.sha256,
+       linha.conteudo, linha.criado_em, linha.criado_por]);
+    res.json({ ok: true, semBanco: !banco, imagem: {
+      id: linha.id, mime: linha.mime, nome: linha.nome,
+      tamanho: linha.tamanho,
+      url: '/api/respostas-rapidas/imagem/' +
+        encodeURIComponent(linha.id) } });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui guardar essa imagem.') });
+  }
+});
+app.get('/api/respostas-rapidas/imagem/:id', async (req, res) => {
+  if (!operadorDoPedido(req))
+    return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const id = String(req.params.id || '');
+    if (!/^[A-Za-z0-9_-]{4,80}$/.test(id))
+      return res.status(404).json({ erro: 'Imagem não encontrada.' });
+    const img = await lerImagemRespostaRapida(id);
+    if (!img || !img.conteudo)
+      return res.status(404).json({ erro: 'Imagem não encontrada.' });
+    const buf = Buffer.from(String(img.conteudo), 'base64');
+    res.set('Content-Type',
+      ['image/jpeg', 'image/png'].includes(img.mime)
+        ? img.mime : 'application/octet-stream');
+    res.set('Content-Length', String(buf.length));
+    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Content-Disposition', 'inline; filename="' +
+      String(img.nome || 'imagem.jpg').replace(/["\r\n]/g, '') + '"');
+    res.send(buf);
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui abrir essa imagem.') });
+  }
+});
+/* Envio da sequencia: bloco a bloco, na ordem, so com confirmacao
+   do operador e so dentro da janela de 24h. Cada bloco tem chave
+   propria (chave da sequencia + posicao) na anti-duplicacao que ja
+   existe: se parar no meio, tentar de novo retoma do bloco que
+   falhou sem repetir os que ja foram. */
+app.post('/api/respostas-rapidas/enviar', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const telefone = telefoneValidadoServidor(corpo.telefone);
+  const id = String(corpo.id || '').trim();
+  const chave = String(corpo.chave || '').trim();
+  if (!telefone)
+    return res.status(400).json({ erro: 'Abre uma conversa primeiro (telefone inválido).' });
+  if (!id)
+    return res.status(400).json({ erro: 'Escolhe a resposta rápida primeiro.' });
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(chave))
+    return res.status(400).json({ erro: 'Chave de envio inválida. Fecha a prévia, abre de novo e confirma.' });
+  try {
+    const linha = await lerRespostaRapidaPorId(id);
+    if (!linha)
+      return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+    const blocos = blocosRespostaRapida(linha);
+    if (!blocos.length)
+      return res.status(400).json({ erro: 'Essa resposta rápida está vazia. Edita ela e monta os blocos.' });
+    // Confere tudo ANTES do primeiro bloco: nada sai pela metade por
+    // validacao (imagem sumida, legenda longa, janela fechada).
+    const janela = janela24h235(telefone);
+    if (!janela.aberta)
+      return res.status(400).json({ ok: false, janelaFechada: true,
+        enviados: 0, total: blocos.length,
+        erro: 'A janela de 24h desse cliente está fechada: resposta rápida com texto/imagem não vai agora e nada foi enviado. Usa um modelo aprovado, ou espera ele responder pra reabrir a janela.' });
+    await conferirListaNegra(telefone);
+    const nome = nomeCliente235(telefone);
+    if (!assinaturaCarregada)
+      await Promise.race([garantirAssinatura(),
+        new Promise(r => setTimeout(r, 5000))]);
+    const preparados = [];
+    let assinaturaUsada = false;
+    for (let i = 0; i < blocos.length; i++) {
+      const b = blocos[i];
+      if (b.tipo === 'texto') {
+        let textoFinal = preencherNomeRobo(b.texto, nome);
+        if (!assinaturaUsada && textoFinal.trim()) {
+          textoFinal = aplicarAssinatura(textoFinal);
+          assinaturaUsada = true;
+        }
+        if (textoFinal.length > 4096)
+          return res.status(400).json({ ok: false, enviados: 0,
+            total: blocos.length,
+            erro: 'O bloco ' + (i + 1) + ' ficou longo demais com a assinatura (máximo 4096 letras). Nada foi enviado: encurta e tenta de novo.' });
+        preparados.push({ tipo: 'texto', textoFinal: textoFinal });
+      } else if (b.tipo === 'imagem') {
+        const img = await lerImagemRespostaRapida(b.imagemId);
+        if (!img || !img.conteudo)
+          return res.status(400).json({ ok: false, enviados: 0,
+            total: blocos.length,
+            erro: 'A imagem do bloco ' + (i + 1) + ' não está mais guardada no painel. Nada foi enviado: edita a resposta e escolhe a imagem de novo.' });
+        let legendaFinal = b.legenda
+          ? preencherNomeRobo(b.legenda, nome) : '';
+        if (!assinaturaUsada && legendaFinal.trim()) {
+          legendaFinal = aplicarAssinatura(legendaFinal);
+          assinaturaUsada = true;
+        }
+        if (legendaFinal.length > 1024)
+          return res.status(400).json({ ok: false, enviados: 0,
+            total: blocos.length,
+            erro: 'A legenda do bloco ' + (i + 1) + ' ficou longa demais (máximo 1024 letras). Nada foi enviado: encurta a legenda.' });
+        preparados.push({ tipo: 'imagem', img: img,
+          legendaFinal: legendaFinal });
+      } else if (b.tipo === 'botoes') {
+        // Interativo de botoes: corpo obrigatorio (ate 1024),
+        // cabecalho/rodape opcionais (ate 60 cada, vazios nao vao).
+        let corpoFinal = preencherNomeRobo(b.texto, nome);
+        if (!assinaturaUsada && corpoFinal.trim()) {
+          corpoFinal = aplicarAssinatura(corpoFinal);
+          assinaturaUsada = true;
+        }
+        if (corpoFinal.length > 1024)
+          return res.status(400).json({ ok: false, enviados: 0,
+            total: blocos.length,
+            erro: 'O texto do bloco ' + (i + 1) + ' de botões ficou longo demais (máximo 1024 letras). Nada foi enviado: encurta e tenta de novo.' });
+        const cabecalhoFinal = b.cabecalho
+          ? preencherNomeRobo(b.cabecalho, nome).slice(0, 60) : '';
+        const rodapeFinal = b.rodape
+          ? preencherNomeRobo(b.rodape, nome).slice(0, 60) : '';
+        preparados.push({ tipo: 'botoes', corpoFinal: corpoFinal,
+          cabecalhoFinal: cabecalhoFinal, rodapeFinal: rodapeFinal,
+          botoes: b.botoes.slice(0, 3) });
+      }
+    }
+    const resultados = [];
+    let enviadosNovos = 0;
+    for (let i = 0; i < preparados.length; i++) {
+      const prep = preparados[i];
+      const idLocal = chave + '-' + i;
+      const ts = Date.now();
+      const textoRegistro = prep.tipo === 'texto'
+        ? prep.textoFinal
+        : prep.tipo === 'botoes'
+          ? (prep.cabecalhoFinal ? prep.cabecalhoFinal + '\n' : '') +
+            prep.corpoFinal + '\n' +
+            prep.botoes.map(t => '🔘 ' + t).join('\n') +
+            (prep.rodapeFinal ? '\n' + prep.rodapeFinal : '')
+          : (prep.legendaFinal || '📷 Foto enviada');
+      try {
+        if (!janela24h235(telefone).aberta) {
+          const erroJanela = new Error('A janela de 24h fechou no meio da sequência.');
+          erroJanela.janelaFechadaRR = true;
+          throw erroJanela;
+        }
+        const assinaturaConteudo = require('crypto')
+          .createHash('sha256')
+          .update(prep.tipo === 'texto'
+            ? 'texto|' + prep.textoFinal
+            : prep.tipo === 'botoes'
+              ? 'botoes|' + prep.cabecalhoFinal + '|' + prep.corpoFinal +
+                '|' + prep.botoes.join('|') + '|' + prep.rodapeFinal
+              : 'imagem|' + (prep.img.sha256 || prep.img.id) + '|' +
+                prep.legendaFinal)
+          .digest('hex').slice(0, 32);
+        let midiaIdEnviada = null;
+        const resultado = await chamarMetaUmaVez(telefone, idLocal,
+          async () => {
+            if (prep.tipo === 'texto')
+              return enviarWhats({ messaging_product: 'whatsapp',
+                to: telefone, type: 'text',
+                text: { body: prep.textoFinal } });
+            if (prep.tipo === 'botoes') {
+              const interativo = { type: 'button',
+                body: { text: prep.corpoFinal },
+                action: { buttons: prep.botoes.map((titulo, j) => ({
+                  type: 'reply',
+                  reply: { id: 'rrbtn' + i + '_' + j + '_' +
+                      titulo.toLowerCase()
+                        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                        .replace(/[^a-z0-9]+/g, '_')
+                        .replace(/^_+|_+$/g, '').slice(0, 40),
+                    title: titulo.slice(0, 20) } })) } };
+              if (prep.cabecalhoFinal)
+                interativo.header = { type: 'text',
+                  text: prep.cabecalhoFinal };
+              if (prep.rodapeFinal)
+                interativo.footer = { text: prep.rodapeFinal };
+              return enviarWhats({ messaging_product: 'whatsapp',
+                to: telefone, type: 'interactive',
+                interactive: interativo });
+            }
+            const buf = Buffer.from(String(prep.img.conteudo), 'base64');
+            midiaIdEnviada = await subirMidia(buf, prep.img.mime,
+              prep.img.nome || 'imagem.jpg');
+            const payload = { messaging_product: 'whatsapp',
+              to: telefone, type: 'image',
+              image: { id: midiaIdEnviada } };
+            if (prep.legendaFinal)
+              payload.image.caption = prep.legendaFinal;
+            return enviarWhats(payload);
+          }, assinaturaConteudo);
+        const wamid = (resultado && (resultado.wamid ||
+          (resultado.messages && resultado.messages[0] &&
+           resultado.messages[0].id))) || null;
+        // Retomada no mesmo processo: a anti-duplicacao devolve o
+        // resultado guardado (mesmo objeto), sem a marca duplicado
+        // que so vem do banco apos restart. A marca abaixo separa
+        // "acabou de enviar" de "ja tinha enviado".
+        const jaTinhaEnviado = !!(resultado &&
+          (resultado.duplicado || resultado._rrJaEnviado));
+        if (resultado && typeof resultado === 'object')
+          resultado._rrJaEnviado = true;
+        if (jaTinhaEnviado) {
+          resultados.push({ indice: i, tipo: prep.tipo, ok: true,
+            duplicado: true, wamid: wamid });
+        } else {
+          enviadosNovos++;
+          registrarEnvioOperador(telefone, { de: 'eu',
+            texto: textoRegistro,
+            tipo: prep.tipo === 'imagem' ? 'image' : undefined,
+            midiaId: midiaIdEnviada || undefined,
+            ts: ts, operador: operador, wamid: wamid, status: 'sent',
+            erroStatus: null, statusTs: Date.now(), idLocal: idLocal });
+          resultados.push({ indice: i, tipo: prep.tipo, ok: true,
+            duplicado: false, wamid: wamid });
+        }
+      } catch (e) {
+        const codigo = Number(e && e.codigoMeta) || 0;
+        const janelaFechada = !!(e && e.janelaFechadaRR) ||
+          codigo === 131047;
+        const incerto = !!(e && (e.incerto ||
+          e.codigoMeta === 'timeout' ||
+          e.codigoMeta === 'rede-incerto'));
+        const msgBase = janelaFechada
+          ? 'A janela de 24h desse cliente fechou: pra falar com ele agora, só modelo aprovado.'
+          : erroRespostaPt(e, 'Não consegui concluir agora.');
+        registrarEnvioOperador(telefone, { de: 'eu',
+          texto: textoRegistro,
+          tipo: prep.tipo === 'imagem' ? 'image' : undefined,
+          ts: ts, operador: operador, wamid: null, status: 'failed',
+          erroStatus: msgBase, statusTs: Date.now(), idLocal: idLocal });
+        if (enviadosNovos) pausarRoboPorOperador(telefone, operador);
+        return res.json({ ok: false,
+          enviados: resultados.filter(r => r.ok).length,
+          total: preparados.length, parouEm: i, blocoNumero: i + 1,
+          janelaFechada: janelaFechada, incerto: incerto,
+          resultados: resultados,
+          erro: 'Parou no bloco ' + (i + 1) + ' de ' +
+            preparados.length + ': ' + msgBase +
+            (incerto
+              ? ' Esse bloco ficou incerto (pode ter chegado): confere a conversa antes de tentar de novo, pra não duplicar.'
+              : ' Os blocos anteriores já foram e não repetem: toca em tentar de novo pra continuar daqui.') });
+      }
+    }
+    if (enviadosNovos) pausarRoboPorOperador(telefone, operador);
+    res.json({ ok: true, enviados: preparados.length,
+      total: preparados.length, resultados: resultados });
+  } catch (e) {
+    const msg = String((e && e.message) || '');
+    res.status(400).json({ ok: false, enviados: 0,
+      listaNegra: msg.includes('Lista negra') || undefined,
+      erro: erroRespostaPt(e, 'Não consegui enviar a sequência agora. Nada foi enviado.') });
+  }
+});
+
+/* Enviar pra Meta aprovar (SEM imagens): a sequencia vira UM modelo (cabecalho
+   de texto opcional + corpo com variaveis + rodape + ate 3 botoes de
+   resposta rapida), pela mesma fila do modelo novo. Diferenca:
+   aprovado NAO envia pra cliente nenhum; fica na lista de modelos
+   pra usar fora da janela de 24h, com confirmacao na hora. A
+   sequencia original continua salva do jeito que estava. */
+function slugNomeModeloRR(bruto) {
+  return String(bruto || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '').slice(0, 64);
+}
+app.get('/api/respostas-rapidas/modelos', async (req, res) => {
+  if (!operadorDoPedido(req))
+    return res.status(401).json({ erro: 'nao autorizado' });
+  if (!banco) return res.json({ ok: true, semBanco: true, modelos: [] });
+  try {
+    await garantirTabelaModelosNovos();
+    const r = await banco.query(
+      "SELECT * FROM modelos_novos_fila WHERE origem='resposta-rapida' " +
+      'ORDER BY criado_em DESC LIMIT 20');
+    if (r.rows.some(i => ['criando', 'aguardando'].includes(i.status) &&
+        Number(i.proxima_conferencia || 0) <= Date.now()))
+      conferirModelosNovos().catch(() => {});
+    res.json({ ok: true, semBanco: false,
+      modelos: r.rows.map(itemModeloNovoPublico) });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar os modelos enviados pra aprovação.') });
+  }
+});
+app.post('/api/respostas-rapidas/modelo', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  if (!banco)
+    return res.status(400).json({ erro: 'Sem banco de dados agora: não consigo guardar a espera da aprovação. Tenta de novo daqui a pouco.' });
+  const corpo = req.body || {};
+  try {
+    const resposta = await lerRespostaRapidaPorId(
+      String(corpo.respostaId || '').trim());
+    if (!resposta)
+      return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+    const categoria = String(corpo.categoria || '').toUpperCase();
+    if (categoria !== 'UTILITY' && categoria !== 'MARKETING')
+      return res.status(400).json({ erro: 'Escolhe se o modelo é de Utilidade ou Marketing.' });
+    let nomeModelo = slugNomeModeloRR(corpo.nome || resposta.titulo);
+    if (!nomeModelo)
+      return res.status(400).json({ erro: 'Dá um nome pro modelo (só letras, números e _).' });
+    // {{nome}} da sequencia vira variavel numerada do modelo.
+    let textoCorpo = String(corpo.corpo || '');
+    const exemplosBrutos = (corpo.exemplos &&
+      typeof corpo.exemplos === 'object') ? corpo.exemplos : {};
+    const exemplos = {};
+    const numericas = [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)]
+      .map(m => Number(m[1]));
+    if (/\{\{\s*nome\s*\}\}/i.test(textoCorpo)) {
+      const proxima = (numericas.length ? Math.max(...numericas) : 0) + 1;
+      textoCorpo = textoCorpo.replace(/\{\{\s*nome\s*\}\}/gi,
+        '{{' + proxima + '}}');
+      exemplos['body:' + proxima] = String(
+        exemplosBrutos['body:' + proxima] ||
+        exemplosBrutos.nome || 'Maria').slice(0, 1000);
+    }
+    for (const [chave, valor] of Object.entries(exemplosBrutos))
+      if (/^body:\d+$/.test(chave) && !exemplos[chave])
+        exemplos[chave] = String(valor || '').slice(0, 1000);
+    const tokensCorpo = [...new Set(
+      [...textoCorpo.matchAll(/\{\{\s*(\d+)\s*\}\}/g)]
+        .map(m => m[1]))];
+    for (const token of tokensCorpo)
+      if (!exemplos['body:' + token])
+        exemplos['body:' + token] = 'exemplo';
+    const validado = validarModeloNovo({ categoria: categoria,
+      texto: textoCorpo, variaveis: exemplos });
+    if (validado.erro) return res.status(400).json({ erro: validado.erro });
+    const cabecalhoTipo = String(corpo.cabecalhoTipo || 'nenhum')
+      .toLowerCase();
+    const cabecalhoTexto = String(corpo.cabecalhoTexto || '').trim();
+    const rodape = String(corpo.rodape || '').trim();
+    if (cabecalhoTipo === 'imagem')
+      return res.status(400).json({ erro: 'Modelo pra Meta aprovar vai sem imagens intercaladas: cabeçalho só de texto (ou nenhum). As imagens ficam na sequência, pra dentro da janela de 24h.' });
+    if (!['nenhum', 'texto'].includes(cabecalhoTipo))
+      return res.status(400).json({ erro: 'Cabeçalho do modelo: escolhe nenhum ou texto.' });
+    if (cabecalhoTipo === 'texto') {
+      if (!cabecalhoTexto)
+        return res.status(400).json({ erro: 'Escreve o texto do cabeçalho ou escolhe sem cabeçalho.' });
+      if (cabecalhoTexto.length > 60)
+        return res.status(400).json({ erro: 'Cabeçalho do modelo passou de 60 letras (limite da Meta). Encurta.' });
+      if (/\{\{/.test(cabecalhoTexto))
+        return res.status(400).json({ erro: 'Cabeçalho de texto do modelo vai sem variável aqui. Tira o {{...}} do cabeçalho.' });
+    }
+    if (rodape.length > 60)
+      return res.status(400).json({ erro: 'Rodapé do modelo passou de 60 letras (limite da Meta). Encurta.' });
+    if (/\{\{/.test(rodape))
+      return res.status(400).json({ erro: 'Rodapé de modelo não aceita variável. Tira o {{...}} do rodapé.' });
+    const botoesModelo = (Array.isArray(corpo.botoes) ? corpo.botoes : [])
+      .map(t => String(t || '').trim()).filter(Boolean);
+    if (botoesModelo.length > 3)
+      return res.status(400).json({ erro: 'Modelo aceita no máximo 3 botões de resposta rápida.' });
+    const botaoLongo = botoesModelo.find(t => t.length > 25);
+    if (botaoLongo)
+      return res.status(400).json({ erro: 'Botão "' + botaoLongo.slice(0, 30) + '" passou de 25 letras (limite da Meta no modelo). Encurta.' });
+    if (new Set(botoesModelo.map(t => t.toLowerCase())).size !==
+        botoesModelo.length)
+      return res.status(400).json({ erro: 'Botão repetido no modelo. Cada botão precisa de um texto diferente.' });
+    await garantirTabelaModelosNovos();
+    // Nome repetido na fila: sufixo curto em vez de a Meta recusar.
+    const rNome = await banco.query(
+      'SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1',
+      [nomeModelo]);
+    if (rNome.rows.length)
+      nomeModelo = (nomeModelo.slice(0, 56) + '_' +
+        Date.now().toString(36)).slice(0, 64);
+    const componentes = [];
+    if (cabecalhoTipo === 'texto')
+      componentes.push({ type: 'HEADER', format: 'TEXT',
+        text: cabecalhoTexto });
+    const componenteCorpo = { type: 'BODY', text: validado.texto };
+    if (validado.tokens.length)
+      componenteCorpo.example = { body_text: [
+        validado.tokens.map(t => validado.variaveis['body:' + t])] };
+    componentes.push(componenteCorpo);
+    if (rodape) componentes.push({ type: 'FOOTER', text: rodape });
+    if (botoesModelo.length)
+      componentes.push({ type: 'BUTTONS',
+        buttons: botoesModelo.map(t => ({ type: 'QUICK_REPLY', text: t })) });
+    const id = 'mn' + Date.now().toString(36) +
+      require('crypto').randomBytes(4).toString('hex');
+    const agora = Date.now();
+    await banco.query(
+      'INSERT INTO modelos_novos_fila (id, telefone, nome_modelo, categoria, ' +
+      'texto, variaveis, status, operador, criado_em, atualizado_em, ' +
+      'proxima_conferencia, tentativas, origem, componentes, ' +
+      'resposta_rapida_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13)',
+      [id, '', nomeModelo, categoria, validado.texto,
+       JSON.stringify(validado.variaveis), 'criando', operador, agora,
+       agora + 60 * 1000, 'resposta-rapida',
+       JSON.stringify(componentes), String(resposta.id)]);
+    try {
+      const dados = await criarModeloNaMeta(nomeModelo, categoria,
+        validado.texto, validado.tokens, validado.variaveis, componentes);
+      const statusMeta = String((dados && dados.status) || 'PENDING')
+        .toUpperCase();
+      await atualizarModeloNovoFila(id, { status: 'aguardando',
+        meta_id: (dados && dados.id) || null,
+        categoria_meta: (dados && dados.category) || null,
+        proxima_conferencia: Date.now() + 30 * 1000 });
+      if (statusMeta === 'APPROVED')
+        conferirModelosNovos(id).catch(() => {});
+    } catch (e) {
+      await atualizarModeloNovoFila(id, { status: 'recusado',
+        erro: String(e.message || 'A Meta recusou a criação do modelo.')
+          .slice(0, 500) }).catch(() => {});
+      return res.status(400).json({ erro: e.message, id: id,
+        status: 'recusado', nomeModelo: nomeModelo });
+    }
+    const r = await banco.query(
+      'SELECT * FROM modelos_novos_fila WHERE id=$1', [id]);
+    res.json({ ok: true, item: itemModeloNovoPublico(r.rows[0]),
+      aviso: 'Modelo "' + nomeModelo + '" mandado pra Meta aprovar como ' +
+        rotuloCategoriaModelo(categoria) + '. A sequência original ' +
+        'continua salva. Quando aprovar, ele entra na lista de ' +
+        'modelos pra usar fora da janela de 24h — nada é enviado ' +
+        'pra cliente sem você escolher e confirmar depois. A Meta ' +
+        'pode trocar a categoria na análise.' });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui mandar o modelo pra Meta aprovar.') });
   }
 });
 
@@ -17863,7 +18625,31 @@ const SCRIPT_MELHORIAS_234 = `<script>
     'border:1px solid #d1d5db;border-radius:10px;font-family:inherit;' +
     'font-size:16px;margin:4px 0 9px;background:#fff}' +
     '.rotulo234{display:block;font-size:12.5px;font-weight:700;' +
-    'color:#54656f;margin-top:7px}';
+    'color:#54656f;margin-top:7px}' +
+    '.blocoRR{border:1px solid #d1d5db;border-radius:12px;' +
+    'padding:9px 11px;margin-top:8px;background:#f8fafc}' +
+    '.cabBlocoRR{display:flex;align-items:center;gap:6px;' +
+    'font-weight:700;font-size:13px;color:#111b21}' +
+    '.cabBlocoRR .espacoRR{flex:1}' +
+    '.miniBlocoRR{border:0;border-radius:10px;background:#e9edef;' +
+    'cursor:pointer;font-size:15px;min-width:40px;min-height:40px}' +
+    '.miniBlocoRR:disabled{opacity:.35;cursor:default}' +
+    '.blocoRR textarea,.blocoRR input{margin-bottom:2px}' +
+    '.imgBlocoRR{display:block;max-width:100%;max-height:170px;' +
+    'border-radius:10px;margin:7px 0}' +
+    '.acoesEditorRR{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}' +
+    '.acoesEditorRR button{border:0;border-radius:999px;' +
+    'padding:9px 15px;font-weight:700;font-size:13px;cursor:pointer;' +
+    'background:#e9edef;color:#111b21;min-height:40px}' +
+    '.previaBlocoRR{border:1px solid #d1d5db;border-radius:12px;' +
+    'padding:9px 11px;margin-top:8px;background:#dcf8c6;' +
+    'font-size:14px;line-height:1.45;white-space:pre-wrap;' +
+    'word-break:break-word}' +
+    '.previaBlocoRR img{display:block;max-width:100%;' +
+    'max-height:220px;border-radius:10px}' +
+    '.avisoJanelaRR{margin-top:10px;padding:10px 12px;' +
+    'border-radius:12px;background:#fef3c7;color:#92400e;' +
+    'border:1px solid #f59e0b;font-size:13.5px;font-weight:700}';
   document.head.appendChild(estilo);
 
   /* ---------- 2) Conversa parada: botao/contagem + filtro ---------- */
@@ -18023,24 +18809,794 @@ const SCRIPT_MELHORIAS_234 = `<script>
   }
   window.inserirRespostaRapida = inserirRespostaRapida;
 
+  /* Sequencia de blocos (texto/imagem): editor usado no modal da
+     conversa e em Configuracoes. Imagem sobe do aparelho, e
+     comprimida aqui no navegador e guardada no painel; o envio so
+     acontece na previa confirmada, bloco a bloco na ordem. */
+  function blocosDaResposta(r) {
+    if (r && Array.isArray(r.blocos) && r.blocos.length) return r.blocos;
+    return [{ tipo: 'texto', texto: (r && r.texto) || '' }];
+  }
+  function resumoBlocosRR(r) {
+    var partes = blocosDaResposta(r).map(function(b) {
+      if (b.tipo === 'imagem')
+        return '📷 ' + (b.legenda || 'Imagem');
+      if (b.tipo === 'botoes')
+        return '🔘 ' + (b.botoes || []).join(' / ');
+      return String(b.texto || '').slice(0, 90);
+    });
+    var junto = partes.join('  ·  ');
+    return junto.length > 240 ? junto.slice(0, 240) + '…' : junto;
+  }
+  function blobParaJpegRR(canvas, qualidade) {
+    return new Promise(function(resolve) {
+      canvas.toBlob(function(b) { resolve(b); }, 'image/jpeg', qualidade);
+    });
+  }
+  async function prepararImagemRR(arquivo) {
+    var LIMITE = 3 * 1024 * 1024;
+    if (!arquivo) throw new Error('Escolhe a foto/planta primeiro.');
+    if (arquivo.size > 25 * 1024 * 1024)
+      throw new Error('Essa imagem é grande demais (passou de 25 MB). Escolhe uma menor.');
+    var tipo = String(arquivo.type || '').toLowerCase();
+    var bitmap = null;
+    try {
+      if (window.createImageBitmap)
+        bitmap = await createImageBitmap(arquivo);
+    } catch (e) { bitmap = null; }
+    if (!bitmap) {
+      /* Sem decodificar aqui: JPG/PNG ja pequeno sobe como esta. */
+      if ((tipo === 'image/jpeg' || tipo === 'image/png') &&
+          arquivo.size <= LIMITE)
+        return { blob: arquivo, mime: tipo, nome: arquivo.name || '' };
+      throw new Error('Não consegui ler essa imagem aqui. Manda a foto/planta em JPG ou PNG.');
+    }
+    var largura = bitmap.width, altura = bitmap.height;
+    var maior = Math.max(largura, altura);
+    /* Ja leve e legivel: guarda o original (PNG de planta com
+       transparencia/linha fina nao vira JPEG a toa). */
+    if ((tipo === 'image/jpeg' || tipo === 'image/png') &&
+        arquivo.size <= 1200 * 1024 && maior <= 2400) {
+      if (bitmap.close) bitmap.close();
+      return { blob: arquivo, mime: tipo, nome: arquivo.name || '' };
+    }
+    var tentativas = [[1920, 0.87], [1600, 0.8], [1280, 0.72]];
+    for (var t = 0; t < tentativas.length; t++) {
+      var teto = tentativas[t][0];
+      var escala = Math.min(1, teto / maior);
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(largura * escala));
+      canvas.height = Math.max(1, Math.round(altura * escala));
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      var blob = await blobParaJpegRR(canvas, tentativas[t][1]);
+      if (blob && blob.size <= LIMITE) {
+        if (bitmap.close) bitmap.close();
+        var base = String(arquivo.name || 'imagem')
+          .replace(/\.[^.]*$/, '');
+        return { blob: blob, mime: 'image/jpeg',
+          nome: (base || 'imagem') + '.jpg' };
+      }
+    }
+    if (bitmap.close) bitmap.close();
+    throw new Error('Essa imagem continuou grande demais mesmo comprimindo. Escolhe uma foto/planta menor.');
+  }
+  async function subirImagemRR(arquivo) {
+    var pronta = await prepararImagemRR(arquivo);
+    var r = await fetch('/api/respostas-rapidas/imagem?nome=' +
+      encodeURIComponent(pronta.nome || 'imagem.jpg'), {
+        method: 'POST',
+        headers: { 'Content-Type': pronta.mime },
+        body: pronta.blob });
+    var d = await r.json().catch(function() { return {}; });
+    if (!r.ok || !d.imagem)
+      throw new Error(d.erro || 'Não consegui guardar essa imagem. Tenta de novo.');
+    return d.imagem;
+  }
+  function criarEditorBlocosRR(idCaixa, avisarErro) {
+    var caixa = document.getElementById(idCaixa);
+    var blocos = [{ tipo: 'texto', texto: '' }];
+    var inputArquivo = document.createElement('input');
+    inputArquivo.type = 'file';
+    inputArquivo.accept = 'image/*';
+    inputArquivo.style.display = 'none';
+    caixa.parentNode.appendChild(inputArquivo);
+    var btnImagemRef = null;
+    inputArquivo.addEventListener('change', async function() {
+      var arquivo = inputArquivo.files && inputArquivo.files[0];
+      inputArquivo.value = '';
+      if (!arquivo) return;
+      if (blocos.length >= 12) {
+        avisarErro('Sequência cheia: no máximo 12 blocos.');
+        return;
+      }
+      if (btnImagemRef) {
+        btnImagemRef.disabled = true;
+        btnImagemRef.textContent = '⏳ Preparando imagem…';
+      }
+      try {
+        var img = await subirImagemRR(arquivo);
+        blocos.push({ tipo: 'imagem', imagemId: img.id, url: img.url,
+          legenda: '', nome: img.nome || '' });
+        desenhar();
+        avisarErro('');
+      } catch (err) {
+        avisarErro('⚠️ ' + err.message);
+      } finally {
+        if (btnImagemRef) {
+          btnImagemRef.disabled = false;
+          btnImagemRef.textContent = '📷 Adicionar imagem';
+        }
+      }
+    });
+    function mover(i, delta) {
+      var j = i + delta;
+      if (j < 0 || j >= blocos.length) return;
+      var tmp = blocos[i]; blocos[i] = blocos[j]; blocos[j] = tmp;
+      desenhar();
+    }
+    function desenhar() {
+      caixa.innerHTML = '';
+      blocos.forEach(function(b, i) {
+        var div = document.createElement('div');
+        div.className = 'blocoRR';
+        var cab = document.createElement('div');
+        cab.className = 'cabBlocoRR';
+        var rotulo = document.createElement('span');
+        rotulo.textContent = (i + 1) + '. ' +
+          (b.tipo === 'imagem' ? '📷 Imagem'
+            : b.tipo === 'botoes' ? '🔘 Botões de resposta'
+            : '💬 Texto');
+        cab.appendChild(rotulo);
+        var espaco = document.createElement('span');
+        espaco.className = 'espacoRR';
+        cab.appendChild(espaco);
+        [['⬆️', 'Subir bloco', -1], ['⬇️', 'Descer bloco', 1]]
+          .forEach(function(acao) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'miniBlocoRR';
+            btn.textContent = acao[0];
+            btn.title = acao[1];
+            btn.setAttribute('aria-label', acao[1] + ' ' + (i + 1));
+            btn.disabled = (acao[2] < 0 && i === 0) ||
+              (acao[2] > 0 && i === blocos.length - 1);
+            btn.onclick = function() { mover(i, acao[2]); };
+            cab.appendChild(btn);
+          });
+        var apagar = document.createElement('button');
+        apagar.type = 'button';
+        apagar.className = 'miniBlocoRR';
+        apagar.textContent = '🗑️';
+        apagar.title = 'Apagar bloco';
+        apagar.setAttribute('aria-label', 'Apagar bloco ' + (i + 1));
+        apagar.onclick = function() {
+          blocos.splice(i, 1);
+          if (!blocos.length) blocos = [{ tipo: 'texto', texto: '' }];
+          desenhar();
+        };
+        cab.appendChild(apagar);
+        div.appendChild(cab);
+        if (b.tipo === 'texto') {
+          var area = document.createElement('textarea');
+          area.className = 'campo234';
+          area.rows = 3;
+          area.maxLength = 1000;
+          area.placeholder = 'Olá {{nome}}! ...';
+          area.value = b.texto || '';
+          area.addEventListener('input', function() {
+            blocos[i].texto = area.value;
+          });
+          div.appendChild(area);
+        } else if (b.tipo === 'imagem') {
+          var foto = document.createElement('img');
+          foto.className = 'imgBlocoRR';
+          foto.alt = 'Imagem do bloco ' + (i + 1);
+          foto.src = b.url || ('/api/respostas-rapidas/imagem/' +
+            encodeURIComponent(b.imagemId));
+          div.appendChild(foto);
+          var legenda = document.createElement('input');
+          legenda.className = 'campo234';
+          legenda.maxLength = 500;
+          legenda.placeholder = 'Legenda da imagem (opcional)';
+          legenda.value = b.legenda || '';
+          legenda.addEventListener('input', function() {
+            blocos[i].legenda = legenda.value;
+          });
+          div.appendChild(legenda);
+        } else if (b.tipo === 'botoes') {
+          var cabecalho = document.createElement('input');
+          cabecalho.className = 'campo234';
+          cabecalho.maxLength = 60;
+          cabecalho.placeholder =
+            'Cabeçalho (opcional, texto curto no topo)';
+          cabecalho.value = b.cabecalho || '';
+          cabecalho.addEventListener('input', function() {
+            blocos[i].cabecalho = cabecalho.value;
+          });
+          div.appendChild(cabecalho);
+          var pergunta = document.createElement('textarea');
+          pergunta.className = 'campo234';
+          pergunta.rows = 2;
+          pergunta.maxLength = 500;
+          pergunta.placeholder =
+            'Texto acima dos botões. Ex.: Quer que eu te passe as condições, {{nome}}?';
+          pergunta.value = b.texto || '';
+          pergunta.addEventListener('input', function() {
+            blocos[i].texto = pergunta.value;
+          });
+          div.appendChild(pergunta);
+          (b.botoes || []).forEach(function(titulo, j) {
+            var linhaBtn = document.createElement('div');
+            linhaBtn.style.cssText = 'display:flex;gap:6px;' +
+              'align-items:center';
+            var campoBtn = document.createElement('input');
+            campoBtn.className = 'campo234';
+            campoBtn.maxLength = 20;
+            campoBtn.placeholder = 'Botão ' + (j + 1) +
+              ' (máx. 20 letras)';
+            campoBtn.value = titulo || '';
+            campoBtn.addEventListener('input', function() {
+              blocos[i].botoes[j] = campoBtn.value;
+            });
+            linhaBtn.appendChild(campoBtn);
+            if ((b.botoes || []).length > 1) {
+              var tirar = document.createElement('button');
+              tirar.type = 'button';
+              tirar.className = 'miniBlocoRR';
+              tirar.textContent = '🗑️';
+              tirar.title = 'Tirar esse botão';
+              tirar.setAttribute('aria-label',
+                'Tirar botão ' + (j + 1));
+              tirar.onclick = function() {
+                blocos[i].botoes.splice(j, 1);
+                desenhar();
+              };
+              linhaBtn.appendChild(tirar);
+            }
+            div.appendChild(linhaBtn);
+          });
+          if ((b.botoes || []).length < 3) {
+            var maisBtn = document.createElement('button');
+            maisBtn.type = 'button';
+            maisBtn.className = 'miniBlocoRR';
+            maisBtn.style.cssText = 'width:auto;padding:0 14px;' +
+              'font-size:13px;font-weight:700';
+            maisBtn.textContent = '➕ Adicionar botão (até 3)';
+            maisBtn.onclick = function() {
+              blocos[i].botoes.push('');
+              desenhar();
+            };
+            div.appendChild(maisBtn);
+          }
+          var rodape = document.createElement('input');
+          rodape.className = 'campo234';
+          rodape.maxLength = 60;
+          rodape.placeholder =
+            'Rodapé (opcional, texto curto embaixo)';
+          rodape.value = b.rodape || '';
+          rodape.addEventListener('input', function() {
+            blocos[i].rodape = rodape.value;
+          });
+          div.appendChild(rodape);
+        }
+        caixa.appendChild(div);
+      });
+      var acoes = document.createElement('div');
+      acoes.className = 'acoesEditorRR';
+      var btnTexto = document.createElement('button');
+      btnTexto.type = 'button';
+      btnTexto.textContent = '💬 Adicionar texto';
+      btnTexto.onclick = function() {
+        if (blocos.length >= 12) {
+          avisarErro('Sequência cheia: no máximo 12 blocos.');
+          return;
+        }
+        blocos.push({ tipo: 'texto', texto: '' });
+        desenhar();
+      };
+      acoes.appendChild(btnTexto);
+      var btnImagem = document.createElement('button');
+      btnImagem.type = 'button';
+      btnImagem.textContent = '📷 Adicionar imagem';
+      btnImagem.onclick = function() { inputArquivo.click(); };
+      btnImagemRef = btnImagem;
+      acoes.appendChild(btnImagem);
+      var btnBotoes = document.createElement('button');
+      btnBotoes.type = 'button';
+      btnBotoes.textContent = '🔘 Adicionar botões';
+      btnBotoes.onclick = function() {
+        if (blocos.length >= 12) {
+          avisarErro('Sequência cheia: no máximo 12 blocos.');
+          return;
+        }
+        blocos.push({ tipo: 'botoes', texto: '', cabecalho: '',
+          rodape: '', botoes: ['Tenho interesse'] });
+        desenhar();
+      };
+      acoes.appendChild(btnBotoes);
+      caixa.appendChild(acoes);
+      var dica = document.createElement('p');
+      dica.style.cssText = 'margin:7px 0 0;color:#54656f;font-size:12.5px';
+      dica.textContent = 'Os blocos vão na ordem de cima pra baixo: ' +
+        'texto, imagem, texto, botões… Usa ⬆️⬇️ pra reordenar. ' +
+        '{{nome}} vira o nome do cliente, no texto, na legenda e ' +
+        'no cabeçalho/rodapé dos botões. Cabeçalho e rodapé são ' +
+        'opcionais: vazios não aparecem.';
+      caixa.appendChild(dica);
+    }
+    desenhar();
+    return {
+      setBlocos: function(lista) {
+        blocos = (Array.isArray(lista) && lista.length ? lista : [])
+          .map(function(b) {
+            if (b.tipo === 'imagem')
+              return { tipo: 'imagem', imagemId: b.imagemId,
+                url: b.url || '', legenda: b.legenda || '' };
+            if (b.tipo === 'botoes')
+              return { tipo: 'botoes', texto: b.texto || '',
+                cabecalho: b.cabecalho || '', rodape: b.rodape || '',
+                botoes: (b.botoes && b.botoes.length
+                  ? b.botoes.slice(0, 3) : ['Tenho interesse']) };
+            return { tipo: 'texto', texto: b.texto || '' };
+          });
+        if (!blocos.length) blocos = [{ tipo: 'texto', texto: '' }];
+        desenhar();
+      },
+      getBlocos: function() {
+        if (blocos.length > 12)
+          throw new Error('Sequência longa demais: no máximo 12 blocos.');
+        var imagens = blocos.filter(function(b) {
+          return b.tipo === 'imagem';
+        }).length;
+        if (imagens > 8)
+          throw new Error('Imagens demais: no máximo 8 por sequência.');
+        return blocos.map(function(b, i) {
+          if (b.tipo === 'botoes') {
+            var textoBtn = String(b.texto || '').trim();
+            if (!textoBtn)
+              throw new Error('O bloco ' + (i + 1) +
+                ' de botões está sem o texto acima dos botões.');
+            var titulos = (b.botoes || []).map(function(t) {
+              return String(t || '').trim();
+            });
+            if (!titulos.length || titulos.some(function(t) {
+              return !t;
+            }))
+              throw new Error('O bloco ' + (i + 1) +
+                ' precisa de pelo menos 1 botão com texto.');
+            if (titulos.length > 3)
+              throw new Error('No máximo 3 botões por bloco.');
+            return { tipo: 'botoes', texto: textoBtn,
+              cabecalho: String(b.cabecalho || '').trim(),
+              rodape: String(b.rodape || '').trim(),
+              botoes: titulos };
+          }
+          if (b.tipo === 'imagem') {
+            if (!b.imagemId)
+              throw new Error('O bloco ' + (i + 1) +
+                ' está sem imagem. Escolhe a foto/planta de novo.');
+            return { tipo: 'imagem', imagemId: b.imagemId,
+              legenda: String(b.legenda || '').trim() };
+          }
+          var texto = String(b.texto || '').trim();
+          if (!texto)
+            throw new Error('O bloco ' + (i + 1) +
+              ' de texto está vazio. Escreve o texto ou apaga o bloco.');
+          return { tipo: 'texto', texto: texto };
+        });
+      }
+    };
+  }
+
+  /* Enviar pra Meta aprovar: monta UM modelo a partir dos blocos
+     (a sequencia original fica salva). Aprovado nao envia pra
+     ninguem: entra na lista de modelos pra usar fora da janela. */
+  function slugModeloRR(titulo) {
+    return String(titulo || '').toLowerCase()
+      .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'modelo_resposta_rapida';
+  }
+  function montarModeloDosBlocos(r) {
+    var blocos = blocosDaResposta(r);
+    var blocoBotoes = blocos.find(function(b) {
+      return b.tipo === 'botoes';
+    });
+    var cabecalhoTipo = 'nenhum', cabecalhoTexto = '';
+    if (blocoBotoes && blocoBotoes.cabecalho) {
+      cabecalhoTipo = 'texto';
+      cabecalhoTexto = blocoBotoes.cabecalho;
+    }
+    /* Sem imagens neste caminho: so os textos dos blocos e a
+       pergunta dos botoes entram no corpo. Imagem/legenda ficam
+       na sequencia, pra dentro da janela de 24h. */
+    var partesCorpo = [];
+    blocos.forEach(function(b) {
+      if (b.tipo === 'texto') partesCorpo.push(b.texto);
+      else if (b.tipo === 'botoes' && b.texto)
+        partesCorpo.push(b.texto);
+    });
+    return {
+      nome: slugModeloRR(r.titulo),
+      cabecalhoTipo: cabecalhoTipo,
+      cabecalhoTexto: cabecalhoTexto,
+      corpo: partesCorpo.join('\\n\\n'),
+      rodape: blocoBotoes ? (blocoBotoes.rodape || '') : '',
+      botoes: blocoBotoes ? (blocoBotoes.botoes || []).slice(0, 3) : []
+    };
+  }
+  function esconderModeloRR() {
+    var painel = document.getElementById('rrModeloEnvio');
+    if (painel) painel.style.display = 'none';
+  }
+  function abrirModeloRapida(r) {
+    var painel = document.getElementById('rrModeloEnvio');
+    if (!painel) return;
+    esconderPreviaRR();
+    document.getElementById('listaRespostasRapidas').style.display = 'none';
+    document.getElementById('formRespostaRapida').style.display = 'none';
+    document.getElementById('btnNovaRR').style.display = 'none';
+    modalRR.style.display = 'flex';
+    var montado = montarModeloDosBlocos(r);
+    painel.innerHTML = '';
+    painel.style.display = '';
+    function campo(rotulo, elemento) {
+      var lab = document.createElement('label');
+      lab.className = 'rotulo234';
+      lab.textContent = rotulo;
+      painel.appendChild(lab);
+      painel.appendChild(elemento);
+      return elemento;
+    }
+    function entrada(valor, max, placeholder) {
+      var el = document.createElement('input');
+      el.className = 'campo234';
+      el.maxLength = max;
+      el.value = valor || '';
+      el.placeholder = placeholder || '';
+      return el;
+    }
+    var titulo = document.createElement('h3');
+    titulo.style.cssText = 'margin:8px 0 2px;font-size:16px';
+    titulo.textContent = '📝 Modelo pra Meta aprovar (sem imagens ' +
+      'intercaladas): ' + r.titulo;
+    painel.appendChild(titulo);
+    var explica = document.createElement('div');
+    explica.className = 'avisoJanelaRR';
+    explica.textContent = 'São dois caminhos separados: a ' +
+      'SEQUÊNCIA COM IMAGENS (texto, imagem, texto, botões) é pra ' +
+      'dentro da janela de 24h; este MODELO PRA META APROVAR vai ' +
+      'SEM imagens intercaladas, numa mensagem só — cabeçalho de ' +
+      'texto opcional + corpo + rodapé opcional + até 3 botões ' +
+      'opcionais. Montei a partir dos textos da sequência aqui ' +
+      'embaixo (imagens e legendas ficam fora), confere e ajusta. ' +
+      'A sequência original nunca é alterada por este caminho. ' +
+      'Quando a Meta aprovar, o modelo entra na lista de modelos ' +
+      'pra você usar fora da janela de 24h. Nada é enviado pra ' +
+      'cliente agora nem na aprovação: você escolhe e confirma ' +
+      'depois.';
+    painel.appendChild(explica);
+    var nomeEl = campo('Nome do modelo (letras, números e _)',
+      entrada(montado.nome, 64, 'ex.: material_mooca'));
+    var categoriaEl = document.createElement('select');
+    categoriaEl.className = 'campo234';
+    [['MARKETING', 'Marketing (divulgação/oferta)'],
+     ['UTILITY', 'Utilidade (aviso/lembrete de algo já combinado)']]
+      .forEach(function(op) {
+        var o = document.createElement('option');
+        o.value = op[0]; o.textContent = op[1];
+        categoriaEl.appendChild(o);
+      });
+    campo('Categoria (a Meta pode trocar na análise)', categoriaEl);
+    var cabTipoEl = document.createElement('select');
+    cabTipoEl.className = 'campo234';
+    [['nenhum', 'Sem cabeçalho'],
+     ['texto', 'Cabeçalho de texto (opcional)']]
+      .forEach(function(op) {
+        var o = document.createElement('option');
+        o.value = op[0]; o.textContent = op[1];
+        cabTipoEl.appendChild(o);
+      });
+    cabTipoEl.value = montado.cabecalhoTipo;
+    campo('Cabeçalho', cabTipoEl);
+    var cabTextoEl = campo('Texto do cabeçalho (máx. 60 letras)',
+      entrada(montado.cabecalhoTexto, 60, 'Ex.: Vivaz — Rua da Mooca'));
+    function ajustarCabecalho() {
+      cabTextoEl.style.display =
+        cabTipoEl.value === 'texto' ? '' : 'none';
+    }
+    cabTipoEl.addEventListener('change', ajustarCabecalho);
+    ajustarCabecalho();
+    var corpoEl = document.createElement('textarea');
+    corpoEl.className = 'campo234';
+    corpoEl.rows = 5;
+    corpoEl.maxLength = 1024;
+    corpoEl.value = montado.corpo;
+    corpoEl.placeholder = 'Corpo do modelo. {{nome}} vira {{1}}.';
+    campo('Corpo do modelo (máx. 1024 letras; {{nome}} vira ' +
+      'variável {{1}})', corpoEl);
+    var rodapeEl = campo('Rodapé (opcional, máx. 60 letras)',
+      entrada(montado.rodape, 60, 'Ex.: Guaraci | Vivaz'));
+    var botoesEls = [];
+    for (var j = 0; j < 3; j++) {
+      botoesEls.push(campo('Botão ' + (j + 1) +
+        ' (opcional, máx. 25 letras)',
+        entrada(montado.botoes[j] || '', 25,
+          j === 0 ? 'Ex.: Tenho interesse' : '')));
+    }
+    var fb = document.createElement('div');
+    fb.className = 'fichaFeedback';
+    painel.appendChild(fb);
+    var btnEnviar = document.createElement('button');
+    btnEnviar.type = 'button';
+    btnEnviar.className = 'botaoTela';
+    btnEnviar.textContent = '📤 Enviar pra Meta aprovar';
+    btnEnviar.onclick = async function() {
+      btnEnviar.disabled = true;
+      btnEnviar.textContent = '⏳ Mandando pra Meta…';
+      fb.textContent = '';
+      try {
+        var d = await post234('/api/respostas-rapidas/modelo', {
+          respostaId: r.id,
+          nome: nomeEl.value,
+          categoria: categoriaEl.value,
+          cabecalhoTipo: cabTipoEl.value,
+          cabecalhoTexto: cabTextoEl.value,
+          corpo: corpoEl.value,
+          rodape: rodapeEl.value,
+          botoes: botoesEls.map(function(el) { return el.value; })
+        });
+        fb.textContent = '✅ ' + (d.aviso || 'Modelo mandado pra Meta.');
+        fb.className = 'fichaFeedback';
+        btnEnviar.textContent = '✅ Mandado pra Meta';
+        carregarModelosRapidas();
+      } catch (err) {
+        fb.textContent = '⚠️ ' + err.message;
+        fb.className = 'fichaFeedback erro';
+        btnEnviar.disabled = false;
+        btnEnviar.textContent = '📤 Enviar pra Meta aprovar';
+      }
+    };
+    painel.appendChild(btnEnviar);
+    var btnVoltar = document.createElement('button');
+    btnVoltar.type = 'button';
+    btnVoltar.className = 'botaoTela secundario';
+    btnVoltar.textContent = 'Voltar';
+    btnVoltar.onclick = function() {
+      esconderModeloRR();
+      document.getElementById('listaRespostasRapidas')
+        .style.display = '';
+      document.getElementById('btnNovaRR').style.display = '';
+    };
+    painel.appendChild(btnVoltar);
+  }
+  async function carregarModelosRapidas() {
+    var caixa = document.getElementById('listaModelosRapidasConfig');
+    if (!caixa) return;
+    try {
+      var d = await api234('/api/respostas-rapidas/modelos');
+      var modelos = d.modelos || [];
+      if (!modelos.length) {
+        caixa.innerHTML = '<p style="color:#54656f;font-size:13px">' +
+          'Nenhum modelo mandado pra aprovação ainda. No botão ' +
+          '📝 de uma resposta rápida você transforma ela em modelo ' +
+          'pra usar fora da janela de 24h.</p>';
+        return;
+      }
+      var rotulos = { criando: '⏳ criando na Meta',
+        aguardando: '⏳ aguardando aprovação da Meta',
+        aprovado: '✅ aprovado — já está na lista de modelos',
+        recusado: '❌ recusado pela Meta',
+        cancelado: 'cancelado', enviado: '✅ aprovado e enviado',
+        'erro-envio': '⚠️ erro no envio', incerto: '⚠️ envio incerto' };
+      caixa.innerHTML = modelos.map(function(m) {
+        return '<div class="itemRR"><div class="usarRR"><b>' +
+          esc234(m.nomeModelo) + '</b><span>' +
+          esc234(rotulos[m.status] || m.status) + ' · ' +
+          esc234(m.categoriaMeta || m.categoria || '') +
+          (m.erro ? ' · ' + esc234(m.erro) : '') +
+          '</span></div></div>';
+      }).join('');
+    } catch (e) { /* status fica pra proxima abertura */ }
+  }
+  var envioSequenciaRR = null;
+  function esconderPreviaRR() {
+    var previa = document.getElementById('rrPreviaEnvio');
+    if (previa) previa.style.display = 'none';
+    var lista = document.getElementById('listaRespostasRapidas');
+    if (lista) lista.style.display = '';
+    var nova = document.getElementById('btnNovaRR');
+    if (nova) nova.style.display = '';
+    envioSequenciaRR = null;
+  }
+  function janelaFechadaNaTelaRR() {
+    try {
+      if (typeof listaAtual === 'undefined' ||
+          typeof atual === 'undefined' || !atual) return false;
+      var c = listaAtual.find(function(x) { return x.telefone === atual; });
+      if (!c || !c.ultimaClienteTs) return true;
+      return Date.now() - c.ultimaClienteTs >= 24 * 3600000;
+    } catch (e) { return false; }
+  }
+  function mostrarPreviaEnvioRR(r) {
+    var previa = document.getElementById('rrPreviaEnvio');
+    if (!previa) return;
+    var blocos = blocosDaResposta(r);
+    var nome = typeof nomeClienteAtual === 'function'
+      ? nomeClienteAtual() : '';
+    envioSequenciaRR = { id: r.id,
+      chave: 'rrseq-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 12) +
+        Math.random().toString(36).slice(2, 8) };
+    document.getElementById('listaRespostasRapidas').style.display = 'none';
+    document.getElementById('formRespostaRapida').style.display = 'none';
+    document.getElementById('btnNovaRR').style.display = 'none';
+    previa.innerHTML = '';
+    previa.style.display = '';
+    var titulo = document.createElement('h3');
+    titulo.style.cssText = 'margin:8px 0 2px;font-size:16px';
+    titulo.textContent = 'Sequência com imagens — conferir antes ' +
+      'de enviar: ' + r.titulo;
+    previa.appendChild(titulo);
+    var sub = document.createElement('p');
+    sub.style.cssText = 'margin:0;color:#54656f;font-size:13px';
+    sub.textContent = 'Sequência pra dentro da janela de 24h: ' +
+      'vão ' + blocos.length + ' mensagens nesta conversa, nesta ' +
+      'ordem. Nada sai até você tocar em enviar.';
+    previa.appendChild(sub);
+    blocos.forEach(function(b, i) {
+      var div = document.createElement('div');
+      div.className = 'previaBlocoRR';
+      var rotulo = document.createElement('div');
+      rotulo.style.cssText = 'font-size:11.5px;font-weight:700;' +
+        'color:#54656f;margin-bottom:3px';
+      rotulo.textContent = 'Bloco ' + (i + 1) + ' de ' + blocos.length +
+        (b.tipo === 'imagem' ? ' · 📷 imagem'
+          : b.tipo === 'botoes' ? ' · 🔘 botões de resposta'
+          : ' · 💬 texto');
+      div.appendChild(rotulo);
+      if (b.tipo === 'imagem') {
+        var foto = document.createElement('img');
+        foto.alt = 'Imagem do bloco ' + (i + 1);
+        foto.src = b.url || ('/api/respostas-rapidas/imagem/' +
+          encodeURIComponent(b.imagemId));
+        div.appendChild(foto);
+        if (b.legenda) {
+          var leg = document.createElement('div');
+          leg.style.marginTop = '5px';
+          leg.textContent = aplicarNomeRespostaRapida(b.legenda, nome);
+          div.appendChild(leg);
+        }
+      } else if (b.tipo === 'botoes') {
+        if (b.cabecalho) {
+          var cab = document.createElement('div');
+          cab.style.cssText = 'font-weight:800;margin-bottom:3px';
+          cab.textContent =
+            aplicarNomeRespostaRapida(b.cabecalho, nome);
+          div.appendChild(cab);
+        }
+        var corpoBtn = document.createElement('div');
+        corpoBtn.textContent =
+          aplicarNomeRespostaRapida(b.texto, nome);
+        div.appendChild(corpoBtn);
+        if (b.rodape) {
+          var rod = document.createElement('div');
+          rod.style.cssText = 'color:#54656f;font-size:12.5px;' +
+            'margin-top:3px';
+          rod.textContent = aplicarNomeRespostaRapida(b.rodape, nome);
+          div.appendChild(rod);
+        }
+        (b.botoes || []).forEach(function(titulo) {
+          var chip = document.createElement('div');
+          chip.style.cssText = 'margin-top:7px;padding:9px;' +
+            'text-align:center;background:#fff;border-radius:10px;' +
+            'color:#027eb5;font-weight:700;border:1px solid #d1d5db';
+          chip.textContent = titulo;
+          div.appendChild(chip);
+        });
+      } else {
+        var txt = document.createElement('div');
+        txt.textContent = aplicarNomeRespostaRapida(b.texto, nome);
+        div.appendChild(txt);
+      }
+      previa.appendChild(div);
+    });
+    if (janelaFechadaNaTelaRR()) {
+      var aviso = document.createElement('div');
+      aviso.className = 'avisoJanelaRR';
+      aviso.textContent = '⚠️ A janela de 24h desse cliente parece ' +
+        'fechada: texto/imagem não vai agora. Usa um modelo ' +
+        'aprovado, ou espera ele responder pra reabrir a janela.';
+      previa.appendChild(aviso);
+    }
+    var fb = document.createElement('div');
+    fb.className = 'fichaFeedback';
+    previa.appendChild(fb);
+    var btnEnviar = document.createElement('button');
+    btnEnviar.type = 'button';
+    btnEnviar.className = 'botaoTela';
+    btnEnviar.textContent = '📤 Enviar sequência (' + blocos.length +
+      ' mensagens)';
+    btnEnviar.onclick = async function() {
+      if (!envioSequenciaRR) return;
+      btnEnviar.disabled = true;
+      btnEnviar.textContent = '⏳ Enviando bloco a bloco…';
+      fb.textContent = '';
+      try {
+        var resp = await fetch('/api/respostas-rapidas/enviar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: envioSequenciaRR.id,
+            telefone: atual, chave: envioSequenciaRR.chave }) });
+        var d = await resp.json().catch(function() { return {}; });
+        if (d.ok) {
+          fecharModalRespostas();
+          avisar234('✅ Sequência enviada (' + d.total +
+            ' mensagens, na ordem).');
+          try {
+            if (typeof abrir === 'function' && atual) abrir(atual, false);
+          } catch (e) {}
+          return;
+        }
+        fb.textContent = '⚠️ ' + (d.erro ||
+          'Não consegui enviar a sequência. Tenta de novo.');
+        fb.className = 'fichaFeedback erro';
+        btnEnviar.disabled = false;
+        btnEnviar.textContent = d.parouEm != null
+          ? '🔁 Tentar de novo a partir do bloco ' + (d.parouEm + 1)
+          : '🔁 Conferir de novo e enviar';
+      } catch (err) {
+        fb.textContent = '⚠️ Não consegui falar com o painel agora. ' +
+          'Os blocos que já foram não repetem: tenta de novo.';
+        fb.className = 'fichaFeedback erro';
+        btnEnviar.disabled = false;
+        btnEnviar.textContent = '🔁 Tentar de novo (sem repetir os enviados)';
+      }
+    };
+    previa.appendChild(btnEnviar);
+    var btnVoltar = document.createElement('button');
+    btnVoltar.type = 'button';
+    btnVoltar.className = 'botaoTela secundario';
+    btnVoltar.textContent = 'Voltar';
+    btnVoltar.onclick = esconderPreviaRR;
+    previa.appendChild(btnVoltar);
+  }
+  function usarRespostaRapida(r) {
+    var blocos = blocosDaResposta(r);
+    /* So texto, um bloco: comportamento aprovado, insere no campo. */
+    if (blocos.length === 1 && blocos[0].tipo === 'texto') {
+      inserirRespostaRapida(blocos[0].texto);
+      return;
+    }
+    mostrarPreviaEnvioRR(r);
+  }
+
   var modalRR = document.createElement('div');
   modalRR.id = 'modalRespostasRapidas';
   modalRR.innerHTML = '<div class="caixaRR" role="dialog" ' +
     'aria-label="Respostas rápidas">' +
     '<h2 style="margin:0 0 4px;font-size:18px">⚡ Respostas rápidas</h2>' +
     '<p style="margin:0 0 6px;color:#54656f;font-size:13.5px">' +
-    'Toca numa resposta e ela entra no campo da conversa pra você ' +
-    'conferir e enviar no botão. Nada sai sozinho. ' +
+    'Dois caminhos: SEQUÊNCIA COM IMAGENS pra dentro da janela ' +
+    'de 24h (toca na resposta; só texto entra no campo, com ' +
+    'imagem/botões mostra a prévia e só envia confirmando) e ' +
+    'MODELO PRA META APROVAR sem imagens (botão 📝), pra usar ' +
+    'fora da janela depois de aprovado. Nada sai sozinho. ' +
     '{{nome}} vira o nome do cliente.</p>' +
     '<div id="listaRespostasRapidas"></div>' +
+    '<div id="rrPreviaEnvio" style="display:none"></div>' +
+    '<div id="rrModeloEnvio" style="display:none"></div>' +
     '<div id="formRespostaRapida" style="display:none;margin-top:14px;' +
     'border-top:1px solid #e9edef;padding-top:10px">' +
     '<label class="rotulo234" for="rrTitulo">Nome da resposta</label>' +
     '<input id="rrTitulo" class="campo234" maxlength="60" ' +
     'placeholder="Ex.: Preço">' +
-    '<label class="rotulo234" for="rrTexto">Texto</label>' +
-    '<textarea id="rrTexto" class="campo234" rows="4" maxlength="1000" ' +
-    'placeholder="Olá {{nome}}! ..."></textarea>' +
+    '<span class="rotulo234">Sequência com imagens (pra dentro ' +
+    'da janela de 24h) — blocos na ordem do envio</span>' +
+    '<div id="rrEditor"></div>' +
     '<div id="rrFeedback" class="fichaFeedback"></div>' +
     '<button type="button" class="botaoTela" id="btnSalvarRR">' +
     'Salvar resposta</button>' +
@@ -18054,15 +19610,23 @@ const SCRIPT_MELHORIAS_234 = `<script>
   modalRR.addEventListener('click', function(e) {
     if (e.target === modalRR) fecharModalRespostas();
   });
+  var editorRRModal = criarEditorBlocosRR('rrEditor', function(msg) {
+    var fb = document.getElementById('rrFeedback');
+    fb.textContent = msg;
+    fb.className = 'fichaFeedback' + (msg ? ' erro' : '');
+  });
   var rrEditandoId = '';
-  function fecharModalRespostas() { modalRR.style.display = 'none'; }
+  function fecharModalRespostas() {
+    modalRR.style.display = 'none';
+    esconderPreviaRR();
+    esconderModeloRR();
+  }
   window.fecharModalRespostas = fecharModalRespostas;
   function mostrarFormRR(resposta) {
     rrEditandoId = resposta ? resposta.id : '';
     document.getElementById('rrTitulo').value =
       resposta ? resposta.titulo : '';
-    document.getElementById('rrTexto').value =
-      resposta ? resposta.texto : '';
+    editorRRModal.setBlocos(resposta ? blocosDaResposta(resposta) : null);
     document.getElementById('rrFeedback').textContent = '';
     document.getElementById('formRespostaRapida').style.display = '';
     document.getElementById('rrTitulo').focus();
@@ -18078,7 +19642,11 @@ const SCRIPT_MELHORIAS_234 = `<script>
         return '<div class="itemRR">' +
           '<button type="button" class="usarRR" data-rr-usar="' +
           esc234(r.id) + '"><b>' + esc234(r.titulo) + '</b><span>' +
-          esc234(r.texto) + '</span></button>' +
+          esc234(resumoBlocosRR(r)) + '</span></button>' +
+          '<button type="button" class="miniRR" data-rr-modelo="' +
+          esc234(r.id) + '" title="Modelo pra Meta aprovar (sem imagens intercaladas)" ' +
+          'aria-label="Enviar ' + esc234(r.titulo) +
+          ' pra Meta aprovar">📝</button>' +
           '<button type="button" class="miniRR" data-rr-editar="' +
           esc234(r.id) + '" title="Editar" aria-label="Editar ' +
           esc234(r.titulo) + '">✏️</button>' +
@@ -18092,13 +19660,19 @@ const SCRIPT_MELHORIAS_234 = `<script>
   document.getElementById('listaRespostasRapidas')
     .addEventListener('click', async function(e) {
       var usar = e.target.closest('[data-rr-usar]');
+      var modelo = e.target.closest('[data-rr-modelo]');
       var editar = e.target.closest('[data-rr-editar]');
       var apagar = e.target.closest('[data-rr-apagar]');
       if (usar) {
         var r = respostasRapidas.find(function(x) {
           return x.id === usar.getAttribute('data-rr-usar');
         });
-        if (r) inserirRespostaRapida(r.texto);
+        if (r) usarRespostaRapida(r);
+      } else if (modelo) {
+        var rm = respostasRapidas.find(function(x) {
+          return x.id === modelo.getAttribute('data-rr-modelo');
+        });
+        if (rm) abrirModeloRapida(rm);
       } else if (editar) {
         var r2 = respostasRapidas.find(function(x) {
           return x.id === editar.getAttribute('data-rr-editar');
@@ -18133,7 +19707,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
       var d = await post234('/api/respostas-rapidas', {
         id: rrEditandoId || undefined,
         titulo: document.getElementById('rrTitulo').value,
-        texto: document.getElementById('rrTexto').value });
+        blocos: editorRRModal.getBlocos() });
       respostasRapidas = d.respostas || respostasRapidas;
       document.getElementById('formRespostaRapida').style.display = 'none';
       rrEditandoId = '';
@@ -18158,6 +19732,10 @@ const SCRIPT_MELHORIAS_234 = `<script>
     }
     await carregarRespostasRapidas();
     document.getElementById('formRespostaRapida').style.display = 'none';
+    esconderPreviaRR();
+    esconderModeloRR();
+    document.getElementById('listaRespostasRapidas').style.display = '';
+    document.getElementById('btnNovaRR').style.display = '';
     modalRR.style.display = 'flex';
   };
   /* Botao na linha do modelo, computador e celular. */
@@ -18167,7 +19745,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
     btnRR.type = 'button';
     btnRR.id = 'btnRespostasRapidas';
     btnRR.textContent = '⚡ Rápidas';
-    btnRR.title = 'Respostas rápidas: insere no campo pra conferir e enviar no botão';
+    btnRR.title = 'Respostas rápidas: texto insere no campo; sequência com imagem mostra prévia pra confirmar';
     btnRR.style.cssText = 'flex:0 0 auto;background:#d97706;color:#fff;' +
       'border:0;border-radius:999px;padding:5px 13px;font-size:12px;' +
       'font-weight:700;cursor:pointer;min-height:40px';
@@ -18461,7 +20039,12 @@ const SCRIPT_MELHORIAS_234 = `<script>
           return '<div class="itemRR"><button type="button" ' +
             'class="usarRR" data-rr-config-editar="' + esc234(r.id) +
             '"><b>' + esc234(r.titulo) + '</b><span>' +
-            esc234(r.texto) + '</span></button>' +
+            esc234(resumoBlocosRR(r)) + '</span></button>' +
+            '<button type="button" class="miniRR" ' +
+            'data-rr-config-modelo="' + esc234(r.id) +
+            '" title="Modelo pra Meta aprovar (sem imagens intercaladas)" ' +
+            'aria-label="Enviar ' + esc234(r.titulo) +
+            ' pra Meta aprovar">📝</button>' +
             '<button type="button" class="miniRR" ' +
             'data-rr-config-apagar="' + esc234(r.id) +
             '" title="Apagar" aria-label="Apagar ' + esc234(r.titulo) +
@@ -18518,18 +20101,30 @@ const SCRIPT_MELHORIAS_234 = `<script>
     cartaoRR.id = 'cartaoRespostas234';
     cartaoRR.innerHTML =
       '<h2>⚡ Respostas rápidas</h2>' +
-      '<p>Textos prontos de um toque na conversa (botão ⚡ Rápidas). ' +
-      'Tocar insere no campo pra conferir e enviar no botão; ' +
-      '{{nome}} vira o nome do cliente. Toca numa resposta aqui pra ' +
-      'editar, ou cria uma nova.</p>' +
+      '<p>Respostas prontas de um toque na conversa (botão ' +
+      '⚡ Rápidas), em dois caminhos separados: SEQUÊNCIA COM ' +
+      'IMAGENS (texto, foto/planta e botões de resposta, ex.: ' +
+      'Tenho interesse) pra dentro da janela de 24h — só texto ' +
+      'insere no campo, com imagem/botões mostra a prévia e só ' +
+      'envia ' +
+      'confirmando; e MODELO PRA META APROVAR sem imagens ' +
+      'intercaladas (botão 📝 em cada resposta), uma mensagem só ' +
+      'com cabeçalho de texto, corpo, rodapé e botões opcionais, ' +
+      'pra usar fora da janela depois de aprovado. A sequência ' +
+      'original nunca é alterada pelo caminho da Meta. {{nome}} ' +
+      'vira o nome do cliente, no texto e na legenda. Toca numa ' +
+      'resposta aqui pra editar, ou cria uma nova.</p>' +
       '<div id="listaRespostasConfig234"></div>' +
+      '<h3 style="margin:16px 0 4px;font-size:15px">📝 Modelos ' +
+      'mandados pra Meta aprovar</h3>' +
+      '<div id="listaModelosRapidasConfig"></div>' +
       '<div id="formRespostaConfig234" style="display:none;margin-top:14px;' +
       'border-top:1px solid #e9edef;padding-top:10px">' +
       '<label class="rotulo234" for="rrConfigTitulo">Nome da resposta</label>' +
       '<input id="rrConfigTitulo" class="campo234" maxlength="60">' +
-      '<label class="rotulo234" for="rrConfigTexto">Texto</label>' +
-      '<textarea id="rrConfigTexto" class="campo234" rows="4" ' +
-      'maxlength="1000"></textarea>' +
+      '<span class="rotulo234">Sequência com imagens (pra ' +
+      'dentro da janela de 24h) — blocos na ordem do envio</span>' +
+      '<div id="rrConfigEditor"></div>' +
       '<div id="rrConfigFeedback" class="fichaFeedback"></div>' +
       '<button type="button" class="botaoTela" ' +
       'id="btnSalvarRRConfig">Salvar resposta</button>' +
@@ -18538,13 +20133,19 @@ const SCRIPT_MELHORIAS_234 = `<script>
       '<button type="button" class="botaoTela" id="btnNovaRRConfig" ' +
       'style="margin-top:14px">➕ Nova resposta rápida</button>';
     telaConfig.appendChild(cartaoRR);
+    var editorRRConfig = criarEditorBlocosRR('rrConfigEditor',
+      function(msg) {
+        var fb = document.getElementById('rrConfigFeedback');
+        fb.textContent = msg;
+        fb.className = 'fichaFeedback' + (msg ? ' erro' : '');
+      });
     var rrConfigEditandoId = '';
     function mostrarFormRRConfig(resposta) {
       rrConfigEditandoId = resposta ? resposta.id : '';
       document.getElementById('rrConfigTitulo').value =
         resposta ? resposta.titulo : '';
-      document.getElementById('rrConfigTexto').value =
-        resposta ? resposta.texto : '';
+      editorRRConfig.setBlocos(
+        resposta ? blocosDaResposta(resposta) : null);
       document.getElementById('rrConfigFeedback').textContent = '';
       document.getElementById('formRespostaConfig234').style.display = '';
       document.getElementById('rrConfigTitulo').focus();
@@ -18552,8 +20153,15 @@ const SCRIPT_MELHORIAS_234 = `<script>
     document.getElementById('listaRespostasConfig234')
       .addEventListener('click', async function(e) {
         var editar = e.target.closest('[data-rr-config-editar]');
+        var modeloCfg = e.target.closest('[data-rr-config-modelo]');
         var apagar = e.target.closest('[data-rr-config-apagar]');
-        if (editar) {
+        if (modeloCfg) {
+          var rmc = respostasRapidas.find(function(x) {
+            return x.id ===
+              modeloCfg.getAttribute('data-rr-config-modelo');
+          });
+          if (rmc) abrirModeloRapida(rmc);
+        } else if (editar) {
           var r = respostasRapidas.find(function(x) {
             return x.id === editar.getAttribute('data-rr-config-editar');
           });
@@ -18587,7 +20195,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
           var d = await post234('/api/respostas-rapidas', {
             id: rrConfigEditandoId || undefined,
             titulo: document.getElementById('rrConfigTitulo').value,
-            texto: document.getElementById('rrConfigTexto').value });
+            blocos: editorRRConfig.getBlocos() });
           respostasRapidas = d.respostas || respostasRapidas;
           document.getElementById('formRespostaConfig234')
             .style.display = 'none';
@@ -18619,6 +20227,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
 
   carregarConfigParada();
   carregarRespostasRapidas();
+  carregarModelosRapidas();
   atualizarBtnParadas();
   desenharVisitaFicha();
 })();
