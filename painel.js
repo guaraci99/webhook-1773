@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-melhorias-234-1';
+const VERSAO_PAINEL = '2027-01-02-melhorias-235-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -93,7 +93,7 @@ app.use(async (req, res, next) => {
 // aplicativo instalado no iPhone mostra a tela velha depois de um deploy.
 app.use((req, res, next) => {
   const paginaHtml = ['/', '/funil', '/lista-negra', '/disparos', '/login'].includes(req.path);
-  const dadosConversa = req.path === '/api/versao' || req.path.startsWith('/api/conversas') || req.path.startsWith('/api/ficha') || req.path.startsWith('/api/contatos') || req.path.startsWith('/api/robo') || req.path.startsWith('/api/campanhas') || req.path.startsWith('/api/relatorios');
+  const dadosConversa = req.path === '/api/versao' || req.path.startsWith('/api/conversas') || req.path.startsWith('/api/ficha') || req.path.startsWith('/api/contatos') || req.path.startsWith('/api/robo') || req.path.startsWith('/api/campanhas') || req.path.startsWith('/api/relatorios') || req.path.startsWith('/api/agenda') || req.path.startsWith('/api/resumo-dia') || req.path.startsWith('/api/mensagens-agendadas');
   if (req.method === 'GET' && (paginaHtml || dadosConversa)) {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.set('Pragma', 'no-cache');
@@ -12712,7 +12712,8 @@ const PK_BACKUP = {
   campanha_destinatarios: 'id', mensagens: 'id',
   biblioteca_audio: 'arquivo', etiquetas_historico: 'id',
   pastas_credito: 'telefone', anuncios_gastos: 'id', modelos_novos_fila: 'id',
-  respostas_rapidas: 'id', visitas_agendadas: 'id'
+  respostas_rapidas: 'id', visitas_agendadas: 'id',
+  mensagens_agendadas: 'id'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
 // mascarados no backup, entao restaurar push_subs/push_config so
@@ -13949,7 +13950,8 @@ app.post('/api/limpeza-conversas/executar', async (req, res) => {
     const tabelasApagar = ['mensagens', 'etiquetas_conversas',
       'etiquetas_historico', 'contatos_ficha', 'conversas_vistas',
       'robo_conversas', 'nomes_salvos', 'envios_idempotentes',
-      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas'];
+      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas',
+      'mensagens_agendadas'];
     const apagadasPorTabela = {};
     const cliente = await banco.connect();
     try {
@@ -16706,6 +16708,9 @@ function garantirTabelasMelhorias() {
     promessaTabelasMelhorias = (async () => {
       await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas (id TEXT PRIMARY KEY, titulo TEXT, texto TEXT, ordem INT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS visitas_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, quando BIGINT, lembrete_min INT, lembrete_em BIGINT, lembrete_enviado_em BIGINT, status TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS mensagens_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, texto TEXT, quando BIGINT, status TEXT, erro TEXT, criado_em BIGINT, criado_por TEXT, atualizado_em BIGINT, enviado_em BIGINT)');
+      await banco.query('CREATE INDEX IF NOT EXISTS mensagens_agendadas_status_quando_idx ON mensagens_agendadas (status, quando)');
+      await banco.query('CREATE INDEX IF NOT EXISTS mensagens_agendadas_telefone_idx ON mensagens_agendadas (telefone, quando)');
       await garantirTabelaConfig();
       return true;
     })().catch(e => { promessaTabelasMelhorias = null; throw e; });
@@ -17148,6 +17153,614 @@ app.post('/api/visitas/status', async (req, res) => {
       visitas: await listarVisitasTelefone(String(anterior.telefone)) });
   } catch (e) {
     res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui atualizar a visita.') });
+  }
+});
+
+// ===== MELHORIAS 235: AGENDA DO DIA, MENSAGEM AGENDADA, RESUMO DO DIA =====
+// 2) Agenda: visitas de hoje/amanha/proximos dias de TODAS as fichas,
+//    agrupadas pelo dia em America/Sao_Paulo (servidor pode estar em
+//    UTC; o fuso e tratado explicitamente aqui, nunca pelo relogio do
+//    servidor). Feita/cancelar/reabrir reaproveita /api/visitas/status.
+// 3) Mensagem agendada: o operador escreve e aprova cada agendamento;
+//    na hora marcada o painel envia SOMENTE se a janela de 24h do
+//    cliente estiver aberta naquele momento. Janela fechada = NAO
+//    envia e deixa aviso visivel na conversa. Claim atomico
+//    (pendente -> enviando) + idLocal deterministico no
+//    chamarMetaUmaVez: restart/instancia dupla nao duplica nem perde.
+// 5) Resumo do dia: numeros com as MESMAS definicoes de aguardando
+//    (conversaAguardandoServidor) e parada (conversaParadaServidor)
+//    da lista; "hoje" em America/Sao_Paulo. Sem dado = 0 honesto.
+// Tabela nova mensagens_agendadas (CREATE TABLE IF NOT EXISTS em
+// garantirTabelasMelhorias; PK registrada em PK_BACKUP; limpeza e
+// exclusao em lote apagam as agendadas do telefone junto).
+const mensagensAgendadasMemoria = new Map();
+const STATUS_AGENDADA = ['pendente', 'enviando', 'enviada', 'falhou',
+  'cancelada', 'janela_fechada'];
+/* ---- Dia em America/Sao_Paulo, explicito (Intl, nao o TZ do servidor) ---- */
+const fmtDiaSP235 = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit',
+  day: '2-digit' });
+const fmtPartesSP235 = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  hourCycle: 'h23' });
+function diaSaoPaulo235(ts) {
+  // en-CA devolve AAAA-MM-DD; monta das partes pra nao depender do formato.
+  const partes = {};
+  for (const p of fmtDiaSP235.formatToParts(new Date(Number(ts))))
+    partes[p.type] = p.value;
+  return partes.year + '-' + partes.month + '-' + partes.day;
+}
+function deslocamentoSaoPaulo235(ts) {
+  const partes = {};
+  for (const p of fmtPartesSP235.formatToParts(new Date(Number(ts))))
+    partes[p.type] = p.value;
+  const comoUtc = Date.UTC(Number(partes.year), Number(partes.month) - 1,
+    Number(partes.day), Number(partes.hour), Number(partes.minute),
+    Number(partes.second));
+  return comoUtc - Math.floor(Number(ts) / 1000) * 1000;
+}
+function inicioDiaSaoPaulo235(dia) {
+  const p = String(dia).split('-').map(Number);
+  const meiaNoiteUtc = Date.UTC(p[0], p[1] - 1, p[2]);
+  // Deslocamento medido no meio do dia (longe de virada de horario).
+  return meiaNoiteUtc - deslocamentoSaoPaulo235(meiaNoiteUtc + 12 * 3600000);
+}
+function somarDias235(dia, n) {
+  const p = String(dia).split('-').map(Number);
+  return new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)).toISOString().slice(0, 10);
+}
+function horaSaoPaulo235(ts) {
+  return new Date(Number(ts)).toLocaleTimeString('pt-BR', {
+    timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+}
+/* ---- Janela de 24h: ultima mensagem CONVERSACIONAL do cliente ---- */
+function ultimaClienteConversacionalTs235(tel) {
+  const c = conversas.get(String(tel));
+  if (!c) return null;
+  let ultima = null;
+  for (const m of c.mensagens || []) {
+    if (m.de !== 'cliente' || TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
+    const ts = Number(m.ts) || 0;
+    if (ts > 0 && (ultima === null || ts > ultima)) ultima = ts;
+  }
+  return ultima;
+}
+function janela24h235(tel, agora) {
+  const ts = agora || Date.now();
+  const ultima = ultimaClienteConversacionalTs235(tel);
+  const fechaEm = ultima ? ultima + 24 * 3600000 : null;
+  return { aberta: !!fechaEm && fechaEm > ts, ultimaClienteTs: ultima,
+    fechaEm: fechaEm };
+}
+function nomeCliente235(tel) {
+  const ficha = fichasContatos.get(String(tel));
+  if (ficha && ficha.nome) return String(ficha.nome).slice(0, 120);
+  const salvo = cacheNomesSalvos.get(String(tel));
+  if (salvo) return String(salvo).slice(0, 120);
+  const c = conversas.get(String(tel));
+  if (c && c.nome && c.nome !== String(tel)) return String(c.nome).slice(0, 120);
+  return '';
+}
+/* ================= 2) AGENDA DO DIA ================= */
+async function etiquetasPorTelefone235() {
+  // telefone -> {projeto, sub}; sem banco ou erro = vazio (agenda segue).
+  const mapa = {};
+  if (!banco) return mapa;
+  try {
+    await garantirEtiquetasBanco();
+    const cfg = await lerConfigEtiquetasBanco();
+    const r = await banco.query(
+      'SELECT telefone, etiqueta, sub10, sub11, subs FROM etiquetas_conversas');
+    for (const l of r.rows) {
+      const tel = String(l.telefone || '').replace(/[^0-9]/g, '');
+      const idx = indiceValido(l.etiqueta);
+      if (!tel || idx === null || idx >= cfg.nomes.length) continue;
+      const subs = parseSubsEtiquetas(l.subs);
+      if (indiceSubValido(l.sub10) !== null && subs[0] === undefined)
+        subs[0] = indiceSubValido(l.sub10);
+      if (indiceSubValido(l.sub11) !== null && subs[1] === undefined)
+        subs[1] = indiceSubValido(l.sub11);
+      const subIdx = subs[idx];
+      mapa[tel] = { projeto: cfg.nomes[idx] || '',
+        sub: subIdx !== undefined ? (cfg.nomesSub[subIdx] || '') : '' };
+    }
+  } catch (e) {
+    console.log('agenda: erro lendo etiquetas (segue sem projeto)', e.message);
+  }
+  return mapa;
+}
+async function listarVisitasAgenda235(desdeTs, ateTs) {
+  if (!banco)
+    return [...visitasMemoria.values()]
+      .filter(v => Number(v.quando) >= desdeTs && Number(v.quando) < ateTs)
+      .sort((a, b) => (a.quando || 0) - (b.quando || 0))
+      .map(visitaPublica);
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    'SELECT * FROM visitas_agendadas WHERE quando >= $1 AND quando < $2 ' +
+    'ORDER BY quando ASC LIMIT 500', [desdeTs, ateTs]);
+  return r.rows.map(visitaPublica);
+}
+async function montarAgenda235(diasPedido, agora) {
+  const ts = agora || Date.now();
+  const dias = Math.min(14, Math.max(1, Number(diasPedido) || 7));
+  const hoje = diaSaoPaulo235(ts);
+  const inicioHoje = inicioDiaSaoPaulo235(hoje);
+  const fim = inicioDiaSaoPaulo235(somarDias235(hoje, dias));
+  // Atrasadas: agendada que passou e ninguem marcou (ultimos 30 dias).
+  const desde = inicioHoje - 30 * 86400000;
+  const [visitas, etiquetas] = await Promise.all([
+    listarVisitasAgenda235(desde, fim), etiquetasPorTelefone235()]);
+  const grupos = { atrasadas: [], hoje: [], amanha: [], proximos: [] };
+  const amanha = somarDias235(hoje, 1);
+  for (const v of visitas) {
+    const dia = diaSaoPaulo235(v.quando);
+    const etq = etiquetas[v.telefone] || {};
+    const item = Object.assign({}, v, {
+      nome: v.nome || nomeCliente235(v.telefone),
+      dia: dia, hora: horaSaoPaulo235(v.quando),
+      projeto: etq.projeto || '', sub: etq.sub || '' });
+    if (dia < hoje) {
+      if (v.status === 'agendada') grupos.atrasadas.push(item);
+    } else if (dia === hoje) grupos.hoje.push(item);
+    else if (dia === amanha) grupos.amanha.push(item);
+    else grupos.proximos.push(item);
+  }
+  return { ok: true, semBanco: !banco, hoje: hoje, amanha: amanha,
+    dias: dias, geradoEm: ts, grupos: grupos,
+    totais: { atrasadas: grupos.atrasadas.length,
+      hoje: grupos.hoje.length, amanha: grupos.amanha.length,
+      proximos: grupos.proximos.length } };
+}
+app.get('/api/agenda', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json(await montarAgenda235(req.query.dias));
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar a agenda de visitas.') });
+  }
+});
+/* ================= 3) MENSAGEM AGENDADA ================= */
+function agendadaPublica235(l) {
+  if (!l) return null;
+  return { id: String(l.id), telefone: String(l.telefone),
+    nome: l.nome || '', texto: l.texto || '',
+    quando: Number(l.quando) || null,
+    status: STATUS_AGENDADA.includes(l.status) ? l.status : 'pendente',
+    erro: l.erro || '', criadoEm: Number(l.criado_em) || null,
+    criadoPor: l.criado_por || '',
+    atualizadoEm: Number(l.atualizado_em) || null,
+    enviadoEm: Number(l.enviado_em) || null };
+}
+async function gravarAgendada235(linha) {
+  if (!banco) { mensagensAgendadasMemoria.set(linha.id, linha); return linha; }
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    'INSERT INTO mensagens_agendadas (id,telefone,nome,texto,quando,status,erro,criado_em,criado_por,atualizado_em,enviado_em) ' +
+    'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ' +
+    'ON CONFLICT (id) DO UPDATE SET telefone=$2,nome=$3,texto=$4,quando=$5,status=$6,erro=$7,atualizado_em=$10,enviado_em=$11 RETURNING *',
+    [linha.id, linha.telefone, linha.nome, linha.texto, linha.quando,
+     linha.status, linha.erro || null, linha.criado_em, linha.criado_por,
+     linha.atualizado_em, linha.enviado_em || null]);
+  return r.rows[0] || linha;
+}
+async function atualizarStatusAgendada235(id, status, erro, agora) {
+  const ts = agora || Date.now();
+  if (!banco) {
+    const linha = mensagensAgendadasMemoria.get(id);
+    if (!linha) return null;
+    linha.status = status; linha.erro = erro || '';
+    linha.atualizado_em = ts;
+    if (status === 'enviada') linha.enviado_em = ts;
+    return linha;
+  }
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    'UPDATE mensagens_agendadas SET status=$2, erro=$3, atualizado_em=$4, ' +
+    'enviado_em = CASE WHEN $2 = \'enviada\' THEN $4 ELSE enviado_em END ' +
+    'WHERE id=$1 RETURNING *', [id, status, erro || null, ts]);
+  return r.rows[0] || null;
+}
+async function listarAgendadasTelefone235(tel) {
+  const limiteRecentes = Date.now() - 48 * 3600000;
+  let linhas;
+  if (!banco) {
+    linhas = [...mensagensAgendadasMemoria.values()]
+      .filter(l => String(l.telefone) === String(tel))
+      .sort((a, b) => (a.quando || 0) - (b.quando || 0));
+  } else {
+    await garantirTabelasMelhorias();
+    const r = await banco.query(
+      'SELECT * FROM mensagens_agendadas WHERE telefone = $1 ' +
+      'ORDER BY quando ASC LIMIT 100', [tel]);
+    linhas = r.rows;
+  }
+  const pendentes = [], recentes = [];
+  for (const l of linhas) {
+    const pub = agendadaPublica235(l);
+    if (pub.status === 'pendente' || pub.status === 'enviando')
+      pendentes.push(pub);
+    else if ((pub.atualizadoEm || 0) >= limiteRecentes) recentes.push(pub);
+  }
+  return { pendentes: pendentes, recentes: recentes.slice(-10) };
+}
+function registrarAvisoAgendada235(tel, texto, agora) {
+  // Aviso VISIVEL na conversa (bolha de sistema): nao conta como
+  // resposta de atendimento, nao renova janela, nao tira do aguardando.
+  try {
+    pegarConversa(String(tel)).mensagens.push({
+      de: 'eu', tipo: 'system', texto: texto, ts: agora || Date.now(),
+      operador: 'Painel', status: 'failed',
+      erroStatus: texto, statusTs: agora || Date.now() });
+    try { cacheConversas.ts = 0; } catch (e) {}
+  } catch (e) {
+    console.log('agendada: erro registrando aviso na conversa', e.message);
+  }
+}
+app.get('/api/mensagens-agendadas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = telefoneValidadoServidor(req.query.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  try {
+    const lista = await listarAgendadasTelefone235(tel);
+    res.json({ ok: true, semBanco: !banco, telefone: tel,
+      pendentes: lista.pendentes, recentes: lista.recentes,
+      janela: janela24h235(tel) });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar as mensagens agendadas.') });
+  }
+});
+app.post('/api/mensagens-agendadas', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const tel = telefoneValidadoServidor(corpo.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  const texto = textoValidadoServidor(corpo.texto, 4096);
+  if (!texto || !texto.trim())
+    return res.status(400).json({ erro: 'Escreve a mensagem que vai ser agendada (máximo 4096 letras).' });
+  const quando = Number(corpo.quando);
+  const agora = Date.now();
+  if (!Number.isFinite(quando) || quando <= agora + 30000)
+    return res.status(400).json({ erro: 'Escolhe uma data e hora daqui pra frente pra agendar (pelo menos 1 minuto).' });
+  if (quando > agora + 30 * 86400000)
+    return res.status(400).json({ erro: 'Data longe demais pra mensagem agendada (máximo 30 dias). Confere o dia e o mês.' });
+  // Janela ja fechada ao agendar: recusa claro (mensagem comum nao
+  // sairia; pra esse cliente e modelo aprovado).
+  const janela = janela24h235(tel, agora);
+  if (!janela.aberta)
+    return res.status(400).json({ erro: 'A janela de 24h desse cliente já fechou, então mensagem comum agendada não sairia. Pra ele, usa um modelo aprovado.' });
+  try {
+    const pendentes = (await listarAgendadasTelefone235(tel)).pendentes;
+    if (pendentes.length >= 20)
+      return res.status(400).json({ erro: 'Já tem 20 mensagens agendadas esperando pra esse cliente. Cancela alguma antes de agendar outra.' });
+    const linha = { id: novoIdMelhorias('ag_'), telefone: tel,
+      nome: nomeCliente235(tel), texto: texto.trim(),
+      quando: Math.round(quando), status: 'pendente', erro: '',
+      criado_em: agora, criado_por: operador, atualizado_em: agora,
+      enviado_em: null };
+    const salva = await gravarAgendada235(linha);
+    const lista = await listarAgendadasTelefone235(tel);
+    res.json({ ok: true, semBanco: !banco,
+      agendada: agendadaPublica235(salva),
+      pendentes: lista.pendentes, recentes: lista.recentes,
+      janela: janela,
+      avisoJanela: quando >= janela.fechaEm
+        ? 'Atenção: a janela de 24h fecha antes do horário agendado. Se o cliente não falar de novo até lá, a mensagem NÃO vai ser enviada e fica o aviso na conversa.'
+        : '' });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui agendar a mensagem.') });
+  }
+});
+app.post('/api/mensagens-agendadas/cancelar', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const id = String((req.body || {}).id || '').trim();
+  if (!id) return res.status(400).json({ erro: 'Escolhe a mensagem agendada pra cancelar.' });
+  try {
+    // Cancelar so vale em pendente (claim atomico): se o worker ja
+    // pegou (enviando/enviada), nao finge que cancelou.
+    let linha = null;
+    if (!banco) {
+      const atualMem = mensagensAgendadasMemoria.get(id);
+      if (atualMem && atualMem.status === 'pendente') {
+        atualMem.status = 'cancelada';
+        atualMem.atualizado_em = Date.now();
+        linha = atualMem;
+      } else linha = atualMem || null;
+    } else {
+      await garantirTabelasMelhorias();
+      const r = await banco.query(
+        "UPDATE mensagens_agendadas SET status='cancelada', atualizado_em=$2 " +
+        "WHERE id=$1 AND status='pendente' RETURNING *", [id, Date.now()]);
+      if (r.rows.length) linha = r.rows[0];
+      else {
+        const r2 = await banco.query(
+          'SELECT * FROM mensagens_agendadas WHERE id = $1', [id]);
+        linha = r2.rows[0] || null;
+      }
+    }
+    if (!linha)
+      return res.status(404).json({ erro: 'Essa mensagem agendada não existe mais. Atualiza a conversa.' });
+    const pub = agendadaPublica235(linha);
+    if (pub.status !== 'cancelada')
+      return res.status(400).json({ erro: 'Não deu pra cancelar: essa mensagem já está ' +
+        (pub.status === 'enviando' ? 'sendo enviada agora.' :
+         pub.status === 'enviada' ? 'enviada.' : 'encerrada (' + pub.status + ').'),
+        agendada: pub });
+    const lista = await listarAgendadasTelefone235(pub.telefone);
+    res.json({ ok: true, semBanco: !banco, agendada: pub,
+      pendentes: lista.pendentes, recentes: lista.recentes });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui cancelar a mensagem agendada.') });
+  }
+});
+async function reivindicarAgendada235(id, agora) {
+  // Claim atomico pendente -> enviando: so quem vence envia.
+  if (!banco) {
+    const linha = mensagensAgendadasMemoria.get(id);
+    if (!linha || linha.status !== 'pendente') return null;
+    linha.status = 'enviando'; linha.atualizado_em = agora;
+    return linha;
+  }
+  await garantirTabelasMelhorias();
+  const r = await banco.query(
+    "UPDATE mensagens_agendadas SET status='enviando', atualizado_em=$2 " +
+    "WHERE id=$1 AND status='pendente' RETURNING *", [id, agora]);
+  return r.rows[0] || null;
+}
+async function enviarAgendada235(linha, agora) {
+  const tel = String(linha.telefone);
+  const janela = janela24h235(tel, agora);
+  if (!janela.aberta) {
+    const aviso = '⚠️ Mensagem agendada NÃO enviada: a janela de 24h do ' +
+      'cliente fechou antes do horário marcado (' +
+      horaSaoPaulo235(linha.quando) + '). Pra falar com ele agora, ' +
+      'usa um modelo aprovado. Texto que não saiu: "' +
+      String(linha.texto || '').slice(0, 300) + '"';
+    await atualizarStatusAgendada235(linha.id, 'janela_fechada', aviso, agora);
+    registrarAvisoAgendada235(tel, aviso, agora);
+    return 'janela_fechada';
+  }
+  // Mesmo caminho do envio manual: {{nome}}, assinatura curta,
+  // chamarMetaUmaVez com idLocal deterministico (restart nao duplica),
+  // bolha na conversa e pausa do robo como resposta do operador.
+  const nome = nomeCliente235(tel) || linha.nome || '';
+  const textoComNome = preencherNomeRobo(linha.texto, nome);
+  if (!assinaturaCarregada)
+    await Promise.race([garantirAssinatura(),
+      new Promise(r => setTimeout(r, 5000))]);
+  const textoFinal = aplicarAssinatura(textoComNome);
+  const idLocal = 'agendada-' + String(linha.id).replace(/[^A-Za-z0-9_-]/g, '');
+  const ts = Date.now();
+  try {
+    if (textoFinal.length > 4096)
+      throw new Error('Mensagem longa demais com a assinatura (' +
+        textoFinal.length + ' letras, máximo 4096).');
+    const resultado = await chamarMetaUmaVez(tel, idLocal, () =>
+      enviarWhats({ messaging_product: 'whatsapp', to: tel, type: 'text',
+        text: { body: textoFinal } }),
+      crypto.createHash('sha256').update('texto|' + textoFinal)
+        .digest('hex').slice(0, 32));
+    const wamid = (resultado && resultado.messages && resultado.messages[0] &&
+      resultado.messages[0].id) || null;
+    registrarEnvioOperador(tel, { de: 'eu', texto: textoFinal, ts: ts,
+      operador: linha.criado_por || 'Guaraci Mariano', wamid: wamid,
+      status: 'sent', erroStatus: null, statusTs: Date.now(),
+      idLocal: idLocal });
+    pausarRoboPorOperador(tel, linha.criado_por || 'Guaraci Mariano');
+    await atualizarStatusAgendada235(linha.id, 'enviada', '', Date.now());
+    return 'enviada';
+  } catch (e) {
+    // Falha (clara ou ambigua): registra e NUNCA reenvia sozinho.
+    const erroTxt = erroRespostaPt(e, 'Não consegui concluir agora.');
+    registrarEnvioOperador(tel, { de: 'eu', texto: textoFinal, ts: ts,
+      operador: linha.criado_por || 'Guaraci Mariano', wamid: null,
+      status: 'failed', erroStatus: erroTxt, statusTs: Date.now(),
+      idLocal: idLocal });
+    await atualizarStatusAgendada235(linha.id, 'falhou', erroTxt, Date.now());
+    return 'falhou';
+  }
+}
+async function processarMensagensAgendadas235(agoraPedido) {
+  const agora = agoraPedido || Date.now();
+  if (typeof restaurandoBackup !== 'undefined' &&
+      (restaurandoBackup || restauracaoRecargaPendente))
+    return { processadas: 0, motivo: 'restaurando' };
+  // Sem a carga inicial, a janela de 24h seria lida de conversa vazia
+  // e agendada boa viraria "janela fechada" no restart.
+  if (banco && typeof cargaInicialConcluida !== 'undefined' &&
+      !cargaInicialConcluida)
+    return { processadas: 0, motivo: 'carga-inicial' };
+  return comTravaEstado('mensagens-agendadas', async () => {
+    const liberar = iniciarEscritaFundo();
+    try {
+      // 'enviando' velho = restart/queda no meio: desfecho ambiguo,
+      // marca falhou com aviso e nunca reenvia (pode ter chegado).
+      const limiteEnviando = agora - 10 * 60000;
+      let travadas = [];
+      if (!banco) {
+        travadas = [...mensagensAgendadasMemoria.values()].filter(l =>
+          l.status === 'enviando' &&
+          Number(l.atualizado_em || 0) < limiteEnviando);
+      } else {
+        await garantirTabelasMelhorias();
+        const rTrav = await banco.query(
+          "UPDATE mensagens_agendadas SET status='falhou', atualizado_em=$2, " +
+          "erro='Envio interrompido (servidor reiniciou no meio). Não reenviei pra não duplicar; confere a conversa.' " +
+          "WHERE status='enviando' AND atualizado_em < $1 RETURNING *",
+          [limiteEnviando, agora]);
+        travadas = rTrav.rows;
+      }
+      for (const linha of travadas) {
+        if (!banco) {
+          linha.status = 'falhou'; linha.atualizado_em = agora;
+          linha.erro = 'Envio interrompido (servidor reiniciou no meio). ' +
+            'Não reenviei pra não duplicar; confere a conversa.';
+        }
+        registrarAvisoAgendada235(String(linha.telefone),
+          '⚠️ Mensagem agendada interrompida no meio do envio (o servidor ' +
+          'reiniciou). Não reenviei pra não duplicar — confere se ela ' +
+          'chegou antes de mandar de novo. Texto: "' +
+          String(linha.texto || '').slice(0, 300) + '"', agora);
+      }
+      let vencidas = [];
+      if (!banco) {
+        vencidas = [...mensagensAgendadasMemoria.values()]
+          .filter(l => l.status === 'pendente' &&
+            Number(l.quando) <= agora)
+          .sort((a, b) => (a.quando || 0) - (b.quando || 0)).slice(0, 20);
+      } else {
+        await garantirTabelasMelhorias();
+        const r = await banco.query(
+          "SELECT * FROM mensagens_agendadas WHERE status='pendente' " +
+          'AND quando <= $1 ORDER BY quando ASC LIMIT 20', [agora]);
+        vencidas = r.rows;
+      }
+      let processadas = 0;
+      const desfechos = {};
+      for (const vencida of vencidas) {
+        const reivindicada = await reivindicarAgendada235(vencida.id, agora);
+        if (!reivindicada) continue; // outra instancia/cancelamento venceu
+        const desfecho = await enviarAgendada235(reivindicada, agora);
+        desfechos[desfecho] = (desfechos[desfecho] || 0) + 1;
+        processadas++;
+      }
+      return { processadas: processadas, desfechos: desfechos,
+        interrompidas: travadas.length };
+    } finally { liberar(); }
+  });
+}
+setTimeout(() => { processarMensagensAgendadas235().catch(e =>
+  console.log('agendadas: erro processando', e.message)); }, 25000).unref?.();
+setInterval(() => { processarMensagensAgendadas235().catch(e =>
+  console.log('agendadas: erro processando', e.message)); }, 30000).unref?.();
+/* ================= 5) RESUMO DO DIA ================= */
+async function montarResumoDia235(agoraPedido) {
+  const agora = agoraPedido || Date.now();
+  const hoje = diaSaoPaulo235(agora);
+  const inicioHoje = inicioDiaSaoPaulo235(hoje);
+  const inicioAmanha = inicioDiaSaoPaulo235(somarDias235(hoje, 1));
+  const inicioDepois = inicioDiaSaoPaulo235(somarDias235(hoje, 2));
+  await garantirVistasAguardando();
+  await garantirFichas().catch(() => {});
+  const paradaCfg = await lerParadaConfig()
+    .catch(() => ({ ligado: true, horas: 4 }));
+  const [fechadasMapa, arquivadasMapa] = await Promise.all([
+    mapaFechadasRelatorio().catch(() => ({})),
+    mapaArquivadasRelatorio().catch(() => ({}))]);
+  let clientesHoje = 0, recebidasHoje = 0, enviadasHoje = 0;
+  let aguardando = 0, paradas = 0;
+  for (const c of conversas.values()) {
+    let falouHoje = false;
+    let ultimaClienteTs = null, ultimaClienteSeq = 0;
+    let ultimoAtendimentoTs = null, ultimoAtendimentoSeq = 0;
+    for (const m of c.mensagens || []) {
+      if (TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
+      const ts = Number(m.ts) || 0;
+      if (m.de === 'cliente') {
+        if (ts >= inicioHoje && ts < inicioAmanha) {
+          falouHoje = true; recebidasHoje++;
+        }
+        if (ultimaClienteTs === null || ts > ultimaClienteTs ||
+            (ts === ultimaClienteTs &&
+             (Number(m.seq) || 0) > ultimaClienteSeq)) {
+          ultimaClienteTs = ts; ultimaClienteSeq = Number(m.seq) || 0;
+        }
+      } else if (m.de === 'eu') {
+        if (ts >= inicioHoje && ts < inicioAmanha &&
+            String(m.status || '').toLowerCase() !== 'failed')
+          enviadasHoje++;
+        if (ehRespostaAtendimento(m) &&
+            (ultimoAtendimentoTs === null || ts > ultimoAtendimentoTs ||
+             (ts === ultimoAtendimentoTs &&
+              (Number(m.seq) || 0) > ultimoAtendimentoSeq))) {
+          ultimoAtendimentoTs = ts;
+          ultimoAtendimentoSeq = Number(m.seq) || 0;
+        }
+      }
+    }
+    if (falouHoje) clientesHoje++;
+    const fechada = !!(fechadasMapa[c.telefone] &&
+      fechadasMapa[c.telefone].fechada);
+    const arquivada = !!arquivadasMapa[c.telefone];
+    const vistoBruto = vistasAguardando.get(c.telefone) || 0;
+    const visto = vistoBruto > agora + 5 * 60 * 1000 ? 0 : vistoBruto;
+    if (conversaAguardandoServidor(ultimaClienteTs, ultimoAtendimentoTs,
+        visto, fechada, arquivada,
+        { ultimaClienteSeq: ultimaClienteSeq,
+          ultimoAtendimentoSeq: ultimoAtendimentoSeq,
+          vistoAteSeq: vistasSeqAguardando.get(c.telefone) || 0 }))
+      aguardando++;
+    if (conversaParadaServidor(ultimaClienteTs, ultimoAtendimentoTs,
+        fechada, arquivada, paradaCfg, agora,
+        { ultimaClienteSeq: ultimaClienteSeq,
+          ultimoAtendimentoSeq: ultimoAtendimentoSeq }))
+      paradas++;
+  }
+  const visitas = await listarVisitasAgenda235(inicioHoje, inicioDepois)
+    .catch(() => []);
+  let visitasHoje = 0, visitasAmanha = 0, visitasFeitasHoje = 0;
+  for (const v of visitas) {
+    if (v.quando >= inicioHoje && v.quando < inicioAmanha) {
+      if (v.status === 'agendada') visitasHoje++;
+      if (v.status === 'feita') visitasFeitasHoje++;
+    } else if (v.quando >= inicioAmanha && v.quando < inicioDepois &&
+        v.status === 'agendada') visitasAmanha++;
+  }
+  let pastasIniciadasHoje = 0, pastasAprovadasHoje = 0,
+    pastasReprovadasHoje = 0, pastasSemBanco = !banco;
+  try {
+    const pastas = await listarPastasIdeias();
+    for (const p of pastas) {
+      if (p.criadoEm >= inicioHoje && p.criadoEm < inicioAmanha)
+        pastasIniciadasHoje++;
+      if (p.statusEm >= inicioHoje && p.statusEm < inicioAmanha) {
+        if (p.status === 'aprovada') pastasAprovadasHoje++;
+        if (p.status === 'reprovada') pastasReprovadasHoje++;
+      }
+    }
+  } catch (e) {
+    console.log('resumo: erro lendo pastas (mostra 0)', e.message);
+    pastasSemBanco = true;
+  }
+  let agendadasPendentes = 0;
+  try {
+    if (!banco)
+      agendadasPendentes = [...mensagensAgendadasMemoria.values()]
+        .filter(l => l.status === 'pendente').length;
+    else {
+      await garantirTabelasMelhorias();
+      const r = await banco.query(
+        "SELECT COUNT(*) AS total FROM mensagens_agendadas WHERE status='pendente'");
+      agendadasPendentes = Number(r.rows[0] && r.rows[0].total) || 0;
+    }
+  } catch (e) { console.log('resumo: erro contando agendadas', e.message); }
+  return { ok: true, semBanco: !banco, hoje: hoje, geradoEm: agora,
+    clientesHoje: clientesHoje, recebidasHoje: recebidasHoje,
+    enviadasHoje: enviadasHoje, aguardando: aguardando,
+    paradas: paradas, paradaHoras: paradaCfg.horas,
+    paradaLigada: paradaCfg.ligado,
+    visitasHoje: visitasHoje, visitasAmanha: visitasAmanha,
+    visitasFeitasHoje: visitasFeitasHoje,
+    pastasIniciadasHoje: pastasIniciadasHoje,
+    pastasAprovadasHoje: pastasAprovadasHoje,
+    pastasReprovadasHoje: pastasReprovadasHoje,
+    pastasSemBanco: pastasSemBanco,
+    agendadasPendentes: agendadasPendentes,
+    definicoes: {
+      hoje: 'Hoje = dia em São Paulo (America/Sao_Paulo), da meia-noite até agora.',
+      aguardando: 'Aguardando = cliente falou, você ainda não abriu nem respondeu (mesma conta do botão Aguardando). Fechada/arquivada fora.',
+      paradas: 'Paradas = cliente esperando retorno há ' + paradaCfg.horas +
+        'h ou mais, mesmo já aberta (mesma conta do botão Paradas). Fechada/arquivada fora.',
+      enviadas: 'Enviadas hoje = mensagens suas (inclui robô e campanha), sem contar as que falharam.' } };
+}
+app.get('/api/resumo-dia', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json(await montarResumoDia235());
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o resumo do dia.') });
   }
 });
 
@@ -18008,6 +18621,639 @@ const SCRIPT_MELHORIAS_234 = `<script>
   carregarRespostasRapidas();
   atualizarBtnParadas();
   desenharVisitaFicha();
+})();
+<\/script>`;
+
+const SCRIPT_MELHORIAS_235 = `<script>
+(function() {
+  'use strict';
+  /* Melhorias 235: Agenda do dia, Mensagem agendada e Resumo do dia.
+     Agenda/Resumo sao telas do computador (menu existente); no celular
+     continua so Atendimento, com faixa discreta das visitas de hoje.
+     Mensagem agendada: voce aprova ao agendar; o servidor so envia se
+     a janela de 24h estiver aberta na hora marcada. */
+  function esc235(s) {
+    if (typeof escI === 'function') return escI(s);
+    return String(s == null ? '' : s).replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function api235(url) {
+    if (typeof apiIdeias === 'function') return apiIdeias(url);
+    return fetch(url, { cache: 'no-store' }).then(function(r) {
+      return r.json().then(function(d) {
+        if (!r.ok || (d && d.erro)) throw new Error((d && d.erro) || 'erro');
+        return d;
+      });
+    });
+  }
+  function post235(url, corpo) {
+    if (typeof postIdeias === 'function') return postIdeias(url, corpo);
+    return fetch(url, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo) }).then(function(r) {
+        return r.json().then(function(d) {
+          if (!r.ok || (d && d.erro)) throw new Error((d && d.erro) || 'erro');
+          return d;
+        });
+      });
+  }
+  function avisar235(msg) {
+    if (typeof avisoEmbaixo === 'function') avisoEmbaixo(msg);
+    else alert(msg);
+  }
+  function telFmt235(tel) {
+    if (typeof formatarTelefoneFicha === 'function')
+      return formatarTelefoneFicha(tel);
+    return String(tel || '');
+  }
+  function hora235(quando) {
+    return new Date(quando).toLocaleTimeString('pt-BR',
+      { hour: '2-digit', minute: '2-digit' });
+  }
+  function quando235(quando) {
+    return new Date(quando).toLocaleString('pt-BR',
+      { weekday: 'short', day: '2-digit', month: '2-digit',
+        hour: '2-digit', minute: '2-digit' });
+  }
+  function abrirConversa235(tel) {
+    if (typeof mostrarTela === 'function') mostrarTela('atendimento');
+    if (typeof abrir === 'function') abrir(tel);
+  }
+  window.abrirConversa235 = abrirConversa235;
+
+  var estilo235 = document.createElement('style');
+  estilo235.textContent =
+    'body[data-tela="agenda"] #telaAgenda,' +
+    'body[data-tela="resumo"] #telaResumo{display:block}' +
+    '.visitaAgenda235{border:1px solid #e9edef;border-radius:12px;' +
+    'padding:11px 13px;margin-top:9px;background:#fff;cursor:pointer}' +
+    '.visitaAgenda235 .hora235{font-weight:800;color:#b45309;' +
+    'font-size:16px;margin-right:8px}' +
+    '.visitaAgenda235 .nome235{font-weight:700;font-size:15px}' +
+    '.visitaAgenda235 .detalhe235{color:#54656f;font-size:13px;' +
+    'margin-top:3px;line-height:1.5}' +
+    '.chipProjeto235{display:inline-block;padding:1px 8px;' +
+    'border-radius:999px;background:#fef3c7;color:#92400e;' +
+    'border:1px solid #f59e0b;font-size:11.5px;font-weight:700;' +
+    'margin-left:6px;vertical-align:middle}' +
+    '.acoesAgenda235{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}' +
+    '.acoesAgenda235 button{border:0;border-radius:999px;' +
+    'padding:7px 13px;font-weight:700;font-size:12.5px;cursor:pointer;' +
+    'background:#e9edef;color:#111b21;font-family:inherit}' +
+    '.acoesAgenda235 button.principal235{background:#d97706;color:#fff}' +
+    '.gradeResumo235{display:grid;gap:10px;' +
+    'grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}' +
+    '.cartaoResumo235{border:1px solid #e9edef;border-radius:14px;' +
+    'padding:14px;background:#fff}' +
+    '.cartaoResumo235 .num235{font-size:30px;font-weight:800;' +
+    'color:#4a0d10;line-height:1.1}' +
+    '.cartaoResumo235 .rot235{font-size:13px;color:#54656f;' +
+    'margin-top:3px;line-height:1.45}' +
+    '#faixaVisitasHoje{display:none;gap:6px;align-items:center;' +
+    'padding:6px 10px;background:#fffbeb;' +
+    'border-bottom:1px solid #fde68a;overflow-x:auto;' +
+    'white-space:nowrap;font-size:12.5px}' +
+    '#faixaVisitasHoje .rotFaixa235{font-weight:800;color:#92400e;' +
+    'flex:0 0 auto}' +
+    '#faixaVisitasHoje button{flex:0 0 auto;border:1px solid #f59e0b;' +
+    'background:#fff;color:#92400e;border-radius:999px;' +
+    'padding:5px 11px;font-weight:700;font-size:12.5px;cursor:pointer;' +
+    'font-family:inherit}' +
+    '@media(max-width:768px){#faixaVisitasHoje.temVisita235{display:flex}}' +
+    '#faixaAgendadas{display:none;padding:7px 12px;background:#eff6ff;' +
+    'border-bottom:1px solid #bfdbfe;font-size:13px;color:#1e3a5f}' +
+    '#faixaAgendadas .itemAgendada235{display:flex;gap:8px;' +
+    'align-items:center;justify-content:space-between;padding:3px 0}' +
+    '#faixaAgendadas button{border:0;border-radius:999px;' +
+    'padding:5px 12px;font-weight:700;font-size:12px;cursor:pointer;' +
+    'background:#dbeafe;color:#1e3a5f;font-family:inherit;flex:0 0 auto}' +
+    '#faixaAgendadas .avisoAgendada235{color:#991b1b;font-weight:700}' +
+    '#modalAgendar235{position:fixed;inset:0;z-index:100003;' +
+    'display:none;align-items:flex-end;justify-content:center;' +
+    'background:rgba(11,20,26,.45)}' +
+    '#modalAgendar235 .caixa235{background:#fff;width:100%;' +
+    'max-width:560px;max-height:88dvh;overflow:auto;' +
+    'border-radius:18px 18px 0 0;padding:18px;box-sizing:border-box}' +
+    '@media(min-width:769px){#modalAgendar235{align-items:center}' +
+    '#modalAgendar235 .caixa235{border-radius:18px}}' +
+    '.campo235{width:100%;box-sizing:border-box;padding:11px 12px;' +
+    'border:1px solid #d1d7db;border-radius:10px;font-family:inherit;' +
+    'font-size:16px;margin:4px 0 10px;background:#fff}' +
+    '.rotulo235{display:block;font-size:13px;font-weight:700;' +
+    'color:#54656f;margin-top:8px}';
+  document.head.appendChild(estilo235);
+
+  /* ---------- Menu + telas Agenda e Resumo (computador) ---------- */
+  if (typeof TELAS_PLATAFORMA !== 'undefined') {
+    if (TELAS_PLATAFORMA.indexOf('agenda') === -1)
+      TELAS_PLATAFORMA.push('agenda');
+    if (TELAS_PLATAFORMA.indexOf('resumo') === -1)
+      TELAS_PLATAFORMA.push('resumo');
+  }
+  var menu235 = document.getElementById('menuPlataforma');
+  var menuConfig235 = document.getElementById('menuConfiguracoes');
+  function botaoMenu235(id, rotulo, tela) {
+    var b = document.createElement('button');
+    b.className = 'itemMenu'; b.id = id;
+    b.innerHTML = '<span>' + rotulo + '</span>';
+    b.onclick = function() { mostrarTela(tela); };
+    if (menu235 && menuConfig235) menu235.insertBefore(b, menuConfig235);
+    else if (menu235) menu235.appendChild(b);
+    return b;
+  }
+  botaoMenu235('menuAgenda', '📅 Agenda', 'agenda');
+  botaoMenu235('menuResumo', '📊 Resumo do dia', 'resumo');
+
+  var telaAgenda = document.createElement('section');
+  telaAgenda.className = 'telaPlataforma'; telaAgenda.id = 'telaAgenda';
+  telaAgenda.innerHTML =
+    '<div class="telaCabecalho"><h1>📅 Agenda do dia</h1>' +
+    '<p>Visitas de hoje, amanhã e dos próximos 7 dias, de todas as ' +
+    'fichas (horário de São Paulo). Toca numa visita pra abrir a ' +
+    'conversa do cliente.</p></div>' +
+    '<div class="cartaoTela"><button type="button" class="botaoTela" ' +
+    'id="btnAtualizarAgenda235">↻ Atualizar agenda</button>' +
+    '<div id="agendaFeedback235" class="fichaFeedback"></div>' +
+    '<div id="listaAgenda235"><p>Carregando...</p></div></div>';
+  document.body.appendChild(telaAgenda);
+
+  var telaResumo = document.createElement('section');
+  telaResumo.className = 'telaPlataforma'; telaResumo.id = 'telaResumo';
+  telaResumo.innerHTML =
+    '<div class="telaCabecalho"><h1>📊 Resumo do dia</h1>' +
+    '<p>Os números de hoje (horário de São Paulo), com a mesma conta ' +
+    'dos botões Aguardando e Paradas do Atendimento.</p></div>' +
+    '<div class="cartaoTela"><button type="button" class="botaoTela" ' +
+    'id="btnAtualizarResumo235">↻ Atualizar resumo</button>' +
+    '<div id="resumoFeedback235" class="fichaFeedback"></div>' +
+    '<div id="gradeResumo235"><p>Carregando...</p></div>' +
+    '<div id="definicoesResumo235" style="margin-top:14px;' +
+    'color:#54656f;font-size:13px;line-height:1.6"></div></div>';
+  document.body.appendChild(telaResumo);
+
+  /* ---------- 2) Agenda ---------- */
+  var agendaDados235 = null;
+  function itemAgenda235(v) {
+    var rotuloStatus = { agendada: '📅 Agendada', feita: '✅ Feita',
+      cancelada: '🚫 Cancelada' };
+    var acoes = '<div class="acoesAgenda235">' +
+      '<button type="button" class="principal235" data-telefone="' +
+      esc235(v.telefone) + '" data-agenda-abrir="1">💬 Abrir conversa</button>';
+    if (v.status === 'agendada') {
+      acoes += '<button type="button" data-agenda-status="feita" ' +
+        'data-agenda-id="' + esc235(v.id) + '">✅ Marcar feita</button>' +
+        '<button type="button" data-agenda-status="cancelada" ' +
+        'data-agenda-id="' + esc235(v.id) + '">🚫 Cancelar visita</button>';
+    } else {
+      acoes += '<button type="button" data-agenda-status="agendada" ' +
+        'data-agenda-id="' + esc235(v.id) + '">📅 Reabrir</button>';
+    }
+    acoes += '</div>';
+    return '<div class="visitaAgenda235" data-telefone="' +
+      esc235(v.telefone) + '" data-agenda-item="1">' +
+      '<span class="hora235">' + esc235(v.hora || hora235(v.quando)) +
+      '</span><span class="nome235">' +
+      esc235(v.nome || telFmt235(v.telefone)) + '</span>' +
+      (v.projeto ? '<span class="chipProjeto235">' + esc235(v.projeto) +
+        (v.sub ? ' · ' + esc235(v.sub) : '') + '</span>' : '') +
+      '<div class="detalhe235">' + esc235(telFmt235(v.telefone)) +
+      ' · ' + esc235(rotuloStatus[v.status] || v.status) +
+      (v.anotacoes ? '<br>📝 ' + esc235(v.anotacoes) : '') +
+      '</div>' + acoes + '</div>';
+  }
+  function grupoAgenda235(titulo, itens, vazio) {
+    return '<h2 style="margin:18px 0 2px;font-size:16px">' + titulo +
+      ' (' + itens.length + ')</h2>' +
+      (itens.length ? itens.map(itemAgenda235).join('')
+        : '<p style="color:#54656f;font-size:13.5px">' + vazio + '</p>');
+  }
+  async function carregarAgenda235() {
+    var caixa = document.getElementById('listaAgenda235');
+    var fb = document.getElementById('agendaFeedback235');
+    if (!caixa) return;
+    try {
+      var d = await api235('/api/agenda?dias=7');
+      agendaDados235 = d;
+      var g = d.grupos || {};
+      var html = '';
+      if ((g.atrasadas || []).length)
+        html += grupoAgenda235('⚠️ Atrasadas (passou e ninguém marcou)',
+          g.atrasadas, '');
+      html += grupoAgenda235('Hoje', g.hoje || [],
+        'Nenhuma visita hoje.');
+      html += grupoAgenda235('Amanhã', g.amanha || [],
+        'Nenhuma visita amanhã.');
+      html += grupoAgenda235('Próximos dias (até 7 dias)',
+        g.proximos || [], 'Nenhuma visita nos próximos dias.');
+      caixa.innerHTML = html;
+      if (fb) fb.textContent = d.semBanco
+        ? '⚠️ Sem banco agora: mostrando só o que está na memória do servidor.'
+        : '';
+      desenharFaixaVisitasHoje235();
+    } catch (e) {
+      caixa.innerHTML = '<p>Não consegui carregar a agenda: ' +
+        esc235(e.message) + '</p>';
+    }
+  }
+  window.carregarAgenda235 = carregarAgenda235;
+  document.getElementById('btnAtualizarAgenda235').onclick =
+    carregarAgenda235;
+  document.getElementById('listaAgenda235')
+    .addEventListener('click', async function(e) {
+      var btnStatus = e.target.closest('[data-agenda-status]');
+      if (btnStatus) {
+        var status = btnStatus.getAttribute('data-agenda-status');
+        var id = btnStatus.getAttribute('data-agenda-id');
+        if (status === 'cancelada' &&
+            !confirm('Cancelar essa visita?')) return;
+        btnStatus.disabled = true;
+        try {
+          await post235('/api/visitas/status', { id: id, status: status });
+          avisar235(status === 'feita' ? '✅ Visita marcada como feita.'
+            : status === 'cancelada' ? '🚫 Visita cancelada.'
+            : '📅 Visita reaberta.');
+          await carregarAgenda235();
+        } catch (err) {
+          btnStatus.disabled = false;
+          avisar235('⚠️ ' + err.message);
+        }
+        return;
+      }
+      var alvo = e.target.closest('[data-telefone]');
+      if (alvo) abrirConversa235(alvo.getAttribute('data-telefone'));
+    });
+
+  /* Faixa discreta no celular: visitas de hoje no Atendimento.
+     Fica DEPOIS do topo aprovado (buscar/aguardando/etiquetas/
+     abertas-fechadas), sem mexer na ordem nem nos tamanhos dele. */
+  var faixaHoje = document.createElement('div');
+  faixaHoje.id = 'faixaVisitasHoje';
+  faixaHoje.setAttribute('aria-label', 'Visitas de hoje');
+  var coluna235 = document.getElementById('coluna');
+  var lista235 = document.getElementById('lista');
+  if (coluna235 && lista235 && lista235.parentNode === coluna235)
+    coluna235.insertBefore(faixaHoje, lista235);
+  function desenharFaixaVisitasHoje235() {
+    var hoje = agendaDados235 && agendaDados235.grupos
+      ? (agendaDados235.grupos.hoje || [])
+          .filter(function(v) { return v.status === 'agendada'; })
+      : [];
+    if (!hoje.length) {
+      faixaHoje.className = '';
+      faixaHoje.innerHTML = '';
+      return;
+    }
+    faixaHoje.className = 'temVisita235';
+    faixaHoje.innerHTML = '<span class="rotFaixa235">📅 Hoje:</span>' +
+      hoje.map(function(v) {
+        return '<button type="button" data-telefone="' +
+          esc235(v.telefone) + '">' +
+          esc235(v.hora || hora235(v.quando)) + ' ' +
+          esc235((v.nome || telFmt235(v.telefone)).split(' ')[0]) +
+          '</button>';
+      }).join('');
+  }
+  faixaHoje.addEventListener('click', function(e) {
+    var alvo = e.target.closest('[data-telefone]');
+    if (alvo) abrirConversa235(alvo.getAttribute('data-telefone'));
+  });
+
+  /* ---------- 5) Resumo do dia ---------- */
+  function cartaoResumo235(num, rotulo) {
+    return '<div class="cartaoResumo235"><div class="num235">' + num +
+      '</div><div class="rot235">' + rotulo + '</div></div>';
+  }
+  async function carregarResumo235() {
+    var grade = document.getElementById('gradeResumo235');
+    var defs = document.getElementById('definicoesResumo235');
+    var fb = document.getElementById('resumoFeedback235');
+    if (!grade) return;
+    try {
+      var d = await api235('/api/resumo-dia');
+      grade.innerHTML = '<div class="gradeResumo235">' +
+        cartaoResumo235(d.clientesHoje, 'clientes falaram hoje') +
+        cartaoResumo235(d.aguardando, 'aguardando resposta agora') +
+        cartaoResumo235(d.paradas, 'conversas paradas há ' +
+          d.paradaHoras + 'h+ sem retorno') +
+        cartaoResumo235(d.visitasHoje, 'visitas hoje' +
+          (d.visitasFeitasHoje
+            ? ' (' + d.visitasFeitasHoje + ' já feita(s))' : '')) +
+        cartaoResumo235(d.visitasAmanha, 'visitas amanhã') +
+        cartaoResumo235(d.pastasIniciadasHoje, 'pastas iniciadas hoje') +
+        cartaoResumo235(d.pastasAprovadasHoje, 'pastas aprovadas hoje') +
+        cartaoResumo235(d.pastasReprovadasHoje,
+          'pastas reprovadas hoje') +
+        cartaoResumo235(d.recebidasHoje, 'mensagens recebidas hoje') +
+        cartaoResumo235(d.enviadasHoje, 'mensagens enviadas hoje') +
+        cartaoResumo235(d.agendadasPendentes,
+          'mensagens agendadas esperando') +
+        '</div>';
+      var dd = d.definicoes || {};
+      defs.innerHTML = '<b>Como conto:</b><br>' +
+        esc235(dd.hoje || '') + '<br>' + esc235(dd.aguardando || '') +
+        '<br>' + esc235(dd.paradas || '') + '<br>' +
+        esc235(dd.enviadas || '') +
+        (d.pastasSemBanco
+          ? '<br>⚠️ Pastas sem banco agora: os números de pasta podem ' +
+            'estar incompletos.' : '');
+      if (fb) fb.textContent = d.semBanco
+        ? '⚠️ Sem banco agora: números só do que está na memória do servidor.'
+        : '';
+    } catch (e) {
+      grade.innerHTML = '<p>Não consegui montar o resumo: ' +
+        esc235(e.message) + '</p>';
+    }
+  }
+  window.carregarResumo235 = carregarResumo235;
+  document.getElementById('btnAtualizarResumo235').onclick =
+    carregarResumo235;
+
+  /* ---------- 3) Mensagem agendada na conversa ---------- */
+  var agendadasAtual235 = { pendentes: [], recentes: [] };
+  var telAgendadas235 = '';
+  var avisosVistos235 = {};
+  try {
+    avisosVistos235 = JSON.parse(
+      localStorage.getItem('agendadasAvisosVistos235') || '{}') || {};
+  } catch (e) { avisosVistos235 = {}; }
+
+  var faixaAgendadas = document.createElement('div');
+  faixaAgendadas.id = 'faixaAgendadas';
+  var acoesMobile235 = document.getElementById('acoesConversaMobile');
+  var areaMsgs235 = document.querySelector('#chat .areaMsgs');
+  var bannerVisita235 = document.getElementById('bannerVisitaConversa');
+  if (bannerVisita235 && bannerVisita235.parentNode)
+    bannerVisita235.parentNode.insertBefore(faixaAgendadas,
+      bannerVisita235.nextSibling);
+  else if (acoesMobile235 && acoesMobile235.parentNode)
+    acoesMobile235.parentNode.insertBefore(faixaAgendadas,
+      acoesMobile235.nextSibling);
+  else if (areaMsgs235 && areaMsgs235.parentNode)
+    areaMsgs235.parentNode.insertBefore(faixaAgendadas, areaMsgs235);
+
+  function desenharFaixaAgendadas235() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel || telAgendadas235 !== tel) {
+      faixaAgendadas.style.display = 'none';
+      faixaAgendadas.innerHTML = '';
+      return;
+    }
+    var html = '';
+    (agendadasAtual235.pendentes || []).forEach(function(a) {
+      html += '<div class="itemAgendada235"><span>🕐 <b>Agendada pra ' +
+        esc235(quando235(a.quando)) + ':</b> “' +
+        esc235(String(a.texto || '').slice(0, 120)) + '”' +
+        (a.status === 'enviando' ? ' (enviando agora...)' : '') +
+        '</span>' +
+        (a.status === 'pendente'
+          ? '<button type="button" data-agendada-cancelar="' +
+            esc235(a.id) + '">Cancelar</button>' : '') +
+        '</div>';
+    });
+    (agendadasAtual235.recentes || []).forEach(function(a) {
+      if (a.status === 'enviada' || a.status === 'cancelada') return;
+      if (avisosVistos235[a.id]) return;
+      var rotulo = a.status === 'janela_fechada'
+        ? '⚠️ Agendada NÃO enviada (janela de 24h fechou antes): “'
+        : '⚠️ Agendada falhou: “';
+      html += '<div class="itemAgendada235">' +
+        '<span class="avisoAgendada235">' + rotulo +
+        esc235(String(a.texto || '').slice(0, 120)) + '”</span>' +
+        '<button type="button" data-agendada-entendi="' +
+        esc235(a.id) + '">Entendi</button></div>';
+    });
+    faixaAgendadas.innerHTML = html;
+    faixaAgendadas.style.display = html ? 'block' : 'none';
+  }
+  async function carregarAgendadasAtual235() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel) {
+      telAgendadas235 = '';
+      agendadasAtual235 = { pendentes: [], recentes: [] };
+      desenharFaixaAgendadas235();
+      return;
+    }
+    telAgendadas235 = tel;
+    try {
+      var d = await api235('/api/mensagens-agendadas?telefone=' +
+        encodeURIComponent(tel));
+      if ((typeof atual !== 'undefined' ? atual : '') !== tel) return;
+      agendadasAtual235 = { pendentes: d.pendentes || [],
+        recentes: d.recentes || [] };
+    } catch (e) {
+      if ((typeof atual !== 'undefined' ? atual : '') === tel)
+        agendadasAtual235 = { pendentes: [], recentes: [] };
+    }
+    desenharFaixaAgendadas235();
+  }
+  window.carregarAgendadasAtual235 = carregarAgendadasAtual235;
+  faixaAgendadas.addEventListener('click', async function(e) {
+    var btnCancelar = e.target.closest('[data-agendada-cancelar]');
+    var btnEntendi = e.target.closest('[data-agendada-entendi]');
+    if (btnEntendi) {
+      avisosVistos235[btnEntendi.getAttribute('data-agendada-entendi')] =
+        Date.now();
+      try {
+        localStorage.setItem('agendadasAvisosVistos235',
+          JSON.stringify(avisosVistos235));
+      } catch (err) {}
+      desenharFaixaAgendadas235();
+      return;
+    }
+    if (!btnCancelar) return;
+    if (!confirm('Cancelar essa mensagem agendada? Ela não vai ser enviada.'))
+      return;
+    btnCancelar.disabled = true;
+    try {
+      var d = await post235('/api/mensagens-agendadas/cancelar',
+        { id: btnCancelar.getAttribute('data-agendada-cancelar') });
+      agendadasAtual235 = { pendentes: d.pendentes || [],
+        recentes: d.recentes || [] };
+      desenharFaixaAgendadas235();
+      avisar235('🕐 Mensagem agendada cancelada.');
+    } catch (err) {
+      btnCancelar.disabled = false;
+      avisar235('⚠️ ' + err.message);
+      carregarAgendadasAtual235();
+    }
+  });
+
+  var modalAgendar = document.createElement('div');
+  modalAgendar.id = 'modalAgendar235';
+  modalAgendar.innerHTML =
+    '<div class="caixa235" role="dialog" aria-label="Agendar mensagem">' +
+    '<h2 style="margin:0 0 4px;font-size:18px">🕐 Agendar mensagem</h2>' +
+    '<p style="margin:0 0 6px;color:#54656f;font-size:13.5px">' +
+    'Escreve agora e escolhe a hora. O painel envia sozinho na hora ' +
+    'marcada <b>somente se a janela de 24h do cliente estiver aberta</b> ' +
+    'naquele momento; se fechar antes, não envia e deixa o aviso na ' +
+    'conversa. {{nome}} vira o nome do cliente.</p>' +
+    '<label class="rotulo235" for="agendarTexto235">Mensagem</label>' +
+    '<textarea id="agendarTexto235" class="campo235" rows="4" ' +
+    'maxlength="4096" placeholder="Olá {{nome}}! ..."></textarea>' +
+    '<label class="rotulo235" for="agendarQuando235">Enviar em</label>' +
+    '<input id="agendarQuando235" class="campo235" type="datetime-local">' +
+    '<div id="agendarAvisoJanela235" style="font-size:13px;' +
+    'line-height:1.5;color:#92400e"></div>' +
+    '<div id="agendarFeedback235" class="fichaFeedback"></div>' +
+    '<button type="button" class="botaoTela" id="btnConfirmarAgendar235">' +
+    '🕐 Agendar envio</button>' +
+    '<button type="button" class="botaoTela secundario" ' +
+    'id="btnFecharAgendar235">Voltar sem agendar</button></div>';
+  document.body.appendChild(modalAgendar);
+  modalAgendar.addEventListener('click', function(e) {
+    if (e.target === modalAgendar) fecharAgendar235();
+  });
+  function fecharAgendar235() { modalAgendar.style.display = 'none'; }
+  function valorDatetimeLocal235(quando) {
+    var d = new Date(quando);
+    function p(n) { return String(n).padStart(2, '0'); }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' +
+      p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function avisoJanelaAgendar235() {
+    var caixa = document.getElementById('agendarAvisoJanela235');
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    var c = (typeof listaAtual !== 'undefined' ? listaAtual : [])
+      .find(function(x) { return x.telefone === tel; });
+    if (!c || !c.ultimaClienteTs) {
+      caixa.textContent = '⚠️ Esse cliente ainda não falou: a janela ' +
+        'de 24h está fechada e mensagem comum não sai. Usa um modelo ' +
+        'aprovado.';
+      return;
+    }
+    var fechaEm = c.ultimaClienteTs + 86400000;
+    var valor = document.getElementById('agendarQuando235').value;
+    var quando = valor ? new Date(valor).getTime() : NaN;
+    if (fechaEm <= Date.now()) {
+      caixa.textContent = '⚠️ A janela de 24h desse cliente já fechou ' +
+        '(' + quando235(fechaEm) + '). Mensagem comum agendada não ' +
+        'vai sair; usa um modelo aprovado.';
+    } else if (Number.isFinite(quando) && quando >= fechaEm) {
+      caixa.textContent = '⚠️ A janela de 24h fecha ' +
+        quando235(fechaEm) + ', ANTES do horário escolhido. Se o ' +
+        'cliente não falar de novo até lá, a mensagem NÃO vai ser ' +
+        'enviada (fica o aviso na conversa).';
+    } else {
+      caixa.textContent = '✅ Janela de 24h aberta até ' +
+        quando235(fechaEm) + '.';
+    }
+  }
+  document.getElementById('agendarQuando235')
+    .addEventListener('change', avisoJanelaAgendar235);
+  document.getElementById('btnFecharAgendar235').onclick =
+    fecharAgendar235;
+  window.abrirAgendar235 = function() {
+    if (typeof atual === 'undefined' || !atual) {
+      avisar235('Abre uma conversa primeiro pra agendar a mensagem.');
+      return;
+    }
+    var campo = document.getElementById('texto');
+    document.getElementById('agendarTexto235').value =
+      campo ? campo.value : '';
+    document.getElementById('agendarQuando235').value =
+      valorDatetimeLocal235(Date.now() + 3600000);
+    document.getElementById('agendarFeedback235').textContent = '';
+    avisoJanelaAgendar235();
+    modalAgendar.style.display = 'flex';
+    document.getElementById('agendarTexto235').focus();
+  };
+  document.getElementById('btnConfirmarAgendar235').onclick =
+    async function() {
+      var fb = document.getElementById('agendarFeedback235');
+      var tel = typeof atual !== 'undefined' ? atual : '';
+      if (!tel) { avisar235('Abre uma conversa primeiro.'); return; }
+      var texto = document.getElementById('agendarTexto235').value;
+      var valor = document.getElementById('agendarQuando235').value;
+      var quando = valor ? new Date(valor).getTime() : NaN;
+      if (!texto.trim()) {
+        fb.textContent = '⚠️ Escreve a mensagem primeiro.';
+        fb.className = 'fichaFeedback erro';
+        return;
+      }
+      if (!Number.isFinite(quando) || quando <= Date.now()) {
+        fb.textContent = '⚠️ Escolhe uma data e hora daqui pra frente.';
+        fb.className = 'fichaFeedback erro';
+        return;
+      }
+      var btn = document.getElementById('btnConfirmarAgendar235');
+      btn.disabled = true;
+      try {
+        var d = await post235('/api/mensagens-agendadas',
+          { telefone: tel, texto: texto, quando: quando });
+        agendadasAtual235 = { pendentes: d.pendentes || [],
+          recentes: d.recentes || [] };
+        telAgendadas235 = tel;
+        desenharFaixaAgendadas235();
+        var campo = document.getElementById('texto');
+        if (campo && campo.value.trim() === texto.trim()) {
+          campo.value = '';
+          campo.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        fecharAgendar235();
+        avisar235('🕐 Mensagem agendada pra ' + quando235(quando) + '.' +
+          (d.avisoJanela ? ' ' + d.avisoJanela : ''));
+      } catch (err) {
+        fb.textContent = '⚠️ ' + err.message;
+        fb.className = 'fichaFeedback erro';
+      } finally { btn.disabled = false; }
+    };
+  var linhaModelo235 = document.getElementById('linhaModelo');
+  if (linhaModelo235 && !document.getElementById('btnAgendar235')) {
+    var btnAgendar = document.createElement('button');
+    btnAgendar.type = 'button';
+    btnAgendar.id = 'btnAgendar235';
+    btnAgendar.textContent = '🕐 Agendar';
+    btnAgendar.title = 'Agendar mensagem: envia na hora marcada se a ' +
+      'janela de 24h estiver aberta';
+    btnAgendar.style.cssText = 'flex:0 0 auto;background:#0369a1;' +
+      'color:#fff;border:0;border-radius:999px;padding:5px 13px;' +
+      'font-size:12px;font-weight:700;cursor:pointer;min-height:40px';
+    btnAgendar.onclick = function() { window.abrirAgendar235(); };
+    linhaModelo235.appendChild(btnAgendar);
+  }
+
+  /* Troca de conversa acompanha as agendadas; polling leve atualiza
+     faixa/agenda/resumo sem recarregar a pagina. */
+  var ultimoAtual235 = '__inicio__';
+  setInterval(function() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (tel !== ultimoAtual235) {
+      ultimoAtual235 = tel;
+      carregarAgendadasAtual235();
+    }
+  }, 800);
+  setInterval(function() {
+    if (document.hidden) return;
+    var tela = document.body.dataset.tela;
+    if (tela === 'agenda') carregarAgenda235();
+    else if (tela === 'resumo') carregarResumo235();
+    else if (tela === 'atendimento') {
+      carregarAgendadasAtual235();
+      carregarAgenda235();
+    }
+  }, 60000);
+
+  /* Abrir Agenda/Resumo carrega na hora (embrulho igual ao das
+     melhorias anteriores; celular continua forcado pro Atendimento
+     pela mostrarTela original). */
+  if (typeof mostrarTela === 'function' && !mostrarTela.__melhorias235) {
+    var mostrarTelaOriginal235 = mostrarTela;
+    var mostrarTela235 = function(nome, opcoes) {
+      var r = mostrarTelaOriginal235(nome, opcoes);
+      var telaAtual = document.body.dataset.tela;
+      if (telaAtual === 'agenda') carregarAgenda235();
+      if (telaAtual === 'resumo') carregarResumo235();
+      if (telaAtual === 'atendimento') carregarAgendadasAtual235();
+      return r;
+    };
+    mostrarTela235.__melhorias235 = true;
+    mostrarTela = mostrarTela235;
+  }
+
+  carregarAgenda235();
+  carregarAgendadasAtual235();
 })();
 <\/script>`;
 
@@ -23780,6 +25026,7 @@ carregarAtalhosIdeias();
 })();
 </script>
 ${SCRIPT_MELHORIAS_234}
+${SCRIPT_MELHORIAS_235}
 </body></html>`));
 
 // ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
@@ -24552,7 +25799,8 @@ async function excluirLote(telefones, corpo, pulados) {
     const tabelasApagar = ['mensagens', 'etiquetas_conversas',
       'etiquetas_historico', 'contatos_ficha', 'conversas_vistas',
       'robo_conversas', 'nomes_salvos', 'envios_idempotentes',
-      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas'];
+      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas',
+      'mensagens_agendadas'];
     const apagadasPorTabela = {};
     const cliente = await banco.connect();
     try {
