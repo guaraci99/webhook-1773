@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
 // toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
-const VERSAO_PAINEL = '2027-01-02-auditoria-total-245-1';
+const VERSAO_PAINEL = '2027-01-02-aviso-app-painel-246-1';
 // ===== Auditoria 0201b: alias (34) conhecido desde a subida =====
 // Mapa/resolvedor nascem no topo: carga inicial, webhook, envio e
 // rotas usam o MESMO resolvedor (antes o mapa so nascia na linha do
@@ -30536,6 +30536,7 @@ carregarAtalhosIdeias();
 ${SCRIPT_MELHORIAS_234}
 ${SCRIPT_MELHORIAS_235}
 ${SCRIPT_PACOTE}
+${SCRIPT_AVISO_APP_PAINEL}
 </body></html>`));
 
 // ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
@@ -33342,6 +33343,135 @@ if(typeof mostrarTela==='function'){
 }
 carregarFavoritasP();
 if(location.hash==='#/plantao'&&typeof mostrarTela==='function')mostrarTela('plantao');
+})();
+</script>`;
+
+const SCRIPT_AVISO_APP_PAINEL = `<script>
+/* Aviso app ou painel na conversa aberta: selo discreto acima do
+   rodape, computador e celular, sem mexer no topo aprovado nem nos
+   botoes do mesmo tamanho. So leitura dos dados que o painel ja tem
+   (lista: ultima mensagem conversacional do cliente e quantas ele
+   mandou; bloqueio: /api/bloqueio-contato existente). Nenhuma
+   chamada nova a Meta, nada e enviado, Chamar pelo app intacto.
+   Lista negra/opt-out tem prioridade maxima sobre a janela. */
+/*AVISO-APP-PAINEL-INICIO*/
+function decidirAvisoAppPainel(d) {
+  d = d || {};
+  if (d.bloqueado)
+    return { tipo: 'bloqueado',
+      texto: '⛔ Pediu pra parar — não chama em nenhum dos dois' };
+  var agora = Number(d.agora) || Date.now();
+  var ultima = Number(d.ultimaClienteTs) || 0;
+  if (ultima > agora) ultima = agora;
+  var restante = ultima ? ultima + 86400000 - agora : 0;
+  if (restante > 0) {
+    var min = Math.max(1, Math.ceil(restante / 60000));
+    var h = Math.floor(min / 60), m = min % 60;
+    var falta = h > 0 ? h + 'h' + (m ? ' ' + m + 'min' : '') : m + 'min';
+    return { tipo: 'aberta',
+      texto: '🟢 Janela aberta — responde aqui no painel, grátis' +
+        ' · faltam ' + falta };
+  }
+  if ((Number(d.qtdCliente) || 0) > 0 || ultima > 0)
+    return { tipo: 'app',
+      texto: '📱 Janela fechada — chama pelo app, um por um, ' +
+        'ou modelo aprovado aqui' };
+  return { tipo: 'frio',
+    texto: '📣 Janela fechada — só modelo aprovado aqui, ' +
+      'não chama pelo app' };
+}
+/*AVISO-APP-PAINEL-FIM*/
+(function() {
+  'use strict';
+  var rodape = document.getElementById('rodape');
+  if (!rodape || document.getElementById('avisoAppPainel')) return;
+  var estilo = document.createElement('style');
+  estilo.textContent =
+    '#avisoAppPainel{display:none;margin:0;padding:5px 12px;' +
+    'font-size:12.5px;font-weight:600;line-height:1.35;' +
+    'border-top:1px solid #e9edef;text-align:center}' +
+    '#avisoAppPainel.aberta{display:block;background:#e7f6ec;color:#14532d}' +
+    '#avisoAppPainel.app{display:block;background:#e0f2fe;color:#075985}' +
+    '#avisoAppPainel.frio{display:block;background:#fef3c7;color:#92400e}' +
+    '#avisoAppPainel.bloqueado{display:block;background:#fee2e2;color:#991b1b}' +
+    '#avisoAppPainel.conferindo{display:block;background:#f0f2f5;color:#54656f}' +
+    'body.sem-conversa #avisoAppPainel{display:none!important}';
+  document.head.appendChild(estilo);
+  var faixa = document.createElement('div');
+  faixa.id = 'avisoAppPainel';
+  faixa.setAttribute('role', 'status');
+  faixa.setAttribute('aria-live', 'polite');
+  rodape.parentNode.insertBefore(faixa, rodape);
+
+  /* Bloqueio conferido por conversa, com validade curta: abrir a
+     conversa confere na hora; depois reconfere a cada minuto pra
+     SAIR/lista negra novos aparecerem sem recarregar. */
+  var bloqueioPorTel = {};
+  var conferindoTel = '';
+  function conferirBloqueio(tel) {
+    if (!tel || conferindoTel === tel) return;
+    var guardado = bloqueioPorTel[tel];
+    if (guardado && Date.now() - guardado.em < 15000) return;
+    conferindoTel = tel;
+    fetch('/api/bloqueio-contato?telefone=' + encodeURIComponent(tel),
+        { cache: 'no-store' })
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        bloqueioPorTel[tel] = {
+          bloqueado: !!(d && (d.listaNegra || d.optout)),
+          conferido: !!(d && d.conferido), em: Date.now() };
+      })
+      .catch(function() {
+        bloqueioPorTel[tel] = { bloqueado: false,
+          conferido: false, em: Date.now() };
+      })
+      .then(function() {
+        if (conferindoTel === tel) conferindoTel = '';
+        atualizarAvisoAppPainel();
+      });
+  }
+
+  var assinaturaFaixa = '';
+  function pintar(tipo, texto) {
+    var assinatura = tipo + '|' + texto;
+    if (assinatura === assinaturaFaixa) return;
+    assinaturaFaixa = assinatura;
+    faixa.className = tipo;
+    faixa.textContent = texto;
+  }
+  function atualizarAvisoAppPainel() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel) { pintar('', ''); return; }
+    var c = (typeof listaAtual !== 'undefined' && listaAtual)
+      ? listaAtual.find(function(x) { return x.telefone === tel; })
+      : null;
+    if (!c) { pintar('', ''); return; }
+    conferirBloqueio(tel);
+    var bloqueio = bloqueioPorTel[tel];
+    if (!bloqueio) {
+      /* Nao mostra app/painel antes de saber do bloqueio: quem
+         pediu pra parar nunca ve convite pra chamar, nem por um
+         instante. */
+      pintar('conferindo', '⏳ Conferindo app ou painel…');
+      return;
+    }
+    var decisao = decidirAvisoAppPainel({
+      bloqueado: bloqueio.bloqueado,
+      ultimaClienteTs: c.ultimaClienteTs,
+      qtdCliente: c.qtdCliente });
+    var texto = decisao.texto;
+    if (!bloqueio.conferido && !bloqueio.bloqueado)
+      texto += ' (não consegui conferir lista negra agora)';
+    pintar(decisao.tipo, texto);
+  }
+  window.atualizarAvisoAppPainel = atualizarAvisoAppPainel;
+  /* Leve: 1x por segundo so compara assinatura; DOM so muda quando
+     conversa, janela, interesse ou bloqueio mudam. Aguardando,
+     paradas, favorita e lote nao sao tocados. */
+  setInterval(function() {
+    if (!document.hidden) atualizarAvisoAppPainel();
+  }, 1000);
+  atualizarAvisoAppPainel();
 })();
 </script>`;
 
