@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-rapidas-cabecalho-237-1';
+const VERSAO_PAINEL = '2027-01-02-chamar-app-238-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -20999,6 +20999,76 @@ const SCRIPT_MELHORIAS_235 = `<script>
       'font-size:12px;font-weight:700;cursor:pointer;min-height:40px';
     btnAgendar.onclick = function() { window.abrirAgendar235(); };
     linhaModelo235.appendChild(btnAgendar);
+  }
+
+  /* ---------- Chamar pelo app (coexistencia) ----------
+     Fora da janela de 24h o painel (API oficial) so manda modelo
+     pago; pelo app WhatsApp Business ele chama na mao, sem
+     cobranca da Meta, e o eco grava aqui com selo App. O botao so
+     abre o WhatsApp na conversa do cliente, sem texto preenchido
+     e sem enviar nada sozinho. */
+  /*CHAMAR-APP-INICIO*/
+  function linkChamarPeloApp(bruto) {
+    var d = String(bruto == null ? '' : bruto).replace(/[^0-9]/g, '');
+    if (!d) return null;
+    if (d.indexOf('00') === 0) d = d.slice(2);
+    if (d.length === 10 || d.length === 11) d = '55' + d;
+    if (d.length !== 12 && d.length !== 13) return null;
+    if (d.indexOf('55') !== 0) return null;
+    var ddds = ('11 12 13 14 15 16 17 18 19 21 22 24 27 28 ' +
+      '31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 ' +
+      '61 62 63 64 65 66 67 68 69 71 73 74 75 77 79 ' +
+      '81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99').split(' ');
+    if (ddds.indexOf(d.slice(2, 4)) < 0) return null;
+    var assinante = d.slice(4);
+    if (assinante.length === 9 && assinante.charAt(0) !== '9') return null;
+    if (assinante.length === 8 &&
+        '2345'.indexOf(assinante.charAt(0)) < 0) return null;
+    return 'https://wa.me/' + d;
+  }
+  /*CHAMAR-APP-FIM*/
+  window.linkChamarPeloApp = linkChamarPeloApp;
+  window.chamarPeloApp = function() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel) {
+      avisar235('Abre uma conversa primeiro pra chamar pelo app.');
+      return;
+    }
+    var link = linkChamarPeloApp(tel);
+    if (!link) {
+      avisar235('⚠️ Número inválido pra chamar pelo app. ' +
+        'Confere o número do cliente na ficha.');
+      return;
+    }
+    var janela = window.open(link, '_blank', 'noopener');
+    if (!janela) {
+      avisar235('⚠️ O navegador barrou a abertura do WhatsApp. ' +
+        'Libera pop-up pra este site e toca de novo.');
+    }
+  };
+  var linhaModeloChamar = document.getElementById('linhaModelo');
+  if (linhaModeloChamar &&
+      !document.getElementById('btnChamarPeloApp')) {
+    /* A linha ganha quebra: com mais um botao, no celular os botoes
+       descem pra segunda linha em vez de espremer o seletor de
+       modelo ou sair da tela. Tamanhos aprovados nao mudam. */
+    var estiloChamar = document.createElement('style');
+    estiloChamar.textContent =
+      '#linhaModelo{flex-wrap:wrap}' +
+      '#caixaModelo{flex:1 1 140px}' +
+      '#btnChamarPeloApp{flex:0 0 auto;background:#128c7e;color:#fff;' +
+      'border:0;border-radius:999px;padding:5px 13px;font-size:12px;' +
+      'font-weight:700;cursor:pointer;min-height:40px}';
+    document.head.appendChild(estiloChamar);
+    var btnChamar = document.createElement('button');
+    btnChamar.type = 'button';
+    btnChamar.id = 'btnChamarPeloApp';
+    btnChamar.textContent = '📱 Chamar pelo app';
+    btnChamar.title = 'Abre o WhatsApp na conversa deste cliente pra ' +
+      'chamar na mão pelo app, sem cobrança da Meta. A mensagem ' +
+      'enviada pelo app aparece aqui com selo App.';
+    btnChamar.onclick = function() { window.chamarPeloApp(); };
+    linhaModeloChamar.appendChild(btnChamar);
   }
 
   /* Troca de conversa acompanha as agendadas; polling leve atualiza
