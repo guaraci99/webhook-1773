@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-01-campanha-sub-1';
+const VERSAO_PAINEL = '2027-01-02-melhorias-234-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -11812,6 +11812,8 @@ function resumoMensagemLista(m) {
 app.get('/api/conversas', async (req, res) => {
   await garantirVistasAguardando();
   await garantirFichas();
+  const paradaCfgLista = await lerParadaConfig()
+    .catch(() => ({ ligado: true, horas: 4 }));
   const agora = Date.now();
   if (agora - cacheConversas.ts > 1500) {
     // Fechadas do servidor entram na conta unica de aguardando; se a
@@ -11894,6 +11896,10 @@ app.get('/api/conversas', async (req, res) => {
           { ultimaClienteSeq: ultimaClienteSeq,
             ultimoAtendimentoSeq: ultimoAtendimentoSeq,
             vistoAteSeq: vistoAteSeq }),
+        parada: conversaParadaServidor(ultimaClienteTs, ultimoAtendimentoTs,
+          fechada, arquivada, paradaCfgLista, agora,
+          { ultimaClienteSeq: ultimaClienteSeq,
+            ultimoAtendimentoSeq: ultimoAtendimentoSeq }),
         arquivada: arquivada,
         qtdCliente, qtdClienteNotificavel, naoLidas, operador, vistoAteTs,
         vistoAteTsReal: vistoAteTsReal, vistoAteSeq: vistoAteSeq };
@@ -12705,7 +12711,8 @@ const PK_BACKUP = {
   robo_processadas: 'id', campanhas: 'id',
   campanha_destinatarios: 'id', mensagens: 'id',
   biblioteca_audio: 'arquivo', etiquetas_historico: 'id',
-  pastas_credito: 'telefone', anuncios_gastos: 'id', modelos_novos_fila: 'id'
+  pastas_credito: 'telefone', anuncios_gastos: 'id', modelos_novos_fila: 'id',
+  respostas_rapidas: 'id', visitas_agendadas: 'id'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
 // mascarados no backup, entao restaurar push_subs/push_config so
@@ -12934,6 +12941,7 @@ async function restaurarBackup(backup) {
 async function recarregarCachesAposRestaurar() {
   conversas.clear(); mensagensPorWamid.clear();
   cacheConversas = { ts: 0, json: '', gz: null, etag: '' };
+  if (typeof invalidarCacheMelhorias234 === 'function') invalidarCacheMelhorias234();
   vistasAguardando.clear(); vistasSeqAguardando.clear();
   vistasPendentesGravar.clear(); promessaVistas = null; vistasCarregadasOk = false;
   cacheModelos = { ts: 0, lista: [], tentativa: 0, pausaAte: 0, erro: '', falhas: 0, aguardarAte: 0 };
@@ -13941,7 +13949,7 @@ app.post('/api/limpeza-conversas/executar', async (req, res) => {
     const tabelasApagar = ['mensagens', 'etiquetas_conversas',
       'etiquetas_historico', 'contatos_ficha', 'conversas_vistas',
       'robo_conversas', 'nomes_salvos', 'envios_idempotentes',
-      'pastas_credito', 'modelos_novos_fila'];
+      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas'];
     const apagadasPorTabela = {};
     const cliente = await banco.connect();
     try {
@@ -16672,6 +16680,1337 @@ carregarGraficosIdeias();
 </script>
 <script>setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
 </script></body></html>`));
+// ===== MELHORIAS 2/3/4: CONVERSA PARADA, RESPOSTAS RAPIDAS E VISITA =====
+// 2) Parada: ultima mensagem conversacional do cliente sem resposta de
+//    atendimento do operador ha X horas (padrao 4h, ajuste em
+//    Configuracoes). Abrir a conversa NAO tira do destaque (isso e o
+//    Aguardando); responder tira. Fechada/arquivada fora.
+// 3) Respostas rapidas: textos prontos guardados no banco; tocar insere
+//    no campo da conversa pra conferir e enviar no botao. Nada envia
+//    sozinho. {{nome}} vira o primeiro nome do cliente.
+// 4) Visita na ficha: data/hora + lembrete pro OPERADOR (toast no
+//    painel + push pelo canal que ja existe). Nada vai pro cliente.
+// Tabelas novas idempotentes (respostas_rapidas, visitas_agendadas);
+// backup descobre sozinho e a restauracao cria com PK (PK_BACKUP).
+// Sem banco, guarda em memoria e avisa semBanco, igual ao bloco Ideias.
+const PARADA_CONFIG_PADRAO = { ligado: true, horas: 4 };
+let paradaConfigCache = null, paradaConfigCacheTs = 0;
+let paradaConfigMemoria = null;
+const respostasRapidasMemoria = new Map();
+const visitasMemoria = new Map();
+let respostasRapidasSemeadasMemoria = false;
+let promessaTabelasMelhorias = null;
+function garantirTabelasMelhorias() {
+  if (!banco) return Promise.resolve(false);
+  if (!promessaTabelasMelhorias) {
+    promessaTabelasMelhorias = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas (id TEXT PRIMARY KEY, titulo TEXT, texto TEXT, ordem INT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS visitas_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, quando BIGINT, lembrete_min INT, lembrete_em BIGINT, lembrete_enviado_em BIGINT, status TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      await garantirTabelaConfig();
+      return true;
+    })().catch(e => { promessaTabelasMelhorias = null; throw e; });
+  }
+  return promessaTabelasMelhorias;
+}
+function invalidarCacheMelhorias234() {
+  paradaConfigCache = null; paradaConfigCacheTs = 0;
+  promessaTabelasMelhorias = null;
+}
+function normalizarParadaConfig(v) {
+  const bruto = v && typeof v === 'object' ? v : {};
+  let horas = Number(bruto.horas);
+  if (!Number.isFinite(horas) || horas < 1) horas = PARADA_CONFIG_PADRAO.horas;
+  horas = Math.min(168, Math.round(horas));
+  return { ligado: bruto.ligado !== false, horas: horas };
+}
+async function lerParadaConfig() {
+  if (paradaConfigCache && Date.now() - paradaConfigCacheTs < 30000)
+    return paradaConfigCache;
+  let cfg = null;
+  if (!banco) cfg = normalizarParadaConfig(paradaConfigMemoria);
+  else {
+    try {
+      await garantirTabelaConfig();
+      const r = await banco.query('SELECT valor FROM config WHERE chave = $1',
+        ['paradaConfig']);
+      cfg = normalizarParadaConfig(r.rows.length
+        ? JSON.parse(r.rows[0].valor || '{}') : null);
+    } catch (e) {
+      console.log('parada: erro lendo config, usando padrao', e.message);
+      cfg = normalizarParadaConfig(paradaConfigCache);
+    }
+  }
+  paradaConfigCache = cfg; paradaConfigCacheTs = Date.now();
+  return cfg;
+}
+async function salvarParadaConfig(cfg) {
+  const limpa = normalizarParadaConfig(cfg);
+  if (!banco) paradaConfigMemoria = limpa;
+  else {
+    await garantirTabelaConfig();
+    await banco.query("INSERT INTO config (chave, valor) VALUES ('paradaConfig',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
+      [JSON.stringify(limpa)]);
+  }
+  paradaConfigCache = limpa; paradaConfigCacheTs = Date.now();
+  try { cacheConversas.ts = 0; } catch (e) {}
+  return limpa;
+}
+// Definicao unica de "parada" no servidor (a tela usa a mesma conta em
+// conversaParada, com os mesmos campos da lista). Resposta de campanha
+// ou que falhou nao tira (ultimoAtendimentoTs so conta atendimento
+// valido, igual ao Aguardando). Mesmo segundo: vale o seq.
+function conversaParadaServidor(ultimaClienteTs, ultimoAtendimentoTs,
+    fechada, arquivada, cfg, agora, seqs) {
+  const conf = normalizarParadaConfig(cfg);
+  if (!conf.ligado || fechada || arquivada || !ultimaClienteTs) return false;
+  const cliTs = Number(ultimaClienteTs);
+  if (!Number.isFinite(cliTs) || cliTs <= 0) return false;
+  if (ultimoAtendimentoTs) {
+    const atTs = Number(ultimoAtendimentoTs);
+    if (atTs > cliTs) return false;
+    if (atTs === cliTs) {
+      const atSeq = Number(seqs && seqs.ultimoAtendimentoSeq) || 0;
+      const cliSeq = Number(seqs && seqs.ultimaClienteSeq) || 0;
+      if (atSeq > 0 && cliSeq > 0 && atSeq > cliSeq) return false;
+      if (!(atSeq > 0 && cliSeq > 0)) return false;
+    }
+  }
+  return ((agora || Date.now()) - cliTs) >= conf.horas * 3600000;
+}
+app.get('/api/melhorias/config', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json({ ok: true, semBanco: !banco, parada: await lerParadaConfig() });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar a configuração de conversa parada.') });
+  }
+});
+app.post('/api/melhorias/config', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const horas = Number(corpo.horas);
+  if (corpo.horas !== undefined &&
+      (!Number.isFinite(horas) || horas < 1 || horas > 168))
+    return res.status(400).json({ erro: 'Horas da conversa parada inválidas: usa um número de 1 a 168.' });
+  try {
+    const atualCfg = await lerParadaConfig();
+    const salva = await salvarParadaConfig({
+      ligado: corpo.ligado === undefined ? atualCfg.ligado : !!corpo.ligado,
+      horas: corpo.horas === undefined ? atualCfg.horas : horas });
+    res.json({ ok: true, semBanco: !banco, parada: salva });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a configuração de conversa parada.') });
+  }
+});
+
+/* ---------- 3) Respostas rapidas ---------- */
+const RESPOSTAS_RAPIDAS_EXEMPLOS = [
+  { titulo: 'Preço', texto: 'Olá {{nome}}! O valor é R$ ____. Quer que eu te passe as condições de pagamento e o que precisa pra análise?' },
+  { titulo: 'Endereço', texto: 'Olá {{nome}}! O endereço é ____. Te espero lá, qualquer coisa me chama aqui.' },
+  { titulo: 'Agendar visita', texto: 'Olá {{nome}}! Quer agendar uma visita? Tenho horário ____ ou ____. Qual fica melhor pra você?' }
+];
+function respostaRapidaPublica(l) {
+  if (!l) return null;
+  return { id: String(l.id), titulo: l.titulo || '', texto: l.texto || '',
+    ordem: Number(l.ordem) || 0,
+    criadoEm: Number(l.criado_em) || null,
+    atualizadoEm: Number(l.atualizado_em) || null };
+}
+function novoIdMelhorias(prefixo) {
+  return prefixo + Date.now().toString(36) + '_' +
+    require('crypto').randomBytes(6).toString('hex');
+}
+async function semearRespostasRapidasSePreciso() {
+  // Exemplos genericos (sem dado real) entram UMA vez: se ele apagar
+  // todas, a marca em config impede semear de novo.
+  if (!banco) {
+    if (respostasRapidasSemeadasMemoria) return;
+    respostasRapidasSemeadasMemoria = true;
+    if (respostasRapidasMemoria.size) return;
+    const agora = Date.now();
+    RESPOSTAS_RAPIDAS_EXEMPLOS.forEach((ex, i) => {
+      const id = novoIdMelhorias('rr_');
+      respostasRapidasMemoria.set(id, { id: id, titulo: ex.titulo,
+        texto: ex.texto, ordem: i, criado_em: agora + i,
+        atualizado_em: agora + i, atualizado_por: 'exemplo' });
+    });
+    return;
+  }
+  await garantirTabelasMelhorias();
+  const rQtd = await banco.query('SELECT COUNT(*) AS total FROM respostas_rapidas');
+  if (Number(rQtd.rows[0] && rQtd.rows[0].total) > 0) return;
+  const rMarca = await banco.query('SELECT valor FROM config WHERE chave = $1',
+    ['respostasRapidasSemeadas']);
+  if (rMarca.rows.length && rMarca.rows[0].valor === '1') return;
+  const agora = Date.now();
+  for (let i = 0; i < RESPOSTAS_RAPIDAS_EXEMPLOS.length; i++) {
+    const ex = RESPOSTAS_RAPIDAS_EXEMPLOS[i];
+    await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING',
+      [novoIdMelhorias('rr_'), ex.titulo, ex.texto, i, agora + i, agora + i, 'exemplo']);
+  }
+  await banco.query("INSERT INTO config (chave, valor) VALUES ('respostasRapidasSemeadas','1') ON CONFLICT (chave) DO UPDATE SET valor = '1'");
+}
+async function listarRespostasRapidas() {
+  await semearRespostasRapidasSePreciso();
+  if (!banco)
+    return [...respostasRapidasMemoria.values()]
+      .sort((a, b) => (a.ordem - b.ordem) || (a.criado_em - b.criado_em))
+      .map(respostaRapidaPublica);
+  const r = await banco.query('SELECT * FROM respostas_rapidas ORDER BY ordem ASC, criado_em ASC');
+  return r.rows.map(respostaRapidaPublica);
+}
+app.get('/api/respostas-rapidas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json({ ok: true, semBanco: !banco,
+      respostas: await listarRespostasRapidas() });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar as respostas rápidas.') });
+  }
+});
+app.post('/api/respostas-rapidas', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const titulo = String(corpo.titulo || '').trim().slice(0, 60);
+  const texto = String(corpo.texto || '').trim().slice(0, 1000);
+  if (!titulo) return res.status(400).json({ erro: 'Dá um nome pra resposta rápida (ex.: Preço).' });
+  if (!texto) return res.status(400).json({ erro: 'Escreve o texto da resposta rápida.' });
+  try {
+    await semearRespostasRapidasSePreciso();
+    const agora = Date.now();
+    const idPedido = String(corpo.id || '').trim();
+    if (!banco) {
+      let linha = idPedido ? respostasRapidasMemoria.get(idPedido) : null;
+      if (idPedido && !linha)
+        return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+      if (!linha) {
+        if (respostasRapidasMemoria.size >= 50)
+          return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
+        linha = { id: novoIdMelhorias('rr_'), ordem: respostasRapidasMemoria.size,
+          criado_em: agora };
+        respostasRapidasMemoria.set(linha.id, linha);
+      }
+      linha.titulo = titulo; linha.texto = texto;
+      linha.atualizado_em = agora; linha.atualizado_por = operador;
+      return res.json({ ok: true, semBanco: true,
+        resposta: respostaRapidaPublica(linha),
+        respostas: await listarRespostasRapidas() });
+    }
+    await garantirTabelasMelhorias();
+    if (idPedido) {
+      const r = await banco.query('UPDATE respostas_rapidas SET titulo=$2, texto=$3, atualizado_em=$4, atualizado_por=$5 WHERE id=$1 RETURNING *',
+        [idPedido, titulo, texto, agora, operador]);
+      if (!r.rows.length)
+        return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
+      return res.json({ ok: true, semBanco: false,
+        resposta: respostaRapidaPublica(r.rows[0]),
+        respostas: await listarRespostasRapidas() });
+    }
+    const rQtd = await banco.query('SELECT COUNT(*) AS total FROM respostas_rapidas');
+    const total = Number(rQtd.rows[0] && rQtd.rows[0].total) || 0;
+    if (total >= 50)
+      return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
+    const r = await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+      [novoIdMelhorias('rr_'), titulo, texto, total, agora, agora, operador]);
+    res.json({ ok: true, semBanco: false,
+      resposta: respostaRapidaPublica(r.rows[0]),
+      respostas: await listarRespostasRapidas() });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a resposta rápida.') });
+  }
+});
+app.post('/api/respostas-rapidas/excluir', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const id = String((req.body || {}).id || '').trim();
+  if (!id) return res.status(400).json({ erro: 'Escolhe a resposta rápida pra apagar.' });
+  try {
+    if (!banco) respostasRapidasMemoria.delete(id);
+    else {
+      await garantirTabelasMelhorias();
+      await banco.query('DELETE FROM respostas_rapidas WHERE id = $1', [id]);
+    }
+    res.json({ ok: true, semBanco: !banco,
+      respostas: await listarRespostasRapidas() });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui apagar a resposta rápida.') });
+  }
+});
+
+/* ---------- 4) Visita agendada na ficha ---------- */
+const STATUS_VISITA = ['agendada', 'feita', 'cancelada'];
+const LEMBRETES_VISITA_MIN = [0, 15, 30, 60, 120, 1440];
+function visitaPublica(l) {
+  if (!l) return null;
+  return { id: String(l.id), telefone: String(l.telefone),
+    nome: l.nome || '', quando: Number(l.quando) || null,
+    lembreteMin: Number(l.lembrete_min) || 0,
+    lembreteEm: Number(l.lembrete_em) || null,
+    lembreteEnviadoEm: Number(l.lembrete_enviado_em) || null,
+    status: STATUS_VISITA.includes(l.status) ? l.status : 'agendada',
+    anotacoes: l.anotacoes || '',
+    criadoEm: Number(l.criado_em) || null,
+    atualizadoEm: Number(l.atualizado_em) || null };
+}
+async function listarVisitasTelefone(tel) {
+  if (!banco)
+    return [...visitasMemoria.values()].filter(v => v.telefone === tel)
+      .sort((a, b) => (b.quando || 0) - (a.quando || 0)).slice(0, 20)
+      .map(visitaPublica);
+  await garantirTabelasMelhorias();
+  const r = await banco.query('SELECT * FROM visitas_agendadas WHERE telefone = $1 ORDER BY quando DESC LIMIT 20', [tel]);
+  return r.rows.map(visitaPublica);
+}
+async function listarVisitasProximas(agora) {
+  const ts = agora || Date.now();
+  const desde = ts - 2 * 3600000;
+  if (!banco)
+    return [...visitasMemoria.values()]
+      .filter(v => v.status === 'agendada' && Number(v.quando) >= desde)
+      .sort((a, b) => (a.quando || 0) - (b.quando || 0)).slice(0, 50)
+      .map(visitaPublica);
+  await garantirTabelasMelhorias();
+  const r = await banco.query("SELECT * FROM visitas_agendadas WHERE status = 'agendada' AND quando >= $1 ORDER BY quando ASC LIMIT 50", [desde]);
+  return r.rows.map(visitaPublica);
+}
+async function lerVisitaPorId(id) {
+  if (!banco) return visitasMemoria.get(id) || null;
+  await garantirTabelasMelhorias();
+  const r = await banco.query('SELECT * FROM visitas_agendadas WHERE id = $1', [id]);
+  return r.rows[0] || null;
+}
+async function gravarVisita(linha) {
+  if (!banco) { visitasMemoria.set(linha.id, linha); return linha; }
+  await garantirTabelasMelhorias();
+  const r = await banco.query('INSERT INTO visitas_agendadas (id,telefone,nome,quando,lembrete_min,lembrete_em,lembrete_enviado_em,status,anotacoes,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO UPDATE SET telefone=$2,nome=$3,quando=$4,lembrete_min=$5,lembrete_em=$6,lembrete_enviado_em=$7,status=$8,anotacoes=$9,atualizado_em=$11,atualizado_por=$12 RETURNING *',
+    [linha.id, linha.telefone, linha.nome, linha.quando, linha.lembrete_min,
+     linha.lembrete_em, linha.lembrete_enviado_em, linha.status,
+     linha.anotacoes, linha.criado_em, linha.atualizado_em,
+     linha.atualizado_por]);
+  return r.rows[0] || linha;
+}
+function nomeClienteVisita(tel, nomePedido) {
+  const pedido = String(nomePedido || '').trim().slice(0, 120);
+  if (pedido) return pedido;
+  try {
+    const ficha = typeof fichasContatos !== 'undefined'
+      ? fichasContatos.get(tel) : null;
+    if (ficha && ficha.nome) return String(ficha.nome).slice(0, 120);
+    const conversa = typeof conversas !== 'undefined'
+      ? conversas.get(tel) : null;
+    if (conversa && conversa.nome && conversa.nome !== tel)
+      return String(conversa.nome).slice(0, 120);
+  } catch (e) {}
+  return '';
+}
+// Lembrete pro operador: push pelo canal existente + a tela aberta
+// mostra toast ao consultar /api/visitas/proximas. NUNCA manda nada
+// pro cliente. Visita muito velha (servidor dormiu) nao acorda ninguem:
+// marca como avisada sem push.
+async function verificarLembretesVisita(agora) {
+  const ts = agora || Date.now();
+  return comTravaEstado('visitas-lembrete', async () => {
+    let pendentes = [];
+    if (!banco) {
+      pendentes = [...visitasMemoria.values()].filter(v =>
+        v.status === 'agendada' && !v.lembrete_enviado_em &&
+        v.lembrete_em && Number(v.lembrete_em) <= ts);
+    } else {
+      await garantirTabelasMelhorias();
+      const r = await banco.query("SELECT * FROM visitas_agendadas WHERE status = 'agendada' AND lembrete_enviado_em IS NULL AND lembrete_em IS NOT NULL AND lembrete_em <= $1 ORDER BY quando ASC LIMIT 20", [ts]);
+      pendentes = r.rows;
+    }
+    let avisadas = 0;
+    for (const linha of pendentes) {
+      const quando = Number(linha.quando) || 0;
+      const velha = quando < ts - 2 * 3600000;
+      linha.lembrete_enviado_em = ts;
+      linha.atualizado_em = ts;
+      await gravarVisita(linha);
+      if (velha) continue;
+      avisadas++;
+      const nome = linha.nome || linha.telefone;
+      const hora = new Date(quando).toLocaleString('pt-BR', {
+        timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
+        hour: '2-digit', minute: '2-digit' });
+      try {
+        await enviarPushOperadores({
+          title: '📅 Visita em breve',
+          body: nome + ' — visita ' + hora +
+            (linha.anotacoes ? ' · ' + String(linha.anotacoes).slice(0, 80) : ''),
+          tag: 'visita-' + linha.id,
+          telefone: linha.telefone,
+          url: '/?tel=' + encodeURIComponent(linha.telefone)
+        }, 'Guaraci Mariano');
+      } catch (e) { console.log('visita: erro no push do lembrete', e.message); }
+    }
+    return avisadas;
+  });
+}
+setTimeout(() => { verificarLembretesVisita().catch(e =>
+  console.log('visita: erro conferindo lembretes', e.message)); }, 20000).unref?.();
+setInterval(() => { verificarLembretesVisita().catch(e =>
+  console.log('visita: erro conferindo lembretes', e.message)); }, 60000).unref?.();
+app.get('/api/visitas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = telefoneValidadoServidor(req.query.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  try {
+    res.json({ ok: true, semBanco: !banco,
+      visitas: await listarVisitasTelefone(tel) });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar as visitas.') });
+  }
+});
+app.get('/api/visitas/proximas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    // Conferencia oportunista: painel aberto tambem dispara o push
+    // na hora, sem esperar o ciclo de 1 minuto do servidor.
+    await verificarLembretesVisita().catch(e =>
+      console.log('visita: erro conferindo lembretes', e.message));
+    res.json({ ok: true, semBanco: !banco,
+      visitas: await listarVisitasProximas() });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar as próximas visitas.') });
+  }
+});
+app.post('/api/visitas', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const tel = telefoneValidadoServidor(corpo.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
+  const quando = Number(corpo.quando);
+  if (!Number.isFinite(quando) || quando < Date.now() - 5 * 60000)
+    return res.status(400).json({ erro: 'Escolhe uma data e hora de visita daqui pra frente.' });
+  if (quando > Date.now() + 366 * 86400000)
+    return res.status(400).json({ erro: 'Essa data está longe demais (mais de 1 ano). Confere o ano da visita.' });
+  const lembreteMin = corpo.lembreteMin === undefined ? 60
+    : Number(corpo.lembreteMin);
+  if (!LEMBRETES_VISITA_MIN.includes(lembreteMin))
+    return res.status(400).json({ erro: 'Lembrete inválido: escolhe sem lembrete, 15min, 30min, 1h, 2h ou 1 dia antes.' });
+  try {
+    const agora = Date.now();
+    const idPedido = String(corpo.id || '').trim();
+    let anterior = null;
+    if (idPedido) {
+      anterior = await lerVisitaPorId(idPedido);
+      if (!anterior)
+        return res.status(404).json({ erro: 'Essa visita não existe mais. Atualiza a ficha e tenta de novo.' });
+      if (String(anterior.telefone) !== tel)
+        return res.status(400).json({ erro: 'Essa visita é de outro cliente. Não alterei nada.' });
+    }
+    const linha = {
+      id: anterior ? String(anterior.id) : novoIdMelhorias('vis_'),
+      telefone: tel,
+      nome: nomeClienteVisita(tel, corpo.nome ||
+        (anterior && anterior.nome)),
+      quando: Math.round(quando),
+      lembrete_min: lembreteMin,
+      lembrete_em: lembreteMin > 0 ? Math.round(quando) - lembreteMin * 60000 : null,
+      // Remarcar (ou agendar de novo) zera o aviso: lembrete novo vale.
+      lembrete_enviado_em: null,
+      status: 'agendada',
+      anotacoes: String(corpo.anotacoes === undefined
+        ? (anterior && anterior.anotacoes) || '' : corpo.anotacoes)
+        .slice(0, 500),
+      criado_em: anterior ? Number(anterior.criado_em) || agora : agora,
+      atualizado_em: agora,
+      atualizado_por: operador
+    };
+    const salva = await gravarVisita(linha);
+    res.json({ ok: true, semBanco: !banco, visita: visitaPublica(salva),
+      visitas: await listarVisitasTelefone(tel) });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a visita.') });
+  }
+});
+app.post('/api/visitas/status', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const id = String(corpo.id || '').trim();
+  const status = String(corpo.status || '').trim();
+  if (!id || !STATUS_VISITA.includes(status))
+    return res.status(400).json({ erro: 'Status de visita inválido: agendada, feita ou cancelada.' });
+  try {
+    const anterior = await lerVisitaPorId(id);
+    if (!anterior)
+      return res.status(404).json({ erro: 'Essa visita não existe mais. Atualiza a ficha e tenta de novo.' });
+    const linha = Object.assign({}, anterior, {
+      status: status, atualizado_em: Date.now(), atualizado_por: operador });
+    // Reabrir visita futura volta a poder lembrar; feita/cancelada nao.
+    if (status === 'agendada' && Number(linha.quando) > Date.now())
+      linha.lembrete_enviado_em = null;
+    const salva = await gravarVisita(linha);
+    res.json({ ok: true, semBanco: !banco, visita: visitaPublica(salva),
+      visitas: await listarVisitasTelefone(String(anterior.telefone)) });
+  } catch (e) {
+    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui atualizar a visita.') });
+  }
+});
+
+const SCRIPT_MELHORIAS_234 = `<script>
+(function() {
+  'use strict';
+  /* Melhorias 2/3/4: conversa parada, respostas rapidas e visita.
+     Nada aqui envia mensagem sozinho: resposta rapida so insere no
+     campo, visita so avisa o operador. */
+  var cfgParada = { ligado: true, horas: 4 };
+  window.__paradaConfig = cfgParada;
+  var respostasRapidas = [];
+  var visitasDoAtual = [];
+  var telVisitasCarregado = '';
+  var visitaEditandoId = '';
+  var ultimoAtualVisto = '__inicio__';
+  var visitasAvisadasToast = {};
+  try {
+    visitasAvisadasToast = JSON.parse(
+      localStorage.getItem('visitasAvisadasToast') || '{}') || {};
+  } catch (e) { visitasAvisadasToast = {}; }
+
+  function esc234(s) {
+    if (typeof escI === 'function') return escI(s);
+    return String(s == null ? '' : s).replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  function api234(url) {
+    if (typeof apiIdeias === 'function') return apiIdeias(url);
+    return fetch(url, { cache: 'no-store' }).then(function(r) {
+      return r.json().then(function(d) {
+        if (!r.ok || (d && d.erro)) throw new Error((d && d.erro) || 'erro');
+        return d;
+      });
+    });
+  }
+  function post234(url, corpo) {
+    if (typeof postIdeias === 'function') return postIdeias(url, corpo);
+    return fetch(url, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo) }).then(function(r) {
+        return r.json().then(function(d) {
+          if (!r.ok || (d && d.erro)) throw new Error((d && d.erro) || 'erro');
+          return d;
+        });
+      });
+  }
+  function avisar234(msg) {
+    if (typeof avisoEmbaixo === 'function') avisoEmbaixo(msg);
+    else alert(msg);
+  }
+  function redesenharLista234() {
+    try { assinaturaLista = ''; } catch (e) {}
+    if (typeof desenharLista === 'function' &&
+        typeof listaAtual !== 'undefined') desenharLista(listaAtual);
+    atualizarBtnParadas();
+    if (window.atualizarBotaoAguardando) window.atualizarBotaoAguardando();
+  }
+
+  var estilo = document.createElement('style');
+  estilo.textContent =
+    '#btnParadas{width:100%;box-sizing:border-box;text-align:left;' +
+    'font-weight:700;cursor:pointer}' +
+    '.seloParada{display:inline-block;margin-top:2px;padding:1px 7px;' +
+    'border-radius:999px;background:#fef3c7;color:#92400e;' +
+    'border:1px solid #f59e0b;font-size:11px;font-weight:700;' +
+    'line-height:1.5;white-space:nowrap}' +
+    '#bannerVisitaConversa{display:none;align-items:center;gap:8px;' +
+    'padding:7px 12px;background:#fef3c7;color:#92400e;' +
+    'border-bottom:1px solid #fde68a;font-size:13px;font-weight:700;' +
+    'cursor:pointer}' +
+    '#caixaVisitaFicha{margin-top:14px;border-top:1px solid #e9edef;' +
+    'padding-top:12px}' +
+    '.visitaItem234{border:1px solid #e9edef;border-radius:10px;' +
+    'padding:9px 11px;margin-top:8px;font-size:13.5px;line-height:1.45}' +
+    '.visitaItem234 .acoesVisita234{display:flex;gap:6px;flex-wrap:wrap;' +
+    'margin-top:7px}' +
+    '.visitaItem234 button{border:0;border-radius:999px;padding:6px 11px;' +
+    'font-weight:700;font-size:12.5px;cursor:pointer;background:#e9edef;' +
+    'color:#111b21}' +
+    '#modalRespostasRapidas{position:fixed;inset:0;z-index:100002;' +
+    'display:none;align-items:flex-end;justify-content:center;' +
+    'background:rgba(11,20,26,.45)}' +
+    '#modalRespostasRapidas .caixaRR{background:#fff;width:100%;' +
+    'max-width:560px;max-height:86dvh;overflow:auto;' +
+    'border-radius:18px 18px 0 0;padding:18px;box-sizing:border-box}' +
+    '@media(min-width:769px){#modalRespostasRapidas{align-items:center}' +
+    '#modalRespostasRapidas .caixaRR{border-radius:18px}}' +
+    '.itemRR{display:flex;gap:8px;align-items:stretch;margin-top:8px}' +
+    '.itemRR .usarRR{flex:1;text-align:left;border:1px solid #d1d5db;' +
+    'background:#f8fafc;border-radius:12px;padding:10px 12px;' +
+    'cursor:pointer;font-family:inherit}' +
+    '.itemRR .usarRR b{display:block;font-size:14px;color:#111b21}' +
+    '.itemRR .usarRR span{display:block;font-size:13px;color:#54656f;' +
+    'margin-top:2px;white-space:pre-wrap}' +
+    '.itemRR .miniRR{border:0;border-radius:12px;padding:0 12px;' +
+    'background:#e9edef;cursor:pointer;font-size:15px}' +
+    '.campo234{width:100%;box-sizing:border-box;padding:10px 12px;' +
+    'border:1px solid #d1d5db;border-radius:10px;font-family:inherit;' +
+    'font-size:16px;margin:4px 0 9px;background:#fff}' +
+    '.rotulo234{display:block;font-size:12.5px;font-weight:700;' +
+    'color:#54656f;margin-top:7px}';
+  document.head.appendChild(estilo);
+
+  /* ---------- 2) Conversa parada: botao/contagem + filtro ---------- */
+  function totalParadas() {
+    if (typeof listaAtual === 'undefined' ||
+        typeof conversaParada !== 'function') return 0;
+    return listaAtual.filter(conversaParada).length;
+  }
+  function criarBtnParadas() {
+    var caixa = document.getElementById('filtroEtiqueta');
+    if (!caixa) return null;
+    var b = document.getElementById('btnParadas');
+    if (!b) {
+      b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'btnParadas';
+      b.onclick = function() { alternarFiltroParadas234(); };
+    }
+    var aguardando = document.getElementById('btnAguardando');
+    var esperado = aguardando ? aguardando.nextSibling : null;
+    if (b.parentNode !== caixa || (aguardando && b.previousSibling !== aguardando)) {
+      if (esperado) caixa.insertBefore(b, esperado);
+      else if (aguardando) caixa.appendChild(b);
+      else {
+        var busca = document.getElementById('busca');
+        if (busca && busca.parentNode === caixa)
+          caixa.insertBefore(b, busca.nextSibling);
+        else caixa.appendChild(b);
+      }
+    }
+    return b;
+  }
+  function atualizarBtnParadas() {
+    var b = criarBtnParadas();
+    if (!b) return;
+    var total = cfgParada.ligado ? totalParadas() : 0;
+    var filtrando = typeof filtroParadas !== 'undefined' && filtroParadas;
+    if (!cfgParada.ligado || (!total && !filtrando)) {
+      b.style.display = 'none';
+      return;
+    }
+    b.style.display = '';
+    b.innerHTML = '⏰ Paradas há ' + cfgParada.horas + 'h+ <span>' +
+      total + '</span>' + (filtrando ? ' ✔️ filtrando' : '');
+    b.title = total + ' conversa(s) com o cliente esperando retorno há ' +
+      cfgParada.horas + 'h ou mais. Toca pra ver só elas.';
+    b.setAttribute('aria-pressed', filtrando ? 'true' : 'false');
+    b.style.background = filtrando ? '#d97706' : '#fef3c7';
+    b.style.color = filtrando ? '#fff' : '#92400e';
+    b.style.border = '1px solid ' + (filtrando ? '#d97706' : '#f59e0b');
+  }
+  window.atualizarBtnParadas = atualizarBtnParadas;
+  function desligarFiltroParadas() {
+    if (typeof filtroParadas !== 'undefined' && filtroParadas) {
+      filtroParadas = false;
+      try { assinaturaLista = ''; } catch (e) {}
+    }
+    atualizarBtnParadas();
+  }
+  function alternarFiltroParadas234() {
+    if (typeof filtroParadas === 'undefined') return;
+    filtroParadas = !filtroParadas;
+    if (filtroParadas) {
+      /* Um filtro ativo por vez, igual aos outros botoes. */
+      if (typeof filtroAguardando !== 'undefined') filtroAguardando = false;
+      if (typeof filtroBotaoLista !== 'undefined') filtroBotaoLista = '';
+      if (typeof filtroValor !== 'undefined') filtroValor = 'todas';
+      if (typeof filtroSubValor !== 'undefined') filtroSubValor = 'todas';
+      if (typeof verArquivadas !== 'undefined') verArquivadas = false;
+      if (typeof verFechadas !== 'undefined') verFechadas = false;
+      if (typeof montarFiltro === 'function') montarFiltro();
+      if (typeof atualizarBotoesFechadas === 'function')
+        atualizarBotoesFechadas();
+    }
+    redesenharLista234();
+  }
+  window.alternarFiltroParadas = alternarFiltroParadas234;
+  /* Ativar qualquer outro filtro desliga o de paradas. */
+  ['alternarFiltroAguardando', 'alternarVerFechadas', 'escolherFiltro',
+   'escolherFiltroSub10', 'alternarVerArquivadas'].forEach(function(nome) {
+    var original = window[nome];
+    if (typeof original !== 'function' || original.__paradas234) return;
+    var embrulho = function() {
+      desligarFiltroParadas();
+      var r = original.apply(this, arguments);
+      atualizarBtnParadas();
+      return r;
+    };
+    embrulho.__paradas234 = true;
+    window[nome] = embrulho;
+  });
+  /* A lista nova atualiza a contagem junto com o Aguardando. */
+  var tentativasSino = 0;
+  var timerSino = setInterval(function() {
+    tentativasSino++;
+    if (window.atualizarBotaoAguardando &&
+        !window.atualizarBotaoAguardando.__paradas234) {
+      var originalSino = window.atualizarBotaoAguardando;
+      var embrulhoSino = function() {
+        var r = originalSino.apply(this, arguments);
+        atualizarBtnParadas();
+        return r;
+      };
+      embrulhoSino.__paradas234 = true;
+      window.atualizarBotaoAguardando = embrulhoSino;
+      clearInterval(timerSino);
+    } else if (tentativasSino > 30) clearInterval(timerSino);
+  }, 500);
+  setInterval(function() {
+    if (!document.hidden) atualizarBtnParadas();
+  }, 10000);
+
+  async function carregarConfigParada() {
+    try {
+      var d = await api234('/api/melhorias/config');
+      if (d && d.parada) {
+        cfgParada = { ligado: d.parada.ligado !== false,
+          horas: Number(d.parada.horas) || 4 };
+        window.__paradaConfig = cfgParada;
+        if (!cfgParada.ligado) desligarFiltroParadas();
+        redesenharLista234();
+        preencherCartaoParada();
+      }
+    } catch (e) { /* padrao 4h segue valendo na tela */ }
+  }
+
+  /* ---------- 3) Respostas rapidas ---------- */
+  /*RR-NOME-INICIO*/
+  function aplicarNomeRespostaRapida(texto, nome) {
+    var limpo = String(nome || '').trim();
+    return String(texto == null ? '' : texto)
+      .replace(/\\{\\{\\s*nome\\s*\\}\\}/gi, limpo || 'tudo bem');
+  }
+  /*RR-NOME-FIM*/
+  window.aplicarNomeRespostaRapida = aplicarNomeRespostaRapida;
+  function inserirRespostaRapida(texto) {
+    var campo = document.getElementById('texto');
+    if (!campo) return;
+    if (typeof atual === 'undefined' || !atual) {
+      avisar234('Abre uma conversa primeiro pra usar a resposta rápida.');
+      return;
+    }
+    var nome = typeof nomeClienteAtual === 'function'
+      ? nomeClienteAtual() : '';
+    var pronto = aplicarNomeRespostaRapida(texto, nome);
+    var antes = campo.value || '';
+    campo.value = antes
+      ? antes.replace(/\\s+$/, '') + '\\n' + pronto
+      : pronto;
+    /* So insere pra conferir: envio continua so no botao. */
+    campo.dispatchEvent(new Event('input', { bubbles: true }));
+    fecharModalRespostas();
+    campo.focus();
+    try {
+      campo.setSelectionRange(campo.value.length, campo.value.length);
+    } catch (e) {}
+  }
+  window.inserirRespostaRapida = inserirRespostaRapida;
+
+  var modalRR = document.createElement('div');
+  modalRR.id = 'modalRespostasRapidas';
+  modalRR.innerHTML = '<div class="caixaRR" role="dialog" ' +
+    'aria-label="Respostas rápidas">' +
+    '<h2 style="margin:0 0 4px;font-size:18px">⚡ Respostas rápidas</h2>' +
+    '<p style="margin:0 0 6px;color:#54656f;font-size:13.5px">' +
+    'Toca numa resposta e ela entra no campo da conversa pra você ' +
+    'conferir e enviar no botão. Nada sai sozinho. ' +
+    '{{nome}} vira o nome do cliente.</p>' +
+    '<div id="listaRespostasRapidas"></div>' +
+    '<div id="formRespostaRapida" style="display:none;margin-top:14px;' +
+    'border-top:1px solid #e9edef;padding-top:10px">' +
+    '<label class="rotulo234" for="rrTitulo">Nome da resposta</label>' +
+    '<input id="rrTitulo" class="campo234" maxlength="60" ' +
+    'placeholder="Ex.: Preço">' +
+    '<label class="rotulo234" for="rrTexto">Texto</label>' +
+    '<textarea id="rrTexto" class="campo234" rows="4" maxlength="1000" ' +
+    'placeholder="Olá {{nome}}! ..."></textarea>' +
+    '<div id="rrFeedback" class="fichaFeedback"></div>' +
+    '<button type="button" class="botaoTela" id="btnSalvarRR">' +
+    'Salvar resposta</button>' +
+    '<button type="button" class="botaoTela secundario" ' +
+    'id="btnCancelarRR">Cancelar</button></div>' +
+    '<button type="button" class="botaoTela" id="btnNovaRR" ' +
+    'style="margin-top:14px">➕ Nova resposta rápida</button>' +
+    '<button type="button" class="botaoTela secundario" ' +
+    'id="btnFecharRR">Fechar</button></div>';
+  document.body.appendChild(modalRR);
+  modalRR.addEventListener('click', function(e) {
+    if (e.target === modalRR) fecharModalRespostas();
+  });
+  var rrEditandoId = '';
+  function fecharModalRespostas() { modalRR.style.display = 'none'; }
+  window.fecharModalRespostas = fecharModalRespostas;
+  function mostrarFormRR(resposta) {
+    rrEditandoId = resposta ? resposta.id : '';
+    document.getElementById('rrTitulo').value =
+      resposta ? resposta.titulo : '';
+    document.getElementById('rrTexto').value =
+      resposta ? resposta.texto : '';
+    document.getElementById('rrFeedback').textContent = '';
+    document.getElementById('formRespostaRapida').style.display = '';
+    document.getElementById('rrTitulo').focus();
+  }
+  function desenharRespostasRapidas() {
+    var caixa = document.getElementById('listaRespostasRapidas');
+    if (!caixa) return;
+    if (!respostasRapidas.length) {
+      caixa.innerHTML = '<p style="color:#54656f;font-size:14px">' +
+        'Nenhuma resposta rápida ainda. Cria a primeira aqui embaixo.</p>';
+    } else {
+      caixa.innerHTML = respostasRapidas.map(function(r) {
+        return '<div class="itemRR">' +
+          '<button type="button" class="usarRR" data-rr-usar="' +
+          esc234(r.id) + '"><b>' + esc234(r.titulo) + '</b><span>' +
+          esc234(r.texto) + '</span></button>' +
+          '<button type="button" class="miniRR" data-rr-editar="' +
+          esc234(r.id) + '" title="Editar" aria-label="Editar ' +
+          esc234(r.titulo) + '">✏️</button>' +
+          '<button type="button" class="miniRR" data-rr-apagar="' +
+          esc234(r.id) + '" title="Apagar" aria-label="Apagar ' +
+          esc234(r.titulo) + '">🗑️</button></div>';
+      }).join('');
+    }
+    desenharRespostasConfig();
+  }
+  document.getElementById('listaRespostasRapidas')
+    .addEventListener('click', async function(e) {
+      var usar = e.target.closest('[data-rr-usar]');
+      var editar = e.target.closest('[data-rr-editar]');
+      var apagar = e.target.closest('[data-rr-apagar]');
+      if (usar) {
+        var r = respostasRapidas.find(function(x) {
+          return x.id === usar.getAttribute('data-rr-usar');
+        });
+        if (r) inserirRespostaRapida(r.texto);
+      } else if (editar) {
+        var r2 = respostasRapidas.find(function(x) {
+          return x.id === editar.getAttribute('data-rr-editar');
+        });
+        if (r2) mostrarFormRR(r2);
+      } else if (apagar) {
+        var r3 = respostasRapidas.find(function(x) {
+          return x.id === apagar.getAttribute('data-rr-apagar');
+        });
+        if (!r3) return;
+        if (!confirm('Apagar a resposta rápida "' + r3.titulo + '"?'))
+          return;
+        try {
+          var d = await post234('/api/respostas-rapidas/excluir',
+            { id: r3.id });
+          respostasRapidas = d.respostas || [];
+          desenharRespostasRapidas();
+        } catch (err) { avisar234('⚠️ ' + err.message); }
+      }
+    });
+  document.getElementById('btnNovaRR').onclick = function() {
+    mostrarFormRR(null);
+  };
+  document.getElementById('btnCancelarRR').onclick = function() {
+    document.getElementById('formRespostaRapida').style.display = 'none';
+    rrEditandoId = '';
+  };
+  document.getElementById('btnFecharRR').onclick = fecharModalRespostas;
+  document.getElementById('btnSalvarRR').onclick = async function() {
+    var fb = document.getElementById('rrFeedback');
+    try {
+      var d = await post234('/api/respostas-rapidas', {
+        id: rrEditandoId || undefined,
+        titulo: document.getElementById('rrTitulo').value,
+        texto: document.getElementById('rrTexto').value });
+      respostasRapidas = d.respostas || respostasRapidas;
+      document.getElementById('formRespostaRapida').style.display = 'none';
+      rrEditandoId = '';
+      desenharRespostasRapidas();
+      avisar234('✅ Resposta rápida salva.');
+    } catch (err) {
+      fb.textContent = '⚠️ ' + err.message;
+      fb.className = 'fichaFeedback erro';
+    }
+  };
+  async function carregarRespostasRapidas() {
+    try {
+      var d = await api234('/api/respostas-rapidas');
+      respostasRapidas = d.respostas || [];
+      desenharRespostasRapidas();
+    } catch (e) { /* lista vazia na tela, sem quebrar a conversa */ }
+  }
+  window.abrirRespostasRapidas = async function() {
+    if (typeof atual === 'undefined' || !atual) {
+      avisar234('Abre uma conversa primeiro pra usar a resposta rápida.');
+      return;
+    }
+    await carregarRespostasRapidas();
+    document.getElementById('formRespostaRapida').style.display = 'none';
+    modalRR.style.display = 'flex';
+  };
+  /* Botao na linha do modelo, computador e celular. */
+  var linhaModelo = document.getElementById('linhaModelo');
+  if (linhaModelo && !document.getElementById('btnRespostasRapidas')) {
+    var btnRR = document.createElement('button');
+    btnRR.type = 'button';
+    btnRR.id = 'btnRespostasRapidas';
+    btnRR.textContent = '⚡ Rápidas';
+    btnRR.title = 'Respostas rápidas: insere no campo pra conferir e enviar no botão';
+    btnRR.style.cssText = 'flex:0 0 auto;background:#d97706;color:#fff;' +
+      'border:0;border-radius:999px;padding:5px 13px;font-size:12px;' +
+      'font-weight:700;cursor:pointer;min-height:40px';
+    btnRR.onclick = function() { window.abrirRespostasRapidas(); };
+    linhaModelo.appendChild(btnRR);
+  }
+
+  /* ---------- 4) Visita na ficha + banner na conversa ---------- */
+  function formatarQuandoVisita(quando) {
+    return new Date(quando).toLocaleString('pt-BR', {
+      weekday: 'short', day: '2-digit', month: '2-digit',
+      hour: '2-digit', minute: '2-digit' });
+  }
+  function proximaVisitaAtual() {
+    var agora = Date.now();
+    return visitasDoAtual
+      .filter(function(v) {
+        return v.status === 'agendada' && v.quando >= agora - 2 * 3600000;
+      })
+      .sort(function(a, b) { return a.quando - b.quando; })[0] || null;
+  }
+  var bannerVisita = document.createElement('div');
+  bannerVisita.id = 'bannerVisitaConversa';
+  bannerVisita.title = 'Ver a visita na ficha';
+  bannerVisita.onclick = function() {
+    if (typeof definirAbinha === 'function') definirAbinha('direita', false);
+    document.body.classList.add('ficha-aberta');
+    if (typeof atualizarFichaCliente === 'function')
+      atualizarFichaCliente(true);
+    desenharVisitaFicha();
+  };
+  var acoesMobile = document.getElementById('acoesConversaMobile');
+  var areaMsgs = document.querySelector('#chat .areaMsgs');
+  if (acoesMobile && acoesMobile.parentNode)
+    acoesMobile.parentNode.insertBefore(bannerVisita, acoesMobile.nextSibling);
+  else if (areaMsgs && areaMsgs.parentNode)
+    areaMsgs.parentNode.insertBefore(bannerVisita, areaMsgs);
+  function atualizarBannerVisita() {
+    var v = (typeof atual !== 'undefined' && atual)
+      ? proximaVisitaAtual() : null;
+    if (!v) { bannerVisita.style.display = 'none'; return; }
+    bannerVisita.style.display = 'flex';
+    bannerVisita.textContent = '📅 Visita ' +
+      formatarQuandoVisita(v.quando) +
+      (v.anotacoes ? ' · ' + v.anotacoes : '');
+  }
+  var caixaVisita = document.createElement('div');
+  caixaVisita.id = 'caixaVisitaFicha';
+  caixaVisita.innerHTML =
+    '<div class="fichaTitulo" style="font-size:16px">📅 Visita</div>' +
+    '<div id="listaVisitasFicha"></div>' +
+    '<label class="rotulo234" for="visitaQuando">Data e hora da visita</label>' +
+    '<input id="visitaQuando" class="campo234" type="datetime-local">' +
+    '<label class="rotulo234" for="visitaLembrete">Lembrar você</label>' +
+    '<select id="visitaLembrete" class="campo234">' +
+    '<option value="0">Sem lembrete</option>' +
+    '<option value="15">15 min antes</option>' +
+    '<option value="30">30 min antes</option>' +
+    '<option value="60" selected>1 hora antes</option>' +
+    '<option value="120">2 horas antes</option>' +
+    '<option value="1440">1 dia antes</option></select>' +
+    '<label class="rotulo234" for="visitaAnotacoes">Anotação (opcional)</label>' +
+    '<input id="visitaAnotacoes" class="campo234" maxlength="500" ' +
+    'placeholder="Ex.: levar a pasta, portaria bloco B">' +
+    '<div id="visitaFeedback" class="fichaFeedback"></div>' +
+    '<button type="button" class="btnSalvarFicha" id="btnSalvarVisita" ' +
+    'style="background:#d97706">Agendar visita</button>' +
+    '<button type="button" class="btnSalvarFicha" id="btnCancelarEdicaoVisita" ' +
+    'style="background:#54656f;display:none">Cancelar remarcação</button>' +
+    '<p style="font-size:12.5px;color:#54656f;line-height:1.5">' +
+    'O lembrete é só pra você (aviso no painel e notificação). ' +
+    'Nada é mandado pro cliente.</p>';
+  var fichaAside = document.getElementById('fichaCliente');
+  var roboFicha = document.getElementById('roboFicha');
+  if (fichaAside) {
+    if (roboFicha) fichaAside.insertBefore(caixaVisita, roboFicha);
+    else fichaAside.appendChild(caixaVisita);
+  }
+  function valorDatetimeLocal(quando) {
+    var d = new Date(quando);
+    function p(n) { return String(n).padStart(2, '0'); }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' +
+      p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function desenharVisitaFicha() {
+    var lista = document.getElementById('listaVisitasFicha');
+    if (!lista) return;
+    var temAtual = typeof atual !== 'undefined' && !!atual;
+    caixaVisita.style.display = temAtual ? '' : 'none';
+    atualizarBannerVisita();
+    if (!temAtual) { lista.innerHTML = ''; return; }
+    if (!visitasDoAtual.length) {
+      lista.innerHTML = '<p style="font-size:13.5px;color:#54656f">' +
+        'Nenhuma visita agendada pra este cliente.</p>';
+      return;
+    }
+    var rotuloStatus = { agendada: '📅 Agendada', feita: '✅ Feita',
+      cancelada: '🚫 Cancelada' };
+    lista.innerHTML = visitasDoAtual.map(function(v) {
+      var acoes = '';
+      if (v.status === 'agendada') {
+        acoes = '<div class="acoesVisita234">' +
+          '<button type="button" data-visita-remarcar="' + esc234(v.id) +
+          '">Remarcar</button>' +
+          '<button type="button" data-visita-feita="' + esc234(v.id) +
+          '">Marcar feita</button>' +
+          '<button type="button" data-visita-cancelar="' + esc234(v.id) +
+          '">Cancelar visita</button></div>';
+      } else if (v.status === 'cancelada' || v.status === 'feita') {
+        acoes = '<div class="acoesVisita234">' +
+          '<button type="button" data-visita-reabrir="' + esc234(v.id) +
+          '">Reabrir</button></div>';
+      }
+      return '<div class="visitaItem234"><b>' +
+        esc234(formatarQuandoVisita(v.quando)) + '</b> · ' +
+        esc234(rotuloStatus[v.status] || v.status) +
+        (v.lembreteMin ? '<br><span style="color:#54656f">Lembrete ' +
+          (v.lembreteMin >= 1440 ? '1 dia' :
+            v.lembreteMin >= 60 ? (v.lembreteMin / 60) + 'h' :
+            v.lembreteMin + 'min') + ' antes</span>' : '') +
+        (v.anotacoes ? '<br>' + esc234(v.anotacoes) : '') + acoes + '</div>';
+    }).join('');
+  }
+  async function carregarVisitasAtual(forcar) {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel) {
+      visitasDoAtual = []; telVisitasCarregado = '';
+      desenharVisitaFicha();
+      return;
+    }
+    if (!forcar && telVisitasCarregado === tel) {
+      desenharVisitaFicha();
+      return;
+    }
+    telVisitasCarregado = tel;
+    try {
+      var d = await api234('/api/visitas?telefone=' +
+        encodeURIComponent(tel));
+      if ((typeof atual !== 'undefined' ? atual : '') !== tel) return;
+      visitasDoAtual = d.visitas || [];
+    } catch (e) {
+      if ((typeof atual !== 'undefined' ? atual : '') === tel)
+        visitasDoAtual = [];
+    }
+    desenharVisitaFicha();
+  }
+  function limparFormVisita() {
+    visitaEditandoId = '';
+    document.getElementById('visitaQuando').value = '';
+    document.getElementById('visitaAnotacoes').value = '';
+    document.getElementById('visitaLembrete').value = '60';
+    document.getElementById('btnSalvarVisita').textContent =
+      'Agendar visita';
+    document.getElementById('btnCancelarEdicaoVisita').style.display =
+      'none';
+  }
+  document.getElementById('btnCancelarEdicaoVisita').onclick =
+    limparFormVisita;
+  document.getElementById('btnSalvarVisita').onclick = async function() {
+    var fb = document.getElementById('visitaFeedback');
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel) { avisar234('Abre uma conversa primeiro.'); return; }
+    var valor = document.getElementById('visitaQuando').value;
+    var quando = valor ? new Date(valor).getTime() : NaN;
+    if (!Number.isFinite(quando)) {
+      fb.textContent = '⚠️ Escolhe a data e a hora da visita.';
+      fb.className = 'fichaFeedback erro';
+      return;
+    }
+    try {
+      var d = await post234('/api/visitas', {
+        id: visitaEditandoId || undefined,
+        telefone: tel,
+        quando: quando,
+        lembreteMin: Number(
+          document.getElementById('visitaLembrete').value),
+        anotacoes: document.getElementById('visitaAnotacoes').value });
+      visitasDoAtual = d.visitas || visitasDoAtual;
+      var eraRemarcacao = !!visitaEditandoId;
+      limparFormVisita();
+      desenharVisitaFicha();
+      fb.textContent = eraRemarcacao
+        ? '✅ Visita remarcada.' : '✅ Visita agendada.';
+      fb.className = 'fichaFeedback';
+      avisar234(eraRemarcacao
+        ? '✅ Visita remarcada.' : '✅ Visita agendada.');
+    } catch (err) {
+      fb.textContent = '⚠️ ' + err.message;
+      fb.className = 'fichaFeedback erro';
+    }
+  };
+  document.getElementById('listaVisitasFicha')
+    .addEventListener('click', async function(e) {
+      var remarcar = e.target.closest('[data-visita-remarcar]');
+      var feita = e.target.closest('[data-visita-feita]');
+      var cancelar = e.target.closest('[data-visita-cancelar]');
+      var reabrir = e.target.closest('[data-visita-reabrir]');
+      var alvo = remarcar || feita || cancelar || reabrir;
+      if (!alvo) return;
+      var id = alvo.getAttribute('data-visita-remarcar') ||
+        alvo.getAttribute('data-visita-feita') ||
+        alvo.getAttribute('data-visita-cancelar') ||
+        alvo.getAttribute('data-visita-reabrir');
+      var v = visitasDoAtual.find(function(x) { return x.id === id; });
+      if (!v) return;
+      if (remarcar) {
+        visitaEditandoId = v.id;
+        document.getElementById('visitaQuando').value =
+          valorDatetimeLocal(v.quando);
+        document.getElementById('visitaLembrete').value =
+          String(v.lembreteMin || 0);
+        document.getElementById('visitaAnotacoes').value =
+          v.anotacoes || '';
+        document.getElementById('btnSalvarVisita').textContent =
+          'Salvar remarcação';
+        document.getElementById('btnCancelarEdicaoVisita')
+          .style.display = '';
+        document.getElementById('visitaQuando').focus();
+        return;
+      }
+      var status = feita ? 'feita' : cancelar ? 'cancelada' : 'agendada';
+      if (cancelar && !confirm('Cancelar a visita de ' +
+          formatarQuandoVisita(v.quando) + '?')) return;
+      try {
+        var d = await post234('/api/visitas/status',
+          { id: v.id, status: status });
+        visitasDoAtual = d.visitas || visitasDoAtual;
+        if (visitaEditandoId === v.id) limparFormVisita();
+        desenharVisitaFicha();
+        avisar234(status === 'feita' ? '✅ Visita marcada como feita.'
+          : status === 'cancelada' ? '🚫 Visita cancelada.'
+          : '📅 Visita reaberta.');
+      } catch (err) { avisar234('⚠️ ' + err.message); }
+    });
+  /* Toast do lembrete com o painel aberto (o push cobre o fechado). */
+  async function conferirLembretesVisita() {
+    if (document.hidden) return;
+    try {
+      var d = await api234('/api/visitas/proximas');
+      var agora = Date.now();
+      (d.visitas || []).forEach(function(v) {
+        if (!v.lembreteEm || v.lembreteEm > agora ||
+            v.quando < agora - 2 * 3600000) return;
+        if (visitasAvisadasToast[v.id]) return;
+        visitasAvisadasToast[v.id] = agora;
+        try {
+          localStorage.setItem('visitasAvisadasToast',
+            JSON.stringify(visitasAvisadasToast));
+        } catch (e) {}
+        var texto = '📅 Visita em breve: ' + (v.nome || v.telefone) +
+          ' — ' + formatarQuandoVisita(v.quando);
+        avisar234(texto);
+        try {
+          if ('Notification' in window &&
+              Notification.permission === 'granted')
+            new Notification('📅 Visita em breve', { body: texto });
+        } catch (e) {}
+      });
+      /* Banner/ficha acompanham visita criada em outro aparelho. */
+      if (typeof atual !== 'undefined' && atual)
+        carregarVisitasAtual(true);
+    } catch (e) {}
+  }
+  setInterval(conferirLembretesVisita, 60000);
+  setTimeout(conferirLembretesVisita, 8000);
+  /* Troca de conversa: visita da ficha/banner acompanha. */
+  setInterval(function() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (tel !== ultimoAtualVisto) {
+      ultimoAtualVisto = tel;
+      limparFormVisita();
+      carregarVisitasAtual(true);
+    }
+  }, 800);
+
+  /* ---------- Configuracoes: parada + respostas rapidas ---------- */
+  var telaConfig = document.getElementById('telaConfiguracoes');
+  function preencherCartaoParada() {
+    var check = document.getElementById('paradaLigada234');
+    var horas = document.getElementById('paradaHoras234');
+    if (check && document.activeElement !== check)
+      check.checked = !!cfgParada.ligado;
+    if (horas && document.activeElement !== horas)
+      horas.value = cfgParada.horas;
+  }
+  function desenharRespostasConfig() {
+    var caixa = document.getElementById('listaRespostasConfig234');
+    if (!caixa) return;
+    caixa.innerHTML = respostasRapidas.length
+      ? respostasRapidas.map(function(r) {
+          return '<div class="itemRR"><button type="button" ' +
+            'class="usarRR" data-rr-config-editar="' + esc234(r.id) +
+            '"><b>' + esc234(r.titulo) + '</b><span>' +
+            esc234(r.texto) + '</span></button>' +
+            '<button type="button" class="miniRR" ' +
+            'data-rr-config-apagar="' + esc234(r.id) +
+            '" title="Apagar" aria-label="Apagar ' + esc234(r.titulo) +
+            '">🗑️</button></div>';
+        }).join('')
+      : '<p>Nenhuma resposta rápida ainda.</p>';
+  }
+  if (telaConfig && !document.getElementById('cartaoParada234')) {
+    var cartaoParada = document.createElement('div');
+    cartaoParada.className = 'cartaoTela';
+    cartaoParada.id = 'cartaoParada234';
+    cartaoParada.innerHTML =
+      '<h2>⏰ Conversa parada</h2>' +
+      '<p>Cliente que falou e ficou sem seu retorno aparece destacado ' +
+      'na lista (selo ⏰ Parada) e entra na contagem clicável acima ' +
+      'das etiquetas. Abrir a conversa não tira o destaque; ' +
+      'responder tira. Conversa fechada ou arquivada fica fora.</p>' +
+      '<label style="display:flex;gap:8px;align-items:center;' +
+      'font-weight:700"><input type="checkbox" id="paradaLigada234" ' +
+      'checked> Ligar destaque de conversa parada</label>' +
+      '<label class="rotulo234" for="paradaHoras234">' +
+      'Destacar depois de quantas horas sem retorno</label>' +
+      '<input id="paradaHoras234" class="campo234" type="number" ' +
+      'min="1" max="168" step="1" value="4" style="max-width:160px">' +
+      '<button type="button" class="botaoTela" id="btnSalvarParada234">' +
+      'Salvar conversa parada</button>' +
+      '<div id="paradaFeedback234" class="fichaFeedback"></div>';
+    telaConfig.appendChild(cartaoParada);
+    document.getElementById('btnSalvarParada234').onclick =
+      async function() {
+        var fb = document.getElementById('paradaFeedback234');
+        try {
+          var d = await post234('/api/melhorias/config', {
+            ligado: document.getElementById('paradaLigada234').checked,
+            horas: Number(
+              document.getElementById('paradaHoras234').value) });
+          cfgParada = { ligado: d.parada.ligado !== false,
+            horas: Number(d.parada.horas) || 4 };
+          window.__paradaConfig = cfgParada;
+          if (!cfgParada.ligado) desligarFiltroParadas();
+          redesenharLista234();
+          fb.textContent = '✅ Conversa parada salva: ' +
+            (cfgParada.ligado
+              ? 'destaca depois de ' + cfgParada.horas + 'h sem retorno.'
+              : 'destaque desligado.');
+          fb.className = 'fichaFeedback';
+        } catch (err) {
+          fb.textContent = '⚠️ ' + err.message;
+          fb.className = 'fichaFeedback erro';
+        }
+      };
+    var cartaoRR = document.createElement('div');
+    cartaoRR.className = 'cartaoTela';
+    cartaoRR.id = 'cartaoRespostas234';
+    cartaoRR.innerHTML =
+      '<h2>⚡ Respostas rápidas</h2>' +
+      '<p>Textos prontos de um toque na conversa (botão ⚡ Rápidas). ' +
+      'Tocar insere no campo pra conferir e enviar no botão; ' +
+      '{{nome}} vira o nome do cliente. Toca numa resposta aqui pra ' +
+      'editar, ou cria uma nova.</p>' +
+      '<div id="listaRespostasConfig234"></div>' +
+      '<div id="formRespostaConfig234" style="display:none;margin-top:14px;' +
+      'border-top:1px solid #e9edef;padding-top:10px">' +
+      '<label class="rotulo234" for="rrConfigTitulo">Nome da resposta</label>' +
+      '<input id="rrConfigTitulo" class="campo234" maxlength="60">' +
+      '<label class="rotulo234" for="rrConfigTexto">Texto</label>' +
+      '<textarea id="rrConfigTexto" class="campo234" rows="4" ' +
+      'maxlength="1000"></textarea>' +
+      '<div id="rrConfigFeedback" class="fichaFeedback"></div>' +
+      '<button type="button" class="botaoTela" ' +
+      'id="btnSalvarRRConfig">Salvar resposta</button>' +
+      '<button type="button" class="botaoTela secundario" ' +
+      'id="btnCancelarRRConfig">Cancelar</button></div>' +
+      '<button type="button" class="botaoTela" id="btnNovaRRConfig" ' +
+      'style="margin-top:14px">➕ Nova resposta rápida</button>';
+    telaConfig.appendChild(cartaoRR);
+    var rrConfigEditandoId = '';
+    function mostrarFormRRConfig(resposta) {
+      rrConfigEditandoId = resposta ? resposta.id : '';
+      document.getElementById('rrConfigTitulo').value =
+        resposta ? resposta.titulo : '';
+      document.getElementById('rrConfigTexto').value =
+        resposta ? resposta.texto : '';
+      document.getElementById('rrConfigFeedback').textContent = '';
+      document.getElementById('formRespostaConfig234').style.display = '';
+      document.getElementById('rrConfigTitulo').focus();
+    }
+    document.getElementById('listaRespostasConfig234')
+      .addEventListener('click', async function(e) {
+        var editar = e.target.closest('[data-rr-config-editar]');
+        var apagar = e.target.closest('[data-rr-config-apagar]');
+        if (editar) {
+          var r = respostasRapidas.find(function(x) {
+            return x.id === editar.getAttribute('data-rr-config-editar');
+          });
+          if (r) mostrarFormRRConfig(r);
+        } else if (apagar) {
+          var r2 = respostasRapidas.find(function(x) {
+            return x.id === apagar.getAttribute('data-rr-config-apagar');
+          });
+          if (!r2 || !confirm('Apagar a resposta rápida "' +
+              r2.titulo + '"?')) return;
+          try {
+            var d = await post234('/api/respostas-rapidas/excluir',
+              { id: r2.id });
+            respostasRapidas = d.respostas || [];
+            desenharRespostasRapidas();
+          } catch (err) { avisar234('⚠️ ' + err.message); }
+        }
+      });
+    document.getElementById('btnNovaRRConfig').onclick = function() {
+      mostrarFormRRConfig(null);
+    };
+    document.getElementById('btnCancelarRRConfig').onclick = function() {
+      document.getElementById('formRespostaConfig234').style.display =
+        'none';
+      rrConfigEditandoId = '';
+    };
+    document.getElementById('btnSalvarRRConfig').onclick =
+      async function() {
+        var fb = document.getElementById('rrConfigFeedback');
+        try {
+          var d = await post234('/api/respostas-rapidas', {
+            id: rrConfigEditandoId || undefined,
+            titulo: document.getElementById('rrConfigTitulo').value,
+            texto: document.getElementById('rrConfigTexto').value });
+          respostasRapidas = d.respostas || respostasRapidas;
+          document.getElementById('formRespostaConfig234')
+            .style.display = 'none';
+          rrConfigEditandoId = '';
+          desenharRespostasRapidas();
+          avisar234('✅ Resposta rápida salva.');
+        } catch (err) {
+          fb.textContent = '⚠️ ' + err.message;
+          fb.className = 'fichaFeedback erro';
+        }
+      };
+  }
+  if (typeof mostrarTela === 'function' &&
+      !mostrarTela.__melhorias234) {
+    var mostrarTelaOriginal234 = mostrarTela;
+    var mostrarTela234 = function(nome, opcoes) {
+      var r = mostrarTelaOriginal234(nome, opcoes);
+      var telaAtual = document.body.dataset.tela;
+      if (telaAtual === 'configuracoes') {
+        carregarConfigParada();
+        carregarRespostasRapidas();
+      }
+      if (telaAtual === 'atendimento') carregarVisitasAtual(true);
+      return r;
+    };
+    mostrarTela234.__melhorias234 = true;
+    mostrarTela = mostrarTela234;
+  }
+
+  carregarConfigParada();
+  carregarRespostasRapidas();
+  atualizarBtnParadas();
+  desenharVisitaFicha();
+})();
+<\/script>`;
+
 app.get('/', (req, res) => res.send(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>API OFICIAL WHATSAPP</title><link rel="manifest" href="/manifest.webmanifest?v=${VERSAO_PAINEL}"><meta name="theme-color" content="#4a0d10"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="API OFICIAL WHATSAPP"><link rel="apple-touch-icon" href="/icon-192.png?v=${VERSAO_PAINEL}"><link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=${VERSAO_PAINEL}"><style>
 *{box-sizing:border-box}
 body{font-family:"Segoe UI","Helvetica Neue",Helvetica,Arial,sans-serif;margin:0;display:flex;height:100vh;background:#eae6df;color:#111b21;-webkit-font-smoothing:antialiased}
@@ -17290,9 +18629,10 @@ input,textarea,select,#busca,#texto,#buscaEncaminhar,#textoFunil,.fichaCampo,.ca
    notebook); os 4 botoes pretos 24px, fonte 11px, grade 2x2 igual.
    Seletores com 2 ids pra vencer estilos injetados. ===== */
 #filtroEtiqueta{padding:6px 10px 0!important}
-#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando{height:28px!important;min-height:28px!important;box-sizing:border-box!important;font-size:12px!important;line-height:1.2!important;border-radius:8px!important}
+#coluna #busca,#filtroEtiqueta #filtroBtn,#filtroEtiqueta #filtroSub10Btn,#filtroEtiqueta #btnAguardando,#filtroEtiqueta #btnParadas{height:28px!important;min-height:28px!important;box-sizing:border-box!important;font-size:12px!important;line-height:1.2!important;border-radius:8px!important}
 #coluna #busca{margin:0 0 4px!important;padding:0 10px!important}
 #filtroEtiqueta #btnAguardando{margin:0 0 4px!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#filtroEtiqueta #btnParadas{margin:0 0 4px!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #filtroEtiqueta #filtroBtn{margin:0!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #filtroEtiqueta #filtroSub10Btn{margin:4px 0 0!important;padding:0 10px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #coluna>div:has(>#btnAbertas){padding:6px 10px!important;gap:6px!important}
@@ -17694,6 +19034,15 @@ let atual='',listaAtual=[],verArquivadas=false,filtroValor='todas',filtroSubValo
 /* Um de cada vez: '', 'abertas', 'fechadas', 'sem' ou 'com'. Clicar no ativo volta pra lista normal (todas). Busca e Aguardando filtram por cima, sem acender outro dos 4. */
 let filtroBotaoLista='';
 let filtroAguardando=false;
+let filtroParadas=false;
+/* Conversa parada (melhoria 2): cliente falou e ficou sem retorno do
+   operador ha X horas (Configuracoes, padrao 4h). Abrir NAO tira;
+   responder tira. Fechada/arquivada fora. Mesma definicao do servidor
+   (conversaParadaServidor), com os campos que a lista ja recebe. */
+/*PARADA-INICIO*/
+function conversaParada(c){const cfg=(typeof window!=='undefined'&&window.__paradaConfig)||{ligado:true,horas:4};if(!cfg.ligado||!c||!c.ultimaClienteTs)return false;if(c.ultima&&['system','unsupported','unknown','reaction','request_welcome'].indexOf(c.ultima.tipo)!==-1&&c.ultima.ts>=c.ultimaClienteTs&&c.ultima.de==='cliente')return false;if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))return false;if(typeof cacheFechadas!=='undefined'&&cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;if(c.ultimoAtendimentoTs){if(c.ultimoAtendimentoTs>c.ultimaClienteTs)return false;if(c.ultimoAtendimentoTs===c.ultimaClienteTs){const atSeq=Number(c.ultimoAtendimentoSeq)||0,cliSeq=Number(c.ultimaClienteSeq)||0;if(!(atSeq>0&&cliSeq>0&&atSeq<cliSeq))return false}}return Date.now()-c.ultimaClienteTs>=(Number(cfg.horas)||4)*3600000}
+function horasParada(c){return Math.max(1,Math.floor((Date.now()-c.ultimaClienteTs)/3600000))}
+/*PARADA-FIM*/
 /* Aguardando = cliente mandou a ultima mensagem, sem resposta depois, e
    a conversa ainda NAO foi aberta desde essa mensagem. Abriu, sai da
    lista e o numero diminui na hora, mesmo sem responder; mensagem nova
@@ -18847,8 +20196,8 @@ invalidarContagensFiltro();
 const nomes=nomesEtiquetas(),lidas=lidasConversas(),arq=arquivadasConversas();
 const busca=semAcento(document.getElementById('busca').value.trim()),buscaNum=busca.replace(/\\D/g,'');
 let filtrada=lista.filter(function(c){
-if(filtroAguardando&&arq[c.telefone])return false;
-if(!filtroAguardando&&!!arq[c.telefone]!==verArquivadas)return false;
+if((filtroAguardando||filtroParadas)&&arq[c.telefone])return false;
+if(!filtroAguardando&&!filtroParadas&&!!arq[c.telefone]!==verArquivadas)return false;
 if(filtroBotaoLista==='abertas'&&cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;
 if(filtroBotaoLista==='fechadas'&&!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada))return false;
 if(filtroBotaoLista==='sem'&&cacheMapa[c.telefone]!==undefined)return false;
@@ -18863,15 +20212,16 @@ if(filtroSubValor!=='todas'&&filtroSubValor!=='sem'&&subFiltro!==Number(filtroSu
 return true});
 window.__aguardandoFiltradas=contagensFiltro().aguardando;
 if(filtroAguardando)filtrada=filtrada.filter(conversaAguardando);
+if(filtroParadas)filtrada=filtrada.filter(conversaParada);
 filtrada=filtrada.slice().sort(function(a,b){const d=((b.ordenacaoTs!=null?b.ordenacaoTs:(b.ultima?b.ultima.ts:0))-(a.ordenacaoTs!=null?a.ordenacaoTs:(a.ultima?a.ultima.ts:0)));return d||String(a.telefone).localeCompare(String(b.telefone))});
-const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+filtroBotaoLista+'|'+(filtroAguardando?'aguardando':'');
+const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+filtroBotaoLista+'|'+(filtroAguardando?'aguardando':'')+'|'+(filtroParadas?'paradas':'');
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;window.__filtradaLote=filtrada.map(function(c){return c.telefone});
 /* Contagens das etiquetas sempre junto com a lista (botao e opcoes). */
 try{montarFiltro();atualizarBotoesFechadas()}catch(e){}
 const visiveis=filtrada.slice(0,limiteLista);
 const caixaMsgsAssinatura=document.getElementById('msgs');const abertaNoFimAssinatura=atual&&caixaMsgsAssinatura&&(caixaMsgsAssinatura.scrollHeight-caixaMsgsAssinatura.scrollTop-caixaMsgsAssinatura.clientHeight<120)?1:0;
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)+':'+(conversaParada(c)?horasParada(c):'')}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -18890,9 +20240,10 @@ const atrasada=c.ultima&&c.ultima.de==='cliente'&&vistoAteItem<c.ultima.ts&&Date
 const esperandoItem=!conversaVisivelNaTela(c.telefone)&&conversaAguardando(c);
 let relogios='';if(c.ultimaClienteTs){relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>';
 if(esperandoItem)relogios+='<div class="cronometroEspera" data-ts="'+c.ultimaClienteTs+'"></div>'}
+if(conversaParada(c))relogios+='<div><span class="seloParada">⏰ Parada há '+horasParada(c)+'h</span></div>';
 return '<div class="item'+(esperandoItem?' alerta2min':'')+'" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
-const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando;
+const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando||filtroParadas;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
 const focoListaTel=elLista.contains(document.activeElement)&&document.activeElement.dataset?document.activeElement.dataset.telefone||'':'';
 let ancoraTelLista='',ancoraDeltaLista=0;
@@ -18901,9 +20252,9 @@ for(let i=0;i<itensAntes.length;i++){const it=itensAntes[i];
 if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('data-telefone')||'';ancoraDeltaLista=rolagemLista-it.offsetTop;break}}}
 const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor==='com'?'Com etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
 const nomeFiltroSub=filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com'&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da '+(Number(filtroValor)+1):'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
-const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(filtroValor==='sem'?' sem etiqueta':filtroValor==='com'?' com etiqueta':nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'');
-const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
-redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">'+(filtroValor==='sem'?'Nenhum cliente sem etiqueta aqui':filtroValor==='com'?'Nenhum cliente com etiqueta aqui':'Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui')+'</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
+const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(filtroValor==='sem'?' sem etiqueta':filtroValor==='com'?' com etiqueta':nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'')+(filtroParadas?' paradas sem retorno':'');
+const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando||filtroParadas)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
+redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroParadas?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa parada 🎉</div></div></div>':filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">'+(filtroValor==='sem'?'Nenhum cliente sem etiqueta aqui':filtroValor==='com'?'Nenhum cliente com etiqueta aqui':'Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui')+'</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
 if(ancoraTelLista){const alvoLista=elLista.querySelector('.item[data-telefone="'+ancoraTelLista+'"]');
 elLista.scrollTop=alvoLista?Math.max(0,alvoLista.offsetTop+ancoraDeltaLista):rolagemLista}
 else elLista.scrollTop=rolagemLista;
@@ -22428,6 +23779,7 @@ mostrarTela=function(nome,opcoes){
 carregarAtalhosIdeias();
 })();
 </script>
+${SCRIPT_MELHORIAS_234}
 </body></html>`));
 
 // ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
@@ -23200,7 +24552,7 @@ async function excluirLote(telefones, corpo, pulados) {
     const tabelasApagar = ['mensagens', 'etiquetas_conversas',
       'etiquetas_historico', 'contatos_ficha', 'conversas_vistas',
       'robo_conversas', 'nomes_salvos', 'envios_idempotentes',
-      'pastas_credito', 'modelos_novos_fila'];
+      'pastas_credito', 'modelos_novos_fila', 'visitas_agendadas'];
     const apagadasPorTabela = {};
     const cliente = await banco.connect();
     try {
