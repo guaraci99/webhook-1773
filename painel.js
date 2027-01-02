@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
 // toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
-const VERSAO_PAINEL = '2027-01-02-aviso-risco-247-1';
+const VERSAO_PAINEL = '2027-01-02-aviso-risco-7-248-1';
 // ===== Auditoria 0201b: alias (34) conhecido desde a subida =====
 // Mapa/resolvedor nascem no topo: carga inicial, webhook, envio e
 // rotas usam o MESMO resolvedor (antes o mapa so nascia na linha do
@@ -13567,10 +13567,16 @@ app.post('/webhook', async (req, res) => {
             m.de === 'cliente' &&
             !['system','unsupported','unknown','reaction','request_welcome'].includes(m.tipo));
           const ultimaClienteEco = msgsAntesEco.reduce((acc, m) =>
-            m.de === 'cliente' ? Math.max(acc, Number(m.ts) || 0) : acc, 0);
+            m.de === 'cliente' &&
+            !['system','unsupported','unknown','reaction','request_welcome'].includes(m.tipo)
+              ? Math.max(acc, Number(m.ts) || 0) : acc, 0);
+          // Seguidas sem resposta: saidas conversacionais depois da
+          // ultima mensagem conversacional do cliente, sem janela de
+          // dias. Falha nao conta; reacao/sistema nao e resposta.
           const semRespostaEco = msgsAntesEco.filter(m =>
-            m.de === 'eu' && (Number(m.ts) || 0) > ultimaClienteEco &&
-            (Number(m.ts) || 0) >= tsEco - 7 * 86400000 &&
+            m.de === 'eu' &&
+            !['system','unsupported','unknown','reaction','request_welcome'].includes(m.tipo) &&
+            (Number(m.ts) || 0) > ultimaClienteEco &&
             m.status !== 'falha' && m.status !== 'failed').length + 1;
           const telsEco = telefonesAliasPacote(telClienteEco);
           const bloqueadoEco =
@@ -13586,7 +13592,7 @@ app.post('/webhook', async (req, res) => {
           else if (!clienteFalouEco)
             riscoEco = 'cliente frio no app gera bloqueio e denuncia; ' +
               'qualidade cai e o numero pode ser restrito';
-          else if (semRespostaEco >= 3)
+          else if (semRespostaEco >= 7)
             riscoEco = 'insistir sem resposta vira bloqueio e denuncia; ' +
               'qualidade cai e o numero pode ser restrito';
           else if (qualidadeEco === 'YELLOW' || qualidadeEco === 'RED')
@@ -13597,9 +13603,9 @@ app.post('/webhook', async (req, res) => {
               ? 'Chamou pelo app quem pediu pra parar'
               : !clienteFalouEco
                 ? 'Chamou pelo app cliente que nunca respondeu'
-                : semRespostaEco >= 3
+                : semRespostaEco >= 7
                   ? 'Chamou pelo app de novo sem resposta (' +
-                    semRespostaEco + 'a vez em 7 dias)'
+                    semRespostaEco + ' mensagens seguidas sem resposta)'
                   : 'Chamou pelo app com qualidade ' +
                     (qualidadeEco === 'RED' ? 'Baixa' : 'Media');
             acompanharFundo((async () => {
@@ -13900,7 +13906,7 @@ app.get('/api/conversas', async (req, res) => {
         ((Number(b.ts) || 0) === (Number(a.ts) || 0) &&
          (Number(b.seq) || 0) >= (Number(a.seq) || 0));
       let ultimaEu = null;
-      let enviosSemResposta7d = 0;
+      let enviosSeguidosSemResposta = 0;
       for (const m of c.mensagens) {
         if (maisRecente(ultima, m)) ultima = m;
         // Evento nao conversacional (sistema, nao suportado, reacao,
@@ -13942,12 +13948,14 @@ app.get('/api/conversas', async (req, res) => {
           }
         }
       }
+      // Insistencia: mensagens seguidas de saida depois da ultima
+      // resposta conversacional do cliente (reacao/sistema nao
+      // resetam), sem janela de dias. Falha nao conta.
       for (const m of c.mensagens) {
         if (m.de === 'eu' && !TIPOS_NAO_CONVERSACIONAIS.has(m.tipo) &&
             (Number(m.ts) || 0) > (ultimaClienteTs || 0) &&
-            (Number(m.ts) || 0) >= agora - 7 * 86400000 &&
             m.status !== 'falha' && m.status !== 'failed')
-          enviosSemResposta7d++;
+          enviosSeguidosSemResposta++;
       }
       const fechada = !!(fechadasLista[c.telefone] && fechadasLista[c.telefone].fechada);
       const arquivada = !!arquivadasLista[c.telefone];
@@ -13978,7 +13986,7 @@ app.get('/api/conversas', async (req, res) => {
             ultimoAtendimentoSeq: ultimoHumanoSeq }),
         arquivada: arquivada,
         qtdCliente, qtdClienteNotificavel, naoLidas, operador, vistoAteTs,
-        enviosSemResposta7d,
+        enviosSeguidosSemResposta,
         vistoAteTsReal: vistoAteTsReal, vistoAteSeq: vistoAteSeq };
     });
     lista.sort((a, b) => (b.ordenacaoTs || 0) - (a.ordenacaoTs || 0));
@@ -33686,11 +33694,11 @@ function textoRiscoPublico(total, frios) {
       'a qualidade.';
   return '';
 }
-function riscoInsistencia(enviosSemResposta7d) {
-  var n = Number(enviosSemResposta7d) || 0;
-  if (n >= 3)
-    return 'Já foram ' + n + ' mensagens sem resposta nos últimos ' +
-      '7 dias. Insistir de novo pode virar bloqueio e denúncia, ' +
+function riscoInsistencia(enviosSeguidosSemResposta) {
+  var n = Number(enviosSeguidosSemResposta) || 0;
+  if (n >= 7)
+    return 'Já foram ' + n + ' mensagens seguidas sem resposta. ' +
+      'Insistir de novo pode virar bloqueio e denúncia, ' +
       'derrubar a qualidade e restringir o número.';
   return '';
 }
@@ -33736,9 +33744,9 @@ function riscoInsistencia(enviosSemResposta7d) {
           (acao.indexOf('app') >= 0
             ? 'Chamar frio pelo app é o que mais gera bloqueio e denúncia. O caminho seguro é modelo aprovado aqui no painel.'
             : 'Primeiro contato gera mais bloqueio e denúncia que cliente interessado.') });
-    var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+    var ins = c ? riscoInsistencia(c.enviosSeguidosSemResposta) : '';
     if (ins) riscos.push({ atividade: acao + ' insistindo sem resposta (' +
-      (Number(c.enviosSemResposta7d) || 0) + ' em 7 dias)', texto: ins });
+      (Number(c.enviosSeguidosSemResposta) || 0) + ' seguidas sem resposta)', texto: ins });
     var q = qualidadeBaixaTexto();
     if (q) riscos.push({ atividade: acao + ' com qualidade baixa/média',
       texto: q });
@@ -33779,7 +33787,7 @@ function riscoInsistencia(enviosSemResposta7d) {
     var enviarModeloOriginal = enviarModelo;
     var enviarModeloComRisco = function() {
       var c = conversaAtualRisco();
-      var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+      var ins = c ? riscoInsistencia(c.enviosSeguidosSemResposta) : '';
       var q = qualidadeBaixaTexto();
       if (ins || q) {
         var seguiu = window.confirm('⚠️ RISCO DE RESTRIÇÃO\\n\\n' +
@@ -33818,7 +33826,7 @@ function riscoInsistencia(enviosSemResposta7d) {
     setInterval(function() {
       if (document.hidden) return;
       var c = conversaAtualRisco();
-      var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+      var ins = c ? riscoInsistencia(c.enviosSeguidosSemResposta) : '';
       var texto = ins ? '⚠️ ' + ins + ' Considera parar por uns dias.' : '';
       if (texto === assinaturaRisco) return;
       assinaturaRisco = texto;
@@ -33830,7 +33838,7 @@ function riscoInsistencia(enviosSemResposta7d) {
           registradosHoje[chave] = true;
           window.registrarAvisoRisco(
             'Conversa com insistência sem resposta (' +
-              (Number(c.enviosSemResposta7d) || 0) + ' em 7 dias)',
+              (Number(c.enviosSeguidosSemResposta) || 0) + ' seguidas sem resposta)',
             'insistir pode virar bloqueio/denúncia e restringir o número',
             'aviso na conversa');
         }
@@ -33850,7 +33858,7 @@ function riscoInsistencia(enviosSemResposta7d) {
       '<ul style="line-height:1.6;margin:6px 0;padding-left:20px">' +
       '<li>Chamar pelo app quem nunca te respondeu (frio)</li>' +
       '<li>Campanha/lote pra muita gente ou muitos frios</li>' +
-      '<li>Insistir várias vezes sem a pessoa responder</li>' +
+      '<li>Insistir depois de 7 mensagens seguidas sem a pessoa responder</li>' +
       '<li>Chamar quem pediu SAIR / está na lista negra</li>' +
       '<li>Disparar com qualidade Média ou Baixa</li>' +
       '<li>Marketing disfarçado de modelo de Utilidade</li></ul>' +
