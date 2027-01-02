@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-rapidas-imagens-236-1';
+const VERSAO_PAINEL = '2027-01-02-rapidas-cabecalho-237-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -16734,6 +16734,11 @@ function garantirTabelasMelhorias() {
       // como resumo/compatibilidade. Imagens em tabela propria
       // (base64), entra no backup automatico como qualquer tabela.
       await banco.query('ALTER TABLE respostas_rapidas ADD COLUMN IF NOT EXISTS blocos TEXT');
+      // Cabecalho/rodape da SEQUENCIA inteira (opcao 1): primeira e
+      // ultima mensagem. Separados do cabecalho/rodape do bloco de
+      // botoes, que moram dentro do JSON de blocos.
+      await banco.query('ALTER TABLE respostas_rapidas ADD COLUMN IF NOT EXISTS cabecalho_sequencia TEXT');
+      await banco.query('ALTER TABLE respostas_rapidas ADD COLUMN IF NOT EXISTS rodape_sequencia TEXT');
       await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas_imagens (id TEXT PRIMARY KEY, mime TEXT, nome TEXT, tamanho INT, sha256 TEXT, conteudo TEXT, criado_em BIGINT, criado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS visitas_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, quando BIGINT, lembrete_min INT, lembrete_em BIGINT, lembrete_enviado_em BIGINT, status TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS mensagens_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, texto TEXT, quando BIGINT, status TEXT, erro TEXT, criado_em BIGINT, criado_por TEXT, atualizado_em BIGINT, enviado_em BIGINT)');
@@ -16891,10 +16896,42 @@ function blocoRespostaRapidaPublico(b) {
         encodeURIComponent(b.imagemId) };
   return { tipo: 'texto', texto: b.texto || '' };
 }
+const RR_MAX_CABECALHO_SEQUENCIA = 200;
+const RR_MAX_RODAPE_SEQUENCIA = 200;
+function cabecalhoSequenciaRR(l) {
+  return String((l && (l.cabecalho_sequencia ??
+    l.cabecalhoSequencia)) || '').trim()
+    .slice(0, RR_MAX_CABECALHO_SEQUENCIA);
+}
+function rodapeSequenciaRR(l) {
+  return String((l && (l.rodape_sequencia ??
+    l.rodapeSequencia)) || '').trim()
+    .slice(0, RR_MAX_RODAPE_SEQUENCIA);
+}
+function validarCabecalhoRodapeSequenciaRR(corpo, existente) {
+  // Cliente antigo sem os campos: preserva o que ja estava salvo.
+  const temCab = corpo && corpo.cabecalhoSequencia !== undefined;
+  const temRod = corpo && corpo.rodapeSequencia !== undefined;
+  const cabecalho = temCab
+    ? String(corpo.cabecalhoSequencia || '').trim()
+    : cabecalhoSequenciaRR(existente);
+  const rodape = temRod
+    ? String(corpo.rodapeSequencia || '').trim()
+    : rodapeSequenciaRR(existente);
+  if (cabecalho.length > RR_MAX_CABECALHO_SEQUENCIA)
+    throw new Error('O cabeçalho da sequência passou de ' +
+      RR_MAX_CABECALHO_SEQUENCIA + ' letras. Encurta o cabeçalho.');
+  if (rodape.length > RR_MAX_RODAPE_SEQUENCIA)
+    throw new Error('O rodapé da sequência passou de ' +
+      RR_MAX_RODAPE_SEQUENCIA + ' letras. Encurta o rodapé.');
+  return { cabecalhoSequencia: cabecalho, rodapeSequencia: rodape };
+}
 function respostaRapidaPublica(l) {
   if (!l) return null;
   const blocos = blocosRespostaRapida(l).map(blocoRespostaRapidaPublico);
   return { id: String(l.id), titulo: l.titulo || '', texto: l.texto || '',
+    cabecalhoSequencia: cabecalhoSequenciaRR(l),
+    rodapeSequencia: rodapeSequenciaRR(l),
     blocos: blocos,
     temImagem: blocos.some(b => b.tipo === 'imagem'),
     temBotoes: blocos.some(b => b.tipo === 'botoes'),
@@ -17150,8 +17187,10 @@ app.post('/api/respostas-rapidas', async (req, res) => {
       blocos = await validarBlocosRespostaRapida(corpo.blocos);
     } else {
       // Cliente antigo (so texto): nao apaga sequencia com imagem.
-      if (existente && blocosRespostaRapida(existente)
-          .some(b => b.tipo === 'imagem' || b.tipo === 'botoes'))
+      if (existente && (blocosRespostaRapida(existente)
+          .some(b => b.tipo === 'imagem' || b.tipo === 'botoes') ||
+          cabecalhoSequenciaRR(existente) ||
+          rodapeSequenciaRR(existente)))
         return res.status(400).json({ erro: 'Essa resposta tem imagem/botões e essa tela antiga não sabe editar. Atualiza a página do painel e tenta de novo.' });
       const texto = String(corpo.texto || '').trim();
       if (!texto) return res.status(400).json({ erro: 'Escreve o texto da resposta rápida.' });
@@ -17160,6 +17199,8 @@ app.post('/api/respostas-rapidas', async (req, res) => {
     }
     const textoResumo = textoResumoBlocosRR(blocos);
     const blocosJson = JSON.stringify(blocos);
+    const cabRodSeq = validarCabecalhoRodapeSequenciaRR(
+      corpo, existente);
     const imagensAntes = existente
       ? blocosRespostaRapida(existente)
           .filter(b => b.tipo === 'imagem').map(b => b.imagemId)
@@ -17176,13 +17217,17 @@ app.post('/api/respostas-rapidas', async (req, res) => {
       }
       linha.titulo = titulo; linha.texto = textoResumo;
       linha.blocos = blocosJson;
+      linha.cabecalho_sequencia = cabRodSeq.cabecalhoSequencia;
+      linha.rodape_sequencia = cabRodSeq.rodapeSequencia;
       linha.atualizado_em = agora; linha.atualizado_por = operador;
       linhaSalva = linha;
     } else {
       await garantirTabelasMelhorias();
       if (idPedido) {
-        const r = await banco.query('UPDATE respostas_rapidas SET titulo=$2, texto=$3, blocos=$4, atualizado_em=$5, atualizado_por=$6 WHERE id=$1 RETURNING *',
-          [idPedido, titulo, textoResumo, blocosJson, agora, operador]);
+        const r = await banco.query('UPDATE respostas_rapidas SET titulo=$2, texto=$3, blocos=$4, cabecalho_sequencia=$5, rodape_sequencia=$6, atualizado_em=$7, atualizado_por=$8 WHERE id=$1 RETURNING *',
+          [idPedido, titulo, textoResumo, blocosJson,
+            cabRodSeq.cabecalhoSequencia, cabRodSeq.rodapeSequencia,
+            agora, operador]);
         if (!r.rows.length)
           return res.status(404).json({ erro: 'Essa resposta rápida não existe mais. Atualiza a lista e tenta de novo.' });
         linhaSalva = r.rows[0];
@@ -17191,8 +17236,10 @@ app.post('/api/respostas-rapidas', async (req, res) => {
         const total = Number(rQtd.rows[0] && rQtd.rows[0].total) || 0;
         if (total >= 50)
           return res.status(400).json({ erro: 'Limite de 50 respostas rápidas. Apaga uma antes de criar outra.' });
-        const r = await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,blocos,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
-          [novoIdMelhorias('rr_'), titulo, textoResumo, blocosJson, total, agora, agora, operador]);
+        const r = await banco.query('INSERT INTO respostas_rapidas (id,titulo,texto,blocos,cabecalho_sequencia,rodape_sequencia,ordem,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',
+          [novoIdMelhorias('rr_'), titulo, textoResumo, blocosJson,
+            cabRodSeq.cabecalhoSequencia, cabRodSeq.rodapeSequencia,
+            total, agora, agora, operador]);
         linhaSalva = r.rows[0];
       }
     }
@@ -17339,12 +17386,16 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
     const blocos = blocosRespostaRapida(linha);
     if (!blocos.length)
       return res.status(400).json({ erro: 'Essa resposta rápida está vazia. Edita ela e monta os blocos.' });
+    const cabecalhoSeq = cabecalhoSequenciaRR(linha);
+    const rodapeSeq = rodapeSequenciaRR(linha);
+    const totalMensagensRR = blocos.length +
+      (cabecalhoSeq ? 1 : 0) + (rodapeSeq ? 1 : 0);
     // Confere tudo ANTES do primeiro bloco: nada sai pela metade por
     // validacao (imagem sumida, legenda longa, janela fechada).
     const janela = janela24h235(telefone);
     if (!janela.aberta)
       return res.status(400).json({ ok: false, janelaFechada: true,
-        enviados: 0, total: blocos.length,
+        enviados: 0, total: totalMensagensRR,
         erro: 'A janela de 24h desse cliente está fechada: resposta rápida com texto/imagem não vai agora e nada foi enviado. Usa um modelo aprovado, ou espera ele responder pra reabrir a janela.' });
     await conferirListaNegra(telefone);
     const nome = nomeCliente235(telefone);
@@ -17353,6 +17404,17 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         new Promise(r => setTimeout(r, 5000))]);
     const preparados = [];
     let assinaturaUsada = false;
+    // Cabecalho da sequencia: primeira mensagem, em destaque
+    // (negrito do WhatsApp). Rodape: ultima, discreta (italico).
+    // Sem assinatura neles: ela continua 1x no primeiro bloco.
+    if (cabecalhoSeq) {
+      const cabFinal = preencherNomeRobo(cabecalhoSeq, nome)
+        .replace(/\*/g, '').trim();
+      if (cabFinal)
+        preparados.push({ tipo: 'cabecalho-sequencia',
+          rotulo: 'cabeçalho da sequência',
+          textoFinal: '*' + cabFinal + '*' });
+    }
     for (let i = 0; i < blocos.length; i++) {
       const b = blocos[i];
       if (b.tipo === 'texto') {
@@ -17363,14 +17425,15 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         }
         if (textoFinal.length > 4096)
           return res.status(400).json({ ok: false, enviados: 0,
-            total: blocos.length,
+            total: totalMensagensRR,
             erro: 'O bloco ' + (i + 1) + ' ficou longo demais com a assinatura (máximo 4096 letras). Nada foi enviado: encurta e tenta de novo.' });
-        preparados.push({ tipo: 'texto', textoFinal: textoFinal });
+        preparados.push({ tipo: 'texto', rotulo: 'bloco ' + (i + 1),
+          textoFinal: textoFinal });
       } else if (b.tipo === 'imagem') {
         const img = await lerImagemRespostaRapida(b.imagemId);
         if (!img || !img.conteudo)
           return res.status(400).json({ ok: false, enviados: 0,
-            total: blocos.length,
+            total: totalMensagensRR,
             erro: 'A imagem do bloco ' + (i + 1) + ' não está mais guardada no painel. Nada foi enviado: edita a resposta e escolhe a imagem de novo.' });
         let legendaFinal = b.legenda
           ? preencherNomeRobo(b.legenda, nome) : '';
@@ -17380,10 +17443,10 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         }
         if (legendaFinal.length > 1024)
           return res.status(400).json({ ok: false, enviados: 0,
-            total: blocos.length,
+            total: totalMensagensRR,
             erro: 'A legenda do bloco ' + (i + 1) + ' ficou longa demais (máximo 1024 letras). Nada foi enviado: encurta a legenda.' });
-        preparados.push({ tipo: 'imagem', img: img,
-          legendaFinal: legendaFinal });
+        preparados.push({ tipo: 'imagem', rotulo: 'bloco ' + (i + 1),
+          img: img, legendaFinal: legendaFinal });
       } else if (b.tipo === 'botoes') {
         // Interativo de botoes: corpo obrigatorio (ate 1024),
         // cabecalho/rodape opcionais (ate 60 cada, vazios nao vao).
@@ -17394,16 +17457,25 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         }
         if (corpoFinal.length > 1024)
           return res.status(400).json({ ok: false, enviados: 0,
-            total: blocos.length,
+            total: totalMensagensRR,
             erro: 'O texto do bloco ' + (i + 1) + ' de botões ficou longo demais (máximo 1024 letras). Nada foi enviado: encurta e tenta de novo.' });
         const cabecalhoFinal = b.cabecalho
           ? preencherNomeRobo(b.cabecalho, nome).slice(0, 60) : '';
         const rodapeFinal = b.rodape
           ? preencherNomeRobo(b.rodape, nome).slice(0, 60) : '';
-        preparados.push({ tipo: 'botoes', corpoFinal: corpoFinal,
+        preparados.push({ tipo: 'botoes', rotulo: 'bloco ' + (i + 1),
+          corpoFinal: corpoFinal,
           cabecalhoFinal: cabecalhoFinal, rodapeFinal: rodapeFinal,
           botoes: b.botoes.slice(0, 3) });
       }
+    }
+    if (rodapeSeq) {
+      const rodFinal = preencherNomeRobo(rodapeSeq, nome)
+        .replace(/_/g, '').trim();
+      if (rodFinal)
+        preparados.push({ tipo: 'rodape-sequencia',
+          rotulo: 'rodapé da sequência',
+          textoFinal: '_' + rodFinal + '_' });
     }
     const resultados = [];
     let enviadosNovos = 0;
@@ -17411,7 +17483,9 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
       const prep = preparados[i];
       const idLocal = chave + '-' + i;
       const ts = Date.now();
-      const textoRegistro = prep.tipo === 'texto'
+      const textoRegistro = (prep.tipo === 'texto' ||
+          prep.tipo === 'cabecalho-sequencia' ||
+          prep.tipo === 'rodape-sequencia')
         ? prep.textoFinal
         : prep.tipo === 'botoes'
           ? (prep.cabecalhoFinal ? prep.cabecalhoFinal + '\n' : '') +
@@ -17427,8 +17501,10 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         }
         const assinaturaConteudo = require('crypto')
           .createHash('sha256')
-          .update(prep.tipo === 'texto'
-            ? 'texto|' + prep.textoFinal
+          .update((prep.tipo === 'texto' ||
+              prep.tipo === 'cabecalho-sequencia' ||
+              prep.tipo === 'rodape-sequencia')
+            ? prep.tipo + '|' + prep.textoFinal
             : prep.tipo === 'botoes'
               ? 'botoes|' + prep.cabecalhoFinal + '|' + prep.corpoFinal +
                 '|' + prep.botoes.join('|') + '|' + prep.rodapeFinal
@@ -17438,7 +17514,9 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
         let midiaIdEnviada = null;
         const resultado = await chamarMetaUmaVez(telefone, idLocal,
           async () => {
-            if (prep.tipo === 'texto')
+            if (prep.tipo === 'texto' ||
+                prep.tipo === 'cabecalho-sequencia' ||
+                prep.tipo === 'rodape-sequencia')
               return enviarWhats({ messaging_product: 'whatsapp',
                 to: telefone, type: 'text',
                 text: { body: prep.textoFinal } });
@@ -17518,11 +17596,12 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
           total: preparados.length, parouEm: i, blocoNumero: i + 1,
           janelaFechada: janelaFechada, incerto: incerto,
           resultados: resultados,
-          erro: 'Parou no bloco ' + (i + 1) + ' de ' +
-            preparados.length + ': ' + msgBase +
+          erro: 'Parou no ' + (prep.rotulo || ('bloco ' + (i + 1))) +
+            ' (mensagem ' + (i + 1) + ' de ' +
+            preparados.length + '): ' + msgBase +
             (incerto
               ? ' Esse bloco ficou incerto (pode ter chegado): confere a conversa antes de tentar de novo, pra não duplicar.'
-              : ' Os blocos anteriores já foram e não repetem: toca em tentar de novo pra continuar daqui.') });
+              : ' As mensagens anteriores já foram e não repetem: toca em tentar de novo pra continuar daqui.') });
       }
     }
     if (enviadosNovos) pausarRoboPorOperador(telefone, operador);
@@ -18818,13 +18897,18 @@ const SCRIPT_MELHORIAS_234 = `<script>
     return [{ tipo: 'texto', texto: (r && r.texto) || '' }];
   }
   function resumoBlocosRR(r) {
-    var partes = blocosDaResposta(r).map(function(b) {
+    var partes = [];
+    if (r && r.cabecalhoSequencia)
+      partes.push('📌 ' + r.cabecalhoSequencia);
+    partes = partes.concat(blocosDaResposta(r).map(function(b) {
       if (b.tipo === 'imagem')
         return '📷 ' + (b.legenda || 'Imagem');
       if (b.tipo === 'botoes')
         return '🔘 ' + (b.botoes || []).join(' / ');
       return String(b.texto || '').slice(0, 90);
-    });
+    }));
+    if (r && r.rodapeSequencia)
+      partes.push('🏁 ' + r.rodapeSequencia);
     var junto = partes.join('  ·  ');
     return junto.length > 240 ? junto.slice(0, 240) + '…' : junto;
   }
@@ -18898,6 +18982,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
   function criarEditorBlocosRR(idCaixa, avisarErro) {
     var caixa = document.getElementById(idCaixa);
     var blocos = [{ tipo: 'texto', texto: '' }];
+    var cabecalhoSequencia = '';
+    var rodapeSequencia = '';
     var inputArquivo = document.createElement('input');
     inputArquivo.type = 'file';
     inputArquivo.accept = 'image/*';
@@ -18937,8 +19023,33 @@ const SCRIPT_MELHORIAS_234 = `<script>
       var tmp = blocos[i]; blocos[i] = blocos[j]; blocos[j] = tmp;
       desenhar();
     }
+    function campoSequenciaRR(rotulo, valor, placeholder, aoMudar) {
+      var div = document.createElement('div');
+      div.className = 'blocoRR';
+      var cab = document.createElement('div');
+      cab.className = 'cabBlocoRR';
+      var span = document.createElement('span');
+      span.textContent = rotulo;
+      cab.appendChild(span);
+      div.appendChild(cab);
+      var campo = document.createElement('input');
+      campo.className = 'campo234';
+      campo.maxLength = 200;
+      campo.placeholder = placeholder;
+      campo.value = valor || '';
+      campo.addEventListener('input', function() {
+        aoMudar(campo.value);
+      });
+      div.appendChild(campo);
+      return div;
+    }
     function desenhar() {
       caixa.innerHTML = '';
+      caixa.appendChild(campoSequenciaRR(
+        '📌 Cabeçalho da sequência (opcional)',
+        cabecalhoSequencia,
+        'Primeira mensagem, em destaque. Ex.: Olá {{nome}}, olha esse lançamento!',
+        function(v) { cabecalhoSequencia = v; }));
       blocos.forEach(function(b, i) {
         var div = document.createElement('div');
         div.className = 'blocoRR';
@@ -19011,7 +19122,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
           cabecalho.className = 'campo234';
           cabecalho.maxLength = 60;
           cabecalho.placeholder =
-            'Cabeçalho (opcional, texto curto no topo)';
+            'Cabeçalho dos botões (opcional, só nesta mensagem)';
           cabecalho.value = b.cabecalho || '';
           cabecalho.addEventListener('input', function() {
             blocos[i].cabecalho = cabecalho.value;
@@ -19075,7 +19186,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
           rodape.className = 'campo234';
           rodape.maxLength = 60;
           rodape.placeholder =
-            'Rodapé (opcional, texto curto embaixo)';
+            'Rodapé dos botões (opcional, só nesta mensagem)';
           rodape.value = b.rodape || '';
           rodape.addEventListener('input', function() {
             blocos[i].rodape = rodape.value;
@@ -19084,6 +19195,11 @@ const SCRIPT_MELHORIAS_234 = `<script>
         }
         caixa.appendChild(div);
       });
+      caixa.appendChild(campoSequenciaRR(
+        '🏁 Rodapé da sequência (opcional)',
+        rodapeSequencia,
+        'Última mensagem, discreta. Ex.: Guaraci | Vivaz — me chama aqui, {{nome}}',
+        function(v) { rodapeSequencia = v; }));
       var acoes = document.createElement('div');
       acoes.className = 'acoesEditorRR';
       var btnTexto = document.createElement('button');
@@ -19120,16 +19236,23 @@ const SCRIPT_MELHORIAS_234 = `<script>
       caixa.appendChild(acoes);
       var dica = document.createElement('p');
       dica.style.cssText = 'margin:7px 0 0;color:#54656f;font-size:12.5px';
-      dica.textContent = 'Os blocos vão na ordem de cima pra baixo: ' +
-        'texto, imagem, texto, botões… Usa ⬆️⬇️ pra reordenar. ' +
-        '{{nome}} vira o nome do cliente, no texto, na legenda e ' +
-        'no cabeçalho/rodapé dos botões. Cabeçalho e rodapé são ' +
-        'opcionais: vazios não aparecem.';
+      dica.textContent = '📌 Cabeçalho da sequência vai primeiro, ' +
+        'em destaque, e 🏁 rodapé da sequência vai por último, ' +
+        'discreto — os dois opcionais, vazios não aparecem. No ' +
+        'meio vão os blocos na ordem de cima pra baixo: texto, ' +
+        'imagem, texto, botões… Usa ⬆️⬇️ pra reordenar. {{nome}} ' +
+        'vira o nome do cliente em tudo. Atenção: cabeçalho/rodapé ' +
+        'DA SEQUÊNCIA são diferentes do cabeçalho/rodapé DOS ' +
+        'BOTÕES, que só aparecem na mensagem dos botões.';
       caixa.appendChild(dica);
     }
     desenhar();
     return {
-      setBlocos: function(lista) {
+      setBlocos: function(lista, cabRodSeq) {
+        cabecalhoSequencia = String(
+          (cabRodSeq && cabRodSeq.cabecalhoSequencia) || '');
+        rodapeSequencia = String(
+          (cabRodSeq && cabRodSeq.rodapeSequencia) || '');
         blocos = (Array.isArray(lista) && lista.length ? lista : [])
           .map(function(b) {
             if (b.tipo === 'imagem')
@@ -19144,6 +19267,15 @@ const SCRIPT_MELHORIAS_234 = `<script>
           });
         if (!blocos.length) blocos = [{ tipo: 'texto', texto: '' }];
         desenhar();
+      },
+      getCabecalhoRodapeSequencia: function() {
+        var cab = String(cabecalhoSequencia || '').trim();
+        var rod = String(rodapeSequencia || '').trim();
+        if (cab.length > 200)
+          throw new Error('Cabeçalho da sequência passou de 200 letras.');
+        if (rod.length > 200)
+          throw new Error('Rodapé da sequência passou de 200 letras.');
+        return { cabecalhoSequencia: cab, rodapeSequencia: rod };
       },
       getBlocos: function() {
         if (blocos.length > 12)
@@ -19443,10 +19575,33 @@ const SCRIPT_MELHORIAS_234 = `<script>
     previa.appendChild(titulo);
     var sub = document.createElement('p');
     sub.style.cssText = 'margin:0;color:#54656f;font-size:13px';
+    var cabSeq = String(r.cabecalhoSequencia || '').trim();
+    var rodSeq = String(r.rodapeSequencia || '').trim();
+    var totalMsgs = blocos.length + (cabSeq ? 1 : 0) +
+      (rodSeq ? 1 : 0);
     sub.textContent = 'Sequência pra dentro da janela de 24h: ' +
-      'vão ' + blocos.length + ' mensagens nesta conversa, nesta ' +
+      'vão ' + totalMsgs + ' mensagens nesta conversa, nesta ' +
       'ordem. Nada sai até você tocar em enviar.';
     previa.appendChild(sub);
+    function itemPreviaSequencia(rotuloTexto, conteudo, estilo) {
+      var div = document.createElement('div');
+      div.className = 'previaBlocoRR';
+      var rotulo = document.createElement('div');
+      rotulo.style.cssText = 'font-size:11.5px;font-weight:700;' +
+        'color:#54656f;margin-bottom:3px';
+      rotulo.textContent = rotuloTexto;
+      div.appendChild(rotulo);
+      var corpo = document.createElement('div');
+      if (estilo) corpo.style.cssText = estilo;
+      corpo.textContent = conteudo;
+      div.appendChild(corpo);
+      previa.appendChild(div);
+    }
+    if (cabSeq)
+      itemPreviaSequencia(
+        '📌 Cabeçalho da sequência · primeira mensagem, em destaque',
+        aplicarNomeRespostaRapida(cabSeq, nome),
+        'font-weight:800');
     blocos.forEach(function(b, i) {
       var div = document.createElement('div');
       div.className = 'previaBlocoRR';
@@ -19474,7 +19629,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
         if (b.cabecalho) {
           var cab = document.createElement('div');
           cab.style.cssText = 'font-weight:800;margin-bottom:3px';
-          cab.textContent =
+          cab.textContent = 'Cabeçalho dos botões: ' +
             aplicarNomeRespostaRapida(b.cabecalho, nome);
           div.appendChild(cab);
         }
@@ -19486,7 +19641,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
           var rod = document.createElement('div');
           rod.style.cssText = 'color:#54656f;font-size:12.5px;' +
             'margin-top:3px';
-          rod.textContent = aplicarNomeRespostaRapida(b.rodape, nome);
+          rod.textContent = 'Rodapé dos botões: ' +
+            aplicarNomeRespostaRapida(b.rodape, nome);
           div.appendChild(rod);
         }
         (b.botoes || []).forEach(function(titulo) {
@@ -19504,6 +19660,11 @@ const SCRIPT_MELHORIAS_234 = `<script>
       }
       previa.appendChild(div);
     });
+    if (rodSeq)
+      itemPreviaSequencia(
+        '🏁 Rodapé da sequência · última mensagem, discreta',
+        aplicarNomeRespostaRapida(rodSeq, nome),
+        'color:#54656f;font-size:13px;font-style:italic');
     if (janelaFechadaNaTelaRR()) {
       var aviso = document.createElement('div');
       aviso.className = 'avisoJanelaRR';
@@ -19518,7 +19679,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
     var btnEnviar = document.createElement('button');
     btnEnviar.type = 'button';
     btnEnviar.className = 'botaoTela';
-    btnEnviar.textContent = '📤 Enviar sequência (' + blocos.length +
+    btnEnviar.textContent = '📤 Enviar sequência (' + totalMsgs +
       ' mensagens)';
     btnEnviar.onclick = async function() {
       if (!envioSequenciaRR) return;
@@ -19546,7 +19707,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
         fb.className = 'fichaFeedback erro';
         btnEnviar.disabled = false;
         btnEnviar.textContent = d.parouEm != null
-          ? '🔁 Tentar de novo a partir do bloco ' + (d.parouEm + 1)
+          ? '🔁 Tentar de novo a partir da mensagem ' +
+            (d.parouEm + 1) + ' (sem repetir as anteriores)'
           : '🔁 Conferir de novo e enviar';
       } catch (err) {
         fb.textContent = '⚠️ Não consegui falar com o painel agora. ' +
@@ -19566,8 +19728,12 @@ const SCRIPT_MELHORIAS_234 = `<script>
   }
   function usarRespostaRapida(r) {
     var blocos = blocosDaResposta(r);
-    /* So texto, um bloco: comportamento aprovado, insere no campo. */
-    if (blocos.length === 1 && blocos[0].tipo === 'texto') {
+    /* So texto, um bloco e sem cabecalho/rodape da sequencia:
+       comportamento aprovado, insere no campo. Com cabecalho ou
+       rodape, vai pra previa da sequencia completa. */
+    if (blocos.length === 1 && blocos[0].tipo === 'texto' &&
+        !String(r.cabecalhoSequencia || '').trim() &&
+        !String(r.rodapeSequencia || '').trim()) {
       inserirRespostaRapida(blocos[0].texto);
       return;
     }
@@ -19582,7 +19748,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
     '<p style="margin:0 0 6px;color:#54656f;font-size:13.5px">' +
     'Dois caminhos: SEQUÊNCIA COM IMAGENS pra dentro da janela ' +
     'de 24h (toca na resposta; só texto entra no campo, com ' +
-    'imagem/botões mostra a prévia e só envia confirmando) e ' +
+    'imagem/botões ou cabeçalho/rodapé da sequência mostra a ' +
+    'prévia e só envia confirmando) e ' +
     'MODELO PRA META APROVAR sem imagens (botão 📝), pra usar ' +
     'fora da janela depois de aprovado. Nada sai sozinho. ' +
     '{{nome}} vira o nome do cliente.</p>' +
@@ -19626,7 +19793,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
     rrEditandoId = resposta ? resposta.id : '';
     document.getElementById('rrTitulo').value =
       resposta ? resposta.titulo : '';
-    editorRRModal.setBlocos(resposta ? blocosDaResposta(resposta) : null);
+    editorRRModal.setBlocos(
+      resposta ? blocosDaResposta(resposta) : null, resposta);
     document.getElementById('rrFeedback').textContent = '';
     document.getElementById('formRespostaRapida').style.display = '';
     document.getElementById('rrTitulo').focus();
@@ -19704,9 +19872,13 @@ const SCRIPT_MELHORIAS_234 = `<script>
   document.getElementById('btnSalvarRR').onclick = async function() {
     var fb = document.getElementById('rrFeedback');
     try {
+      var cabRodModal =
+        editorRRModal.getCabecalhoRodapeSequencia();
       var d = await post234('/api/respostas-rapidas', {
         id: rrEditandoId || undefined,
         titulo: document.getElementById('rrTitulo').value,
+        cabecalhoSequencia: cabRodModal.cabecalhoSequencia,
+        rodapeSequencia: cabRodModal.rodapeSequencia,
         blocos: editorRRModal.getBlocos() });
       respostasRapidas = d.respostas || respostasRapidas;
       document.getElementById('formRespostaRapida').style.display = 'none';
@@ -20105,8 +20277,10 @@ const SCRIPT_MELHORIAS_234 = `<script>
       '⚡ Rápidas), em dois caminhos separados: SEQUÊNCIA COM ' +
       'IMAGENS (texto, foto/planta e botões de resposta, ex.: ' +
       'Tenho interesse) pra dentro da janela de 24h — só texto ' +
-      'insere no campo, com imagem/botões mostra a prévia e só ' +
-      'envia ' +
+      'insere no campo, com imagem/botões ou cabeçalho/rodapé ' +
+      'da sequência (📌 primeiro em destaque, 🏁 por último ' +
+      'discreto, diferentes do cabeçalho/rodapé dos botões) ' +
+      'mostra a prévia e só envia ' +
       'confirmando; e MODELO PRA META APROVAR sem imagens ' +
       'intercaladas (botão 📝 em cada resposta), uma mensagem só ' +
       'com cabeçalho de texto, corpo, rodapé e botões opcionais, ' +
@@ -20145,7 +20319,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
       document.getElementById('rrConfigTitulo').value =
         resposta ? resposta.titulo : '';
       editorRRConfig.setBlocos(
-        resposta ? blocosDaResposta(resposta) : null);
+        resposta ? blocosDaResposta(resposta) : null, resposta);
       document.getElementById('rrConfigFeedback').textContent = '';
       document.getElementById('formRespostaConfig234').style.display = '';
       document.getElementById('rrConfigTitulo').focus();
@@ -20192,9 +20366,13 @@ const SCRIPT_MELHORIAS_234 = `<script>
       async function() {
         var fb = document.getElementById('rrConfigFeedback');
         try {
+          var cabRodCfg =
+            editorRRConfig.getCabecalhoRodapeSequencia();
           var d = await post234('/api/respostas-rapidas', {
             id: rrConfigEditandoId || undefined,
             titulo: document.getElementById('rrConfigTitulo').value,
+            cabecalhoSequencia: cabRodCfg.cabecalhoSequencia,
+            rodapeSequencia: cabRodCfg.rodapeSequencia,
             blocos: editorRRConfig.getBlocos() });
           respostasRapidas = d.respostas || respostasRapidas;
           document.getElementById('formRespostaConfig234')
