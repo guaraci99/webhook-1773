@@ -1,9 +1,9 @@
 const express = require('express');
 const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
-// /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
-// segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-botoes-iguais-241-1';
+// /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
+// toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
+const VERSAO_PAINEL = '2027-01-02-auditoria-0201-242-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -1681,6 +1681,35 @@ async function conferirListaNegra(telBruto) {
     throw new Error('Não consegui conferir a lista negra agora (banco), então não enviei pra não mandar pra quem pediu pra sair. Tenta de novo daqui a pouco.');
   }
 }
+// Auditoria 02/01 (G3): descadastro (opt-out) vale tambem fora de
+// campanha para modelo de MARKETING. Fail-closed: memoria + banco;
+// sem conseguir conferir, nao envia marketing. Utilidade/manual na
+// janela seguem como aprovados (atendimento), lista negra ja trava tudo.
+async function conferirOptoutMarketing(telBruto) {
+  const tel = String(telBruto || '').replace(/\D/g, '');
+  if (typeof optoutMem !== 'undefined' && optoutMem.has(tel)) {
+    const erro = new Error('🚫 Esse cliente está descadastrado (pediu para não receber). Não enviei modelo de marketing pra ele. Se ele voltou a pedir, tira do descadastro em Campanhas primeiro.');
+    erro.codigoMeta = 'optout';
+    throw erro;
+  }
+  if (typeof banco === 'undefined' || !banco) return; // lista negra ja barra sem banco
+  try {
+    if (typeof garantirCampanhas === 'function') await garantirCampanhas();
+    const r = await banco.query('SELECT telefone FROM campanhas_optout WHERE telefone=$1', [tel]);
+    if (r.rows.length) {
+      if (typeof optoutMem !== 'undefined' && !optoutMem.has(tel))
+        optoutMem.set(tel, { telefone: tel, motivo: '', origem: 'banco', ts: null });
+      const erro = new Error('🚫 Esse cliente está descadastrado (pediu para não receber). Não enviei modelo de marketing pra ele. Se ele voltou a pedir, tira do descadastro em Campanhas primeiro.');
+      erro.codigoMeta = 'optout';
+      throw erro;
+    }
+  } catch (e) {
+    if (e && e.codigoMeta === 'optout') throw e;
+    const erro = new Error('Não consegui conferir os descadastrados agora (banco), então não enviei modelo de marketing pra não mandar pra quem pediu pra sair. Tenta de novo daqui a pouco.');
+    erro.codigoMeta = 'optout-conferencia';
+    throw erro;
+  }
+}
 async function enviarWhats(payload) {
   const tel = String((payload && payload.to) || '').replace(/\D/g, '');
   if (!tel || tel.length < 10 || tel.length > 15)
@@ -2440,10 +2469,16 @@ function normalizarValoresModelo(corpoReq, info, nome, produto) {
   // {{1}} do texto continua sendo o nome do cliente e, num modelo de 2
   // variaveis sem preenchimento explicito, {{2}} continua o produto padrao.
   const tokensCorpo = info.variaveis.filter(v => v.componente === 'body');
-  if (tokensCorpo.length && valores[tokensCorpo[0].chave] === undefined) valores[tokensCorpo[0].chave] = nome;
+  // Auditoria 02/01 (G5): nome automatico SO no formato antigo, sem
+  // variaveis explicitas. Com campinhos explicitos, vazio e falta
+  // (antes o nome entrava no lugar de preco/data esquecido, calado).
+  if (!explicito && tokensCorpo.length && valores[tokensCorpo[0].chave] === undefined) valores[tokensCorpo[0].chave] = nome;
   if (!explicito && tokensCorpo.length === 2 && valores[tokensCorpo[1].chave] === undefined)
     valores[tokensCorpo[1].chave] = produto;
   for (const chave of Object.keys(valores)) {
+    // B1: quebra de linha/tab/espacos longos em variavel = Meta recusa.
+    if (chave !== 'header:midia' && chave !== 'header:midia:nome')
+      valores[chave] = valores[chave].replace(/\s+/g, ' ');
     valores[chave] = valores[chave].trim()
       .replace(/\{\{\s*nome\s*\}\}/gi, nome)
       .replace(/\{\{\s*produto\s*\}\}/gi, produto)
@@ -2471,9 +2506,17 @@ function montarComponentesModelo(info, valores) {
   // Valor pela numeracao: chave exata do componente; se o campinho da
   // previa estava em outro componente (texto exibido divergindo da
   // estrutura real), aproveita o valor dele pelo mesmo {{n}}.
+  // Auditoria 02/01 (G5): valor SO da chave exata do componente.
+  // Fallback pra outro componente com o mesmo {{n}} apenas quando a
+  // previa nem tinha campinho da chave exata (estrutura real diverge
+  // da previa); se tinha e ficou vazio, e falta, nao vaza o vizinho.
+  const chavesPreviaModelo = new Set((info.variaveis || []).map(v => v.chave));
   const valorPara = (prefixo, token) => {
-    const candidatos = [prefixo + ':' + token, 'body:' + token,
-      'header:' + token, String(token)];
+    const exata = prefixo + ':' + token;
+    if (valores[exata] != null && String(valores[exata]).trim() !== '')
+      return String(valores[exata]).trim();
+    if (chavesPreviaModelo.has(exata)) return '';
+    const candidatos = ['body:' + token, 'header:' + token, String(token)];
     for (const chave of candidatos)
       if (valores[chave] != null && String(valores[chave]).trim() !== '')
         return String(valores[chave]).trim();
@@ -2505,8 +2548,10 @@ function montarComponentesModelo(info, valores) {
         if (!valor) faltando.push({ chave: 'header:midia',
           rotulo: (tipo === 'image' ? 'Foto' : tipo === 'video' ? 'Vídeo' : 'Documento') + ' do cabeçalho' });
         else {
-          const midia = /^https?:\/\//i.test(valor) ? { link: valor }
+          const midia = /^https:\/\//i.test(valor) ? { link: valor }
             : { id: valor.replace(/^id:/i, '') };
+          if (midia.id && !/^[A-Za-z0-9_-]{6,128}$/.test(midia.id))
+            faltando.push({ chave: 'header:midia', rotulo: 'Mídia do cabeçalho (link https ou arquivo escolhido)' });
           if (tipo === 'document')
             midia.filename = String(valores['header:midia:nome'] || '').trim() ||
               (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
@@ -2553,8 +2598,10 @@ function montarComponentesModelo(info, valores) {
         const tipo = formato.toLowerCase();
         const valor = String(valores['header:midia'] || '').trim();
         if (valor) {
-          const midia = /^https?:\/\//i.test(valor) ? { link: valor }
+          const midia = /^https:\/\//i.test(valor) ? { link: valor }
             : { id: valor.replace(/^id:/i, '') };
+          if (midia.id && !/^[A-Za-z0-9_-]{6,128}$/.test(midia.id))
+            faltando.push({ chave: 'header:midia', rotulo: 'Mídia do cabeçalho (link https ou arquivo escolhido)' });
           if (tipo === 'document')
             midia.filename = String(valores['header:midia:nome'] || '').trim() ||
               (midia.link ? valor.split('/').pop().split('?')[0] : '') || 'documento.pdf';
@@ -2955,6 +3002,7 @@ app.post('/api/modelo', async (req, res) => {
     if (Array.isArray(req.body.components)) {
       // Compatibilidade avancada: components prontos, mas VALIDADOS
       // (estrutura/tipos) antes de qualquer chamada na Meta.
+      await conferirOptoutMarketing(tel);
       const problemaComponents = validarComponentsModelo(req.body.components);
       if (problemaComponents)
         return res.status(400).json({ erro: problemaComponents + ' Confere o modelo e tenta de novo.' });
@@ -2976,6 +3024,8 @@ app.post('/api/modelo', async (req, res) => {
         erro: 'O modelo "' + nomeModelo + '" não está aprovado na Meta (status: ' + info.status + '). Escolhe outro modelo.'
       });
       idioma = info.idioma || idioma;
+      if (String(info.categoria || '').toUpperCase() === 'MARKETING')
+        await conferirOptoutMarketing(tel);
       const valores = normalizarValoresModelo(req.body, info, nome, produto);
       const montado = montarComponentesModelo(info, valores);
       if (montado.faltando.length) return res.status(400).json({
@@ -3323,7 +3373,8 @@ function componentesModeloNovo(validado, handleMidia) {
           phone_number: b.telefone };
       if (b.tipo === 'site') {
         const botao = { type: 'URL', text: b.texto, url: b.url };
-        if (b.exemploUrl) botao.example = [b.exemploUrl];
+        // M4: example do botao URL e a URL COMPLETA, nao so o sufixo.
+        if (b.exemploUrl) botao.example = [String(b.url || '').replace('{{1}}', b.exemploUrl)];
         return botao;
       }
       return { type: 'QUICK_REPLY', text: b.texto };
@@ -3461,13 +3512,55 @@ app.post('/api/modelo-novo/midia-exemplo', (req, res, next) => {
       tamanho: req.body.length });
   } catch (e) { res.status(e.status || 400).json({ erro: erroEnvioModelo(e) }); }
 });
-async function atualizarModeloNovoFila(id, campos) {
+async function atualizarModeloNovoFila(id, campos, statusEsperado) {
   const chaves = Object.keys(campos);
-  if (!chaves.length) return;
+  if (!chaves.length) return 0;
   const sets = chaves.map((c, i) => c + '=$' + (i + 2)).join(', ');
-  await banco.query('UPDATE modelos_novos_fila SET ' + sets +
-    ', atualizado_em=$' + (chaves.length + 2) + ' WHERE id=$1',
-    [id, ...chaves.map(c => campos[c]), Date.now()]);
+  const params = [id, ...chaves.map(c => campos[c]), Date.now()];
+  let sql = 'UPDATE modelos_novos_fila SET ' + sets +
+    ', atualizado_em=$' + (chaves.length + 2) + ' WHERE id=$1';
+  if (statusEsperado) {
+    const lista = Array.isArray(statusEsperado) ? statusEsperado : [statusEsperado];
+    sql += ' AND status IN (' + lista.map((_, i) => '$' + (params.length + i + 1)).join(',') + ')';
+    params.push(...lista);
+  }
+  const r = await banco.query(sql, params);
+  return r.rowCount || 0;
+}
+// Auditoria 02/01 (G2): id deterministico pela chave do cliente.
+// Duplo toque/retry com a mesma chave devolve o MESMO item, sem criar
+// segundo modelo (que aprovaria e enviaria de novo pro cliente).
+function idModeloNovoIdempotente(operador, origem, chaveBruta) {
+  const chave = String(chaveBruta || '').trim();
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(chave)) return null;
+  return 'mn_' + require('crypto').createHash('sha256')
+    .update(String(operador || '') + '|' + origem + '|' + chave)
+    .digest('hex').slice(0, 32);
+}
+function modeloNovoMesmoConteudo(existente, tel, validado, componentes, nomeManual) {
+  if (!existente) return false;
+  if (String(existente.telefone || '') !== String(tel || '')) return false;
+  if (String(existente.categoria || '') !== validado.categoria) return false;
+  if (String(existente.texto || '') !== validado.texto) return false;
+  let varsExistentes = {};
+  try { varsExistentes = JSON.parse(existente.variaveis || '{}'); } catch (e) {}
+  const canon = o => JSON.stringify(Object.keys(o || {}).sort()
+    .map(k => [k, String(o[k] == null ? '' : o[k])]));
+  if (canon(varsExistentes) !== canon(validado.variaveis)) return false;
+  if (nomeManual && existente.nome_modelo !== nomeManual) return false;
+  let compsExistentes = [];
+  try { compsExistentes = existente.componentes ? JSON.parse(existente.componentes) : []; } catch (e) {}
+  const resumo = cs => JSON.stringify(resumoComponentesModeloNovo(cs));
+  if (resumo(compsExistentes) !== resumo(componentes)) return false;
+  return true;
+}
+async function buscarModeloNovoPorId(id) {
+  const r = await banco.query('SELECT * FROM modelos_novos_fila WHERE id=$1', [id]);
+  return r.rows[0] || null;
+}
+function erroCriacaoModeloIncerto(e) {
+  return !!(e && (e.incerto || e.codigoMeta === 'timeout' ||
+    e.codigoMeta === 'rede-incerto'));
 }
 async function criarModeloNaMeta(nomeModelo, categoria, texto, tokens, variaveis, componentesProntos) {
   if (!process.env.WABA_ID)
@@ -3509,10 +3602,9 @@ async function consultarStatusModeloNaMeta(item) {
     const dados = await r.json().catch(() => ({}));
     if (r.ok && dados && dados.status) return dados;
     if (!r.ok) {
-      const e = dados.error || {};
-      const erro = new Error(traduzirErroMeta(e.code, e.message));
-      erro.codigoMeta = e.code;
-      throw erro;
+      // M3: GET por meta_id falhou -> cai pra busca por nome abaixo,
+      // em vez de lancar e nunca conferir de verdade.
+      console.log('modelo novo: consulta por meta_id falhou, buscando por nome', item.nome_modelo);
     }
   }
   const r = await fetchMeta('https://graph.facebook.com/v21.0/' + process.env.WABA_ID +
@@ -3533,11 +3625,35 @@ async function consultarStatusModeloNaMeta(item) {
 async function enviarModeloNovoAprovado(item) {
   // Reivindica o envio atomicamente: duas conferencias ao mesmo tempo
   // (ou restart no meio) nunca mandam duas vezes pro cliente.
+  // M1: claim so de aguardando/criando, ou enviando VELHO (>5min,
+  // restart no meio). enviando recente e de outra conferencia: nao
+  // vence o claim nem sobrescreve o desfecho dela.
   const reivindicar = await banco.query(
     "UPDATE modelos_novos_fila SET status='enviando', atualizado_em=$2 " +
-    "WHERE id=$1 AND status IN ('aguardando','criando','enviando') RETURNING id",
-    [item.id, Date.now()]);
+    "WHERE id=$1 AND (status IN ('aguardando','criando') " +
+    "OR (status='enviando' AND atualizado_em <= $3)) RETURNING id",
+    [item.id, Date.now(), Date.now() - 5 * 60 * 1000]);
   if (!reivindicar.rows.length) return;
+  // M2: aprovacao velha nao envia sozinha dias depois. Validade 72h
+  // desde a criacao; vencida vira expirado visivel, sem envio.
+  if (item.origem !== 'resposta-rapida' && Number(item.criado_em || 0) &&
+      Date.now() - Number(item.criado_em) > 72 * 3600 * 1000) {
+    await atualizarModeloNovoFila(item.id, { status: 'expirado',
+      erro: 'Modelo aprovado depois de mais de 72h: NÃO enviei sozinho pra não mandar mensagem velha. O modelo ficou na lista: escolhe ele na conversa e envia na mão se ainda fizer sentido.' },
+      'enviando').catch(() => {});
+    return;
+  }
+  // G3: marketing aprovado nao vai pra descadastrado.
+  const categoriaFinalModelo = String(item.categoria_meta || item.categoria || '').toUpperCase();
+  if (categoriaFinalModelo === 'MARKETING') {
+    try { await conferirOptoutMarketing(item.telefone); }
+    catch (e) {
+      await atualizarModeloNovoFila(item.id, { status: 'erro-envio',
+        erro: String(e.message || 'Cliente descadastrado: não enviei.').slice(0, 500) },
+        'enviando').catch(() => {});
+      return;
+    }
+  }
   const variaveis = JSON.parse(item.variaveis || '{}');
   let componentesGuardados = null;
   try {
@@ -3570,7 +3686,7 @@ async function enviarModeloNovoAprovado(item) {
         ? String(midiaRef.media_id) : '';
       if (!mediaId) {
         await atualizarModeloNovoFila(item.id, { status: 'erro-envio',
-          erro: 'Modelo aprovado, mas a mídia do cabeçalho não está mais guardada no painel (a Meta guarda por tempo limitado). Escolhe esse modelo na conversa e anexa a mídia de novo pra enviar.' })
+          erro: 'Modelo aprovado, mas a mídia do cabeçalho não está mais guardada no painel (a Meta guarda por tempo limitado). Escolhe esse modelo na conversa e anexa a mídia de novo pra enviar.' }, 'enviando')
           .catch(() => {});
         return;
       }
@@ -3628,7 +3744,7 @@ async function enviarModeloNovoAprovado(item) {
     const wamid = (resultado && resultado.messages && resultado.messages[0] &&
       resultado.messages[0].id) || null;
     await atualizarModeloNovoFila(item.id,
-      { status: 'enviado', wamid: wamid, erro: null });
+      { status: 'enviado', wamid: wamid, erro: null }, 'enviando');
     registrarEnvioOperador(item.telefone, {
       de: 'eu', texto: textoModelo, tipo: 'template', modeloInfo: registroModelo,
       ts: tsModelo, operador: item.operador, wamid: wamid, idLocal: idLocal,
@@ -3642,7 +3758,7 @@ async function enviarModeloNovoAprovado(item) {
     await atualizarModeloNovoFila(item.id, {
       status: incerto ? 'incerto' : 'erro-envio',
       erro: String((e && e.message) || 'Erro ao enviar o modelo aprovado.').slice(0, 500)
-    }).catch(() => {});
+    }, 'enviando').catch(() => {});
     registrarEnvioOperador(item.telefone, {
       de: 'eu', texto: textoModelo, tipo: 'template', modeloInfo: registroModelo,
       ts: tsModelo, operador: item.operador, wamid: null, idLocal: idLocal,
@@ -3670,6 +3786,16 @@ async function conferirModelosNovos(forcarId) {
           'ORDER BY criado_em ASC LIMIT 20', [agora]);
     for (const item of r.rows) {
       try {
+        // M2: espera de conversa vencida (>72h) expira sem enviar,
+        // mesmo se a Meta aprovar depois.
+        if (item.origem !== 'resposta-rapida' && item.status !== 'enviando' &&
+            Number(item.criado_em || 0) &&
+            agora - Number(item.criado_em) > 72 * 3600 * 1000) {
+          await atualizarModeloNovoFila(item.id, { status: 'expirado',
+            erro: 'Essa espera passou de 72h e expirou sem enviar nada sozinho. Se ainda quiser, aprova de novo ou escolhe o modelo na conversa.' },
+            ['criando', 'aguardando']);
+          continue;
+        }
         // 'enviando' velho = restart no meio do envio: chamarMetaUmaVez
         // decide pelo registro persistente (ja enviado, incerto ou
         // nunca reservado) sem duplicar.
@@ -3727,10 +3853,21 @@ async function conferirModelosNovos(forcarId) {
         }
       } catch (e) {
         const limiteMeta = [80007, 80008].includes(Number(e.codigoMeta));
-        await atualizarModeloNovoFila(item.id, {
-          tentativas: Number(item.tentativas || 0) + 1,
-          proxima_conferencia: agora + (limiteMeta ? 10 * 60 * 1000 : 2 * 60 * 1000)
-        }).catch(() => {});
+        const tentativasConf = Number(item.tentativas || 0) + 1;
+        // M3: teto de tentativas de conferencia (antes: espera eterna
+        // sem enviar nem avisar). Limite da Meta nao conta pro teto.
+        if (!limiteMeta && tentativasConf >= 30) {
+          await atualizarModeloNovoFila(item.id, { status: 'erro',
+            tentativas: tentativasConf,
+            erro: 'Não consegui conferir esse modelo na Meta depois de várias tentativas (' +
+              String(e.message || 'erro').slice(0, 200) + '). Nada foi enviado sozinho: confere o modelo na lista e aprova de novo se precisar.' },
+            ['criando', 'aguardando']).catch(() => {});
+        } else {
+          await atualizarModeloNovoFila(item.id, {
+            tentativas: tentativasConf,
+            proxima_conferencia: agora + (limiteMeta ? 10 * 60 * 1000 : 2 * 60 * 1000)
+          }).catch(() => {});
+        }
         console.log('modelo novo: erro conferindo', item.nome_modelo, e.message);
       }
     }
@@ -3785,13 +3922,18 @@ app.post('/api/modelo-novo', async (req, res) => {
       if (!midiaRef || midiaRef.tipo !== tipoEsperado || !midiaRef.handle)
         return res.status(400).json({ erro: 'O arquivo de exemplo do cabeçalho não está mais guardado. Escolhe ele de novo e aprova outra vez.' });
     }
+    // G2: chave de idempotencia do cliente (duplo toque/retry).
+    const idIdempotente = idModeloNovoIdempotente(operador, 'conversa',
+      req.body && req.body.chaveIdempotencia);
     const nomeModelo = validado.nomeModelo ||
       ('conversa_' + validado.categoria.toLowerCase() + '_' +
-       Date.now().toString(36) + crypto.randomBytes(3).toString('hex'));
+       (idIdempotente ? idIdempotente.slice(3, 15)
+         : Date.now().toString(36) + crypto.randomBytes(3).toString('hex')));
     if (validado.nomeModelo) {
+      // M3: recusado sem meta_id (criacao nao confirmada) nao prende o nome.
       const rNome = await banco.query(
-        'SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1',
-        [nomeModelo]);
+        "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status <> 'recusado' OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
+        [nomeModelo, idIdempotente]);
       const jaNaMeta = (cacheModelos.lista || []).some(m =>
         m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
       if (rNome.rows.length || jaNaMeta)
@@ -3799,25 +3941,67 @@ app.post('/api/modelo-novo', async (req, res) => {
     }
     const componentes = componentesModeloNovo(validado,
       midiaRef ? midiaRef.handle : '');
-    const id = 'mn' + Date.now().toString(36) +
-      crypto.randomBytes(4).toString('hex');
+    const id = idIdempotente || ('mn' + Date.now().toString(36) +
+      crypto.randomBytes(4).toString('hex'));
     const agora = Date.now();
     // Fila gravada ANTES de chamar a Meta: restart no meio nao perde a
-    // espera nem o telefone/variaveis que ele aprovou.
-    await banco.query(
+    // espera nem o telefone/variaveis que ele aprovou. Com chave, o
+    // INSERT e ON CONFLICT DO NOTHING: retry devolve o item existente.
+    const inseridoMN = await banco.query(
       'INSERT INTO modelos_novos_fila (id, telefone, nome_modelo, categoria, ' +
       'texto, variaveis, status, operador, criado_em, atualizado_em, ' +
       'proxima_conferencia, tentativas, origem, componentes, ' +
-      'midia_exemplo_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13)',
+      'midia_exemplo_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13) ' +
+      'ON CONFLICT (id) DO NOTHING RETURNING id',
       [id, tel, nomeModelo, validado.categoria, validado.texto,
        JSON.stringify(validado.variaveis), 'criando', operador, agora,
        agora + 60 * 1000, 'conversa', JSON.stringify(componentes),
        midiaRef ? midiaRef.id : null]);
+    if (!inseridoMN.rows.length) {
+      const existenteMN = await buscarModeloNovoPorId(id);
+      if (!modeloNovoMesmoConteudo(existenteMN, tel, validado, componentes,
+          validado.nomeModelo || null))
+        return res.status(409).json({ erro: 'Essa chave de aprovação já foi usada para outro modelo. Não criei nada de novo: fecha e abre o editor pra aprovar com chave nova.' });
+      if (existenteMN && existenteMN.status === 'criando')
+        conferirModelosNovos(id).catch(() => {});
+      return res.json({ ok: true, duplicado: true,
+        item: itemModeloNovoPublico(existenteMN),
+        aviso: 'Esse modelo já tinha sido mandado pra Meta (toque duplicado ou resposta perdida). Não criei outro: é a mesma espera, e o envio continua sendo uma vez só.' });
+    }
+    // Sem chave (tela antiga): duplo toque identico ainda pendente
+    // devolve a espera existente em vez de criar gemea.
+    if (!idIdempotente) {
+      const gemeoMN = await banco.query(
+        "SELECT * FROM modelos_novos_fila WHERE telefone=$1 AND origem='conversa' AND categoria=$2 AND texto=$3 AND variaveis=$4 AND status IN ('criando','aguardando','enviando') AND id <> $5 ORDER BY criado_em DESC LIMIT 1",
+        [tel, validado.categoria, validado.texto,
+         JSON.stringify(validado.variaveis), id]);
+      if (gemeoMN.rows.length) {
+        await banco.query('DELETE FROM modelos_novos_fila WHERE id=$1', [id])
+          .catch(() => {});
+        return res.json({ ok: true, duplicado: true,
+          item: itemModeloNovoPublico(gemeoMN.rows[0]),
+          aviso: 'Já tinha uma espera igual pra esse cliente (toque duplicado). Não criei outro modelo: o envio continua sendo uma vez só.' });
+      }
+    }
     let dados;
     try {
       dados = await criarModeloNaMeta(nomeModelo, validado.categoria,
         validado.texto, validado.tokens, validado.variaveis, componentes);
     } catch (e) {
+      // M3: timeout/rede na criacao e INCERTO (a Meta pode ter criado):
+      // fica 'criando' e a conferencia por nome resolve, sem prender
+      // nome nem fingir recusa.
+      if (erroCriacaoModeloIncerto(e)) {
+        await atualizarModeloNovoFila(id, { status: 'criando',
+          proxima_conferencia: Date.now() + 30 * 1000,
+          erro: 'A conexão com a Meta caiu criando o modelo. Vou conferir pelo nome se ele foi criado; não aprova de novo pra não duplicar.' })
+          .catch(() => {});
+        conferirModelosNovos(id).catch(() => {});
+        const rInc = await buscarModeloNovoPorId(id);
+        return res.json({ ok: true, incerto: true,
+          item: itemModeloNovoPublico(rInc),
+          aviso: 'A conexão com a Meta caiu criando o modelo "' + nomeModelo + '". Não criei outro: vou conferir pelo nome e, se ele existir e aprovar, envio uma vez só pra esse cliente.' });
+      }
       await atualizarModeloNovoFila(id, { status: 'recusado',
         erro: String(e.message || 'A Meta recusou a criação do modelo.').slice(0, 500) })
         .catch(() => {});
@@ -3967,6 +4151,70 @@ function garantirListaNegra() {
   }
   return promessaListaNegra;
 }
+// Auditoria 02/01 (G7): SAIR/opt-out que o banco nao confirmou nao
+// pode morar so na memoria. Intencao gravada em config (fila
+// bloqueiosPendentes), relida na subida e a cada minuto, alem do
+// retry com backoff de quem falhou.
+async function lerBloqueiosPendentes() {
+  const db = bancoCacheMeta();
+  if (!db) return [];
+  await garantirTabelaConfig();
+  const r = await db.query("SELECT valor FROM config WHERE chave='bloqueiosPendentes'");
+  if (!r.rows.length) return [];
+  try { const v = JSON.parse(r.rows[0].valor); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+async function gravarBloqueiosPendentes(lista) {
+  const db = bancoCacheMeta();
+  if (!db) return;
+  await garantirTabelaConfig();
+  await db.query("INSERT INTO config (chave, valor) VALUES ('bloqueiosPendentes',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
+    [JSON.stringify((lista || []).slice(-500))]);
+}
+async function registrarIntencaoBloqueio(tipo, telefone, motivo, origem) {
+  try {
+    const lista = await lerBloqueiosPendentes();
+    const tel = String(telefone || '').replace(/\D/g, '');
+    if (!lista.some(x => x.tipo === tipo && x.telefone === tel))
+      lista.push({ tipo: tipo, telefone: tel,
+        motivo: String(motivo || '').slice(0, 200),
+        origem: String(origem || '').slice(0, 80), ts: Date.now() });
+    await gravarBloqueiosPendentes(lista);
+  } catch (e) { console.log('bloqueio pendente: nao consegui gravar intencao', e.message); }
+}
+async function limparIntencaoBloqueio(tipo, telefone) {
+  try {
+    const tel = String(telefone || '').replace(/\D/g, '');
+    const lista = await lerBloqueiosPendentes();
+    const nova = lista.filter(x => !(x.tipo === tipo && x.telefone === tel));
+    if (nova.length !== lista.length) await gravarBloqueiosPendentes(nova);
+  } catch (e) {}
+}
+let reaplicandoBloqueios = false;
+async function reaplicarBloqueiosPendentes() {
+  if (reaplicandoBloqueios || !bancoCacheMeta()) return;
+  if (typeof restaurandoBackup !== 'undefined' && restaurandoBackup) return;
+  reaplicandoBloqueios = true;
+  try {
+    const lista = await lerBloqueiosPendentes();
+    for (const item of lista) {
+      try {
+        if (item.tipo === 'lista-negra') {
+          cacheListaNegra.conjunto.add(item.telefone);
+          marcarListaNegraMemoria(item.telefone, item.motivo || 'manual');
+          await porListaNegra(item.telefone, item.motivo || 'manual');
+        } else if (item.tipo === 'optout') {
+          if (typeof registrarOptoutCampanha === 'function')
+            await registrarOptoutCampanha(item.telefone,
+              item.motivo || 'descadastrado', item.origem || 'resposta do cliente');
+        }
+      } catch (e) { /* continua na fila; proximo ciclo tenta de novo */ }
+    }
+  } catch (e) { console.log('bloqueios pendentes: erro relendo fila', e.message); }
+  finally { reaplicandoBloqueios = false; }
+}
+setTimeout(() => reaplicarBloqueiosPendentes().catch(() => {}), 20000).unref?.();
+setInterval(() => reaplicarBloqueiosPendentes().catch(() => {}), 60000).unref?.();
 async function porListaNegra(tel, motivo) {
   const numero = String(tel || '').replace(/\D/g, '');
   if (!numero) return;
@@ -3980,12 +4228,23 @@ async function porListaNegra(tel, motivo) {
   } catch (e) {
     // Continua bloqueado SO em memoria, mas VISIVEL e removivel na tela
     // da lista negra (GET /api/lista-negra expoe a memoria).
+    // G7: intencao persistente + retry com backoff ate gravar.
+    registrarIntencaoBloqueio('lista-negra', numero, motivo || 'manual', '')
+      .catch(() => {});
+    const infoRetryLN = listaNegraMemoriaInfo.get(numero) || {};
+    infoRetryLN.tentativas = (infoRetryLN.tentativas || 0) + 1;
+    listaNegraMemoriaInfo.set(numero, infoRetryLN);
+    agendarRetryEscrita(() => porListaNegra(numero, motivo),
+      Math.min(30000 * Math.pow(2, infoRetryLN.tentativas - 1), 10 * 60 * 1000),
+      'lista negra ' + numero,
+      { chave: 'lista-negra:' + numero, preservarAposRestauracao: true });
     console.log('LISTA NEGRA entrou so em memoria (banco falhou, visivel na tela)', numero, e.message);
     const erro = new Error('Bloqueei o número ' + numero + ' aqui no painel, mas o banco não confirmou o bloqueio agora. Ele continua bloqueado e visível na tela da lista negra; se o servidor reiniciar antes do banco voltar, confere a lista de novo.');
     erro.causaBanco = e.message;
     throw erro;
   }
   desmarcarListaNegraMemoria(numero); // confirmou no banco
+  limparIntencaoBloqueio('lista-negra', numero).catch(() => {});
   console.log('LISTA NEGRA entrou', numero, motivo);
 }
 async function tirarListaNegra(tel, motivo) {
@@ -4006,6 +4265,7 @@ async function tirarListaNegra(tel, motivo) {
     // So sai da memoria DEPOIS do banco confirmar a exclusao.
     cacheListaNegra.conjunto.delete(numero);
     desmarcarListaNegraMemoria(numero);
+    limparIntencaoBloqueio('lista-negra', numero).catch(() => {});
     if (r.rowCount) console.log('LISTA NEGRA saiu', numero, motivo);
   } catch (e) {
     if (jaBloqueado) {
@@ -4126,6 +4386,30 @@ app.post('/webhook', async (req, res, next) => {
     } catch (e) { console.log('erro lista negra webhook (item ignorado)', e.message); }
   }
   next();
+});
+// G3: consulta leve de bloqueio (lista negra + descadastro) pro
+// botao Chamar pelo app avisar antes de abrir o wa.me.
+app.get('/api/bloqueio-contato', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = String(req.query.telefone || '').replace(/\D/g, '');
+  if (tel.length < 10 || tel.length > 15)
+    return res.status(400).json({ erro: 'Telefone inválido.' });
+  let listaNegra = cacheListaNegra.conjunto.has(tel) ||
+    (typeof listaNegraSomenteMemoria !== 'undefined' && listaNegraSomenteMemoria.has(tel));
+  let optout = typeof optoutMem !== 'undefined' && optoutMem.has(tel);
+  let conferido = true;
+  if (banco) {
+    try {
+      await garantirListaNegra();
+      const neg = await banco.query('SELECT telefone FROM lista_negra WHERE telefone=$1', [tel]);
+      if (neg.rows.length) listaNegra = true;
+      const opt = await banco.query('SELECT telefone FROM campanhas_optout WHERE telefone=$1', [tel])
+        .catch(e => { if (e && e.code === '42P01') return { rows: [] }; throw e; });
+      if (opt.rows.length) optout = true;
+    } catch (e) { conferido = false; }
+  } else conferido = false;
+  res.json({ ok: true, telefone: tel, listaNegra: !!listaNegra,
+    optout: !!optout, conferido: conferido });
 });
 app.get('/api/lista-negra', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({});
@@ -5104,7 +5388,8 @@ const SCRIPT_LOTE = `<script>
       '<p>Apaga conversa, mensagens, etiqueta, ficha e pasta desses contatos, ' +
       'igual à limpeza: <b>backup completo é guardado antes</b> e ' +
       '<b>lista negra e descadastro (opt-out) são preservados</b> — quem pediu ' +
-      'pra sair continua bloqueado. Quem estiver numa campanha ativa é pulado.</p>' +
+      'pra sair continua bloqueado. Quem estiver numa campanha ativa, com visita futura, ' +
+      'mensagem agendada ou modelo novo aguardando é <b>pulado</b> (não apaga o compromisso).</p>' +
       '<label>Digita EXCLUIR pra confirmar os ' + tels.length + '</label>' +
       '<input type="text" id="loteConfirmacaoExcluir" autocomplete="off" placeholder="EXCLUIR">' +
       '<div class="botoesModalLote">' +
@@ -5486,6 +5771,16 @@ const SCRIPT_QUALIDADE = `<script>
       if (faixa) faixa.remove();
       return;
     }
+    // C08: X local esconde so nesta sessao (sem POST); mudanca nova
+    // (outro quando) volta a mostrar.
+    try {
+      var chaveFaixaQ = (aviso.atual || '') + '|' +
+        ((aviso.ultimaMudanca && aviso.ultimaMudanca.quando) || 0);
+      if (sessionStorage.getItem('faixaQualidadeFechada') === chaveFaixaQ) {
+        if (faixa) faixa.remove();
+        return;
+      }
+    } catch (e) {}
     if (!faixa) {
       faixa = document.createElement('div');
       faixa.id = 'faixaQualidadeAviso';
@@ -5511,8 +5806,25 @@ const SCRIPT_QUALIDADE = `<script>
           .then(function(d) { aplicarQ(d && d.avisoQualidade); })
           .catch(function() { btn.disabled = false; });
       };
+      var btnXQ = document.createElement('button');
+      btnXQ.type = 'button';
+      btnXQ.textContent = '✕';
+      btnXQ.setAttribute('aria-label', 'Fechar aviso de qualidade nesta sessão');
+      btnXQ.style.cssText = 'flex-shrink:0;border:0;border-radius:999px;' +
+        'width:40px;height:40px;font-size:16px;font-weight:700;cursor:pointer;' +
+        'background:transparent;color:inherit';
+      btnXQ.onclick = function() {
+        try {
+          var avQ = faixa._avisoQ || {};
+          sessionStorage.setItem('faixaQualidadeFechada',
+            (avQ.atual || '') + '|' +
+            ((avQ.ultimaMudanca && avQ.ultimaMudanca.quando) || 0));
+        } catch (e) {}
+        faixa.remove();
+      };
       faixa.appendChild(texto);
       faixa.appendChild(btn);
+      faixa.appendChild(btnXQ);
       document.body.appendChild(faixa);
     }
     var cores = aviso.recuperacao
@@ -5538,6 +5850,7 @@ const SCRIPT_QUALIDADE = `<script>
       msg = '⚠️ Qualidade do número está ' + (nomeQ[aviso.atual] || aviso.atual) +
         '. Segura o ritmo de disparos e chamadas.';
     }
+    faixa._avisoQ = aviso;
     document.getElementById('faixaQualidadeTexto').textContent = msg;
   }
   function aplicarQ(aviso) {
@@ -6617,7 +6930,17 @@ async function concluirEnvioIdempotente(telefone, idLocal, estado, wamid, erroMs
       'UPDATE envios_idempotentes SET estado=$3, wamid=$4, erro=$5, atualizado_em=$6 WHERE telefone=$1 AND id_local=$2',
       [String(telefone || '').replace(/\D/g, ''), idLocal, estado,
        wamid || null, erroMsg ? String(erroMsg).slice(0, 500) : null, Date.now()]);
-  } catch (e) { console.log('envio idempotente: erro gravando desfecho', e.message); }
+    return true;
+  } catch (e) {
+    // M8: desfecho nao gravado tem retry (senao a reserva fica
+    // 'enviando' e o retry do cliente ve incerto pra sempre).
+    console.log('envio idempotente: erro gravando desfecho (retry em 30s)', e.message);
+    agendarRetryEscrita(
+      () => concluirEnvioIdempotente(telefone, idLocal, estado, wamid, erroMsg),
+      30000, 'desfecho envio ' + idLocal,
+      { chave: 'desfecho-envio:' + telefone + ':' + idLocal });
+    return false;
+  }
 }
 const enviosSemIdLocalRecentes = new Map(); // telefone|assinatura -> {promessa,ts}
 async function chamarMetaUmaVez(telefone, idLocal, executar, assinaturaConteudo) {
@@ -6634,15 +6957,27 @@ async function chamarMetaUmaVez(telefone, idLocal, executar, assinaturaConteudo)
     podarMapa(enviosSemIdLocalRecentes, 1000);
     try {
       const resultadoSem = await promessaSem;
+      // M7: sucesso guarda 30s (retry apos timeout do cliente nao
+      // duplica); reenvio igual de proposito depois disso e livre.
       const timerSem = setTimeout(() => {
         const atualSem = enviosSemIdLocalRecentes.get(chaveSem);
         if (atualSem && atualSem.promessa === promessaSem)
           enviosSemIdLocalRecentes.delete(chaveSem);
-      }, 2000);
+      }, 30000);
       if (timerSem.unref) timerSem.unref();
       return resultadoSem;
     } catch (e) {
-      enviosSemIdLocalRecentes.delete(chaveSem);
+      // M7: incerto sem idLocal fica 10min: retry devolve o mesmo
+      // incerto em vez de mandar de novo e duplicar.
+      if (e && (e.incerto || e.codigoMeta === 'timeout' ||
+          e.codigoMeta === 'rede-incerto')) {
+        const timerInc = setTimeout(() => {
+          const atualInc = enviosSemIdLocalRecentes.get(chaveSem);
+          if (atualInc && atualInc.promessa === promessaSem)
+            enviosSemIdLocalRecentes.delete(chaveSem);
+        }, 10 * 60 * 1000);
+        if (timerInc.unref) timerInc.unref();
+      } else enviosSemIdLocalRecentes.delete(chaveSem);
       throw e;
     }
   }
@@ -8199,6 +8534,15 @@ function garantirEtiquetasBanco() {
           "WHERE publico_tipo = 'etiqueta' AND publico_valor IN ('0','1','2','3','4','5','6','7','8')");
         await q.query("UPDATE campanhas SET publico_valor = '0' WHERE publico_tipo = 'etiqueta' AND publico_valor = '9'");
         await q.query("UPDATE campanhas SET publico_valor = '1' WHERE publico_tipo = 'etiqueta' AND publico_valor = '10'");
+        // M4: publico com sub-etiqueta "9:2"/"10:1" renumera junto;
+        // sub de etiqueta antiga 1-9 limpa igual ao publico simples.
+        await q.query("UPDATE campanhas SET publico_valor = '', " +
+          "publico_descricao = COALESCE(publico_descricao,'') || ' (etiqueta antiga removida)' " +
+          "WHERE publico_tipo = 'etiqueta' AND publico_valor ~ '^[0-8]:'");
+        await q.query("UPDATE campanhas SET publico_valor = '0:' || split_part(publico_valor, ':', 2) " +
+          "WHERE publico_tipo = 'etiqueta' AND publico_valor LIKE '9:%'");
+        await q.query("UPDATE campanhas SET publico_valor = '1:' || split_part(publico_valor, ':', 2) " +
+          "WHERE publico_tipo = 'etiqueta' AND publico_valor LIKE '10:%'");
         } // fim if (!migracaoJaFeita): renumeracao
         await salvarConfigEtiquetasBanco(q, {
           nomes: nomesNovos,
@@ -8219,7 +8563,11 @@ function garantirEtiquetasBanco() {
             if (c.publicoTipo !== 'etiqueta') continue;
             if (String(c.publicoValor) === '9') c.publicoValor = '0';
             else if (String(c.publicoValor) === '10') c.publicoValor = '1';
-            else if (/^[0-8]$/.test(String(c.publicoValor))) {
+            else if (/^9:/.test(String(c.publicoValor)))
+              c.publicoValor = '0:' + String(c.publicoValor).slice(2);
+            else if (/^10:/.test(String(c.publicoValor)))
+              c.publicoValor = '1:' + String(c.publicoValor).slice(3);
+            else if (/^[0-8](:.*)?$/.test(String(c.publicoValor))) {
               c.publicoValor = '';
               c.publicoDescricao = String(c.publicoDescricao || '') + ' (etiqueta antiga removida)';
             }
@@ -8981,6 +9329,14 @@ async function pausarRobo(telefone, motivo) {
 // Chamado quando um operador responde manualmente numa conversa
 // (texto/audio/arquivo/modelo individual). Disparo em massa nao chama.
 function pausarRoboPorOperador(telefone, operador) {
+  // M11: pausa na memoria NA HORA (antes da resposta ao operador);
+  // a gravacao no banco segue em segundo plano com retry.
+  const telPausa = String(telefone || '').replace(/\D/g, '');
+  if (telPausa) {
+    const estPausa = estadoRoboDe(telPausa);
+    estPausa.pausado = true;
+    estPausa.motivo = 'operador assumiu (' + (operador || 'operador') + ')';
+  }
   acompanharFundo(pausarRobo(telefone, 'operador assumiu (' + (operador || 'operador') + ')')
     .catch(e => console.log('robo: erro pausando', e.message)));
 }
@@ -9204,7 +9560,8 @@ async function processarMensagemRoboInterno(info) {
   if (estado.pausado) return;
   const opcao = roboConfig.opcoes.find(o => o.id === opcaoId) ||
     roboConfig.opcoes.find(o => semAcentoMinusculo(o.titulo) === textoNorm && textoNorm) ||
-    (/^[123]$/.test(textoNorm) ? roboConfig.opcoes[Number(textoNorm) - 1] : null);
+    (/^[1-9]$/.test(textoNorm) && Number(textoNorm) <= roboConfig.opcoes.length
+      ? roboConfig.opcoes[Number(textoNorm) - 1] : null);
   const querCorretor = (opcao && opcao.id === 'corretor') || clientePediuCorretor(textoNorm);
   if (!dentroHorarioRobo(agora)) {
     if (querCorretor) await pausarRobo(telefone, 'cliente pediu corretor');
@@ -9212,7 +9569,13 @@ async function processarMensagemRoboInterno(info) {
     if (!travaFora && roboConfig.foraHorario.trim()) {
       const foraAntes = estado.foraHorarioEm;
       estado.foraHorarioEm = agora;
-      await salvarEstadoRobo(telefone);
+      // M11: reserva nao gravada no banco = nao envia (restart
+      // repetiria); retry da gravacao ja esta agendado.
+      if (banco && !(await salvarEstadoRobo(telefone))) {
+        estado.foraHorarioEm = foraAntes;
+        console.log('robo: fora-horario segurado, reserva nao gravou pra', telefone);
+        return;
+      }
       const rFora = await enviarTextoRobo(telefone, roboConfig.foraHorario, nome);
       if (rFora.restaurando) {
         estado.foraHorarioEm = foraAntes;
@@ -9243,7 +9606,11 @@ async function processarMensagemRoboInterno(info) {
     // proxima); incerto mantem (pode ter chegado).
     const boasVindasAntes = estado.boasVindasEm;
     estado.boasVindasEm = agora;
-    await salvarEstadoRobo(telefone);
+    if (banco && !(await salvarEstadoRobo(telefone))) {
+      estado.boasVindasEm = boasVindasAntes;
+      console.log('robo: boas-vindas seguradas, reserva nao gravou pra', telefone);
+      return;
+    }
     let resultadoBoas = { ok: true };
     if (roboConfig.boasVindas.trim()) resultadoBoas = await enviarTextoRobo(telefone, roboConfig.boasVindas, nome);
     if (resultadoBoas.restaurando) {
@@ -9886,7 +10253,7 @@ function analisarListaManualCampanha(texto) {
   const linhasBrutas = String(texto || '').split(/\r\n|\r|\n/)
     .map(l => l.trim()).filter(Boolean);
   const entradas = [], invalidos = [], vistos = new Map();
-  let repetidos = 0, aviso = '';
+  let repetidos = 0, aviso = '', cabecalhoIgnorado = 0, assumiramDDD11 = 0;
   let linhas = linhasBrutas;
   if (linhas.length > LIMITE_MANUAL_CAMPANHA) {
     aviso = 'A lista tem ' + linhas.length + ' linhas: o limite por campanha manual é ' +
@@ -9894,32 +10261,58 @@ function analisarListaManualCampanha(texto) {
       'ª ficaram de fora — faz outra campanha com o resto.';
     linhas = linhas.slice(0, LIMITE_MANUAL_CAMPANHA);
   }
+  const cortadas = Math.max(0, linhasBrutas.length - LIMITE_MANUAL_CAMPANHA);
   for (const linha of linhas) {
     // Cabecalho colado de planilha ("nome;telefone") nao e pessoa.
     if (!/\d{8,}/.test(linha.replace(/\D/g, '')) &&
-        /nome/i.test(linha) && /(telefone|numero|número|celular|whatsapp)/i.test(linha))
+        /nome/i.test(linha) && /(telefone|numero|número|celular|whatsapp)/i.test(linha)) {
+      cabecalhoIgnorado++;
       continue;
+    }
+    // G4: CPF formatado NUNCA e telefone; dois numeros validos
+    // distintos na linha = linha invalida (antes o CPF/fixo virava
+    // o telefone do disparo e o resto contaminava o nome salvo).
+    if (/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(linha)) {
+      invalidos.push({ linha: linha.slice(0, 80),
+        motivo: 'tem CPF na linha: deixa só nome e WhatsApp' });
+      continue;
+    }
     const candidatos = linha.match(/\+?\d[\d\s().-]{6,}\d/g) || [];
-    let melhor = null;
+    const validosLinha = [];
     for (const cand of candidatos) {
-      const digitos = cand.replace(/\D/g, '').length;
-      if (digitos >= 8 && digitos <= 13 &&
-          (!melhor || digitos > melhor.replace(/\D/g, '').length)) melhor = cand;
+      const digitosCand = cand.replace(/\D/g, '');
+      if (digitosCand.length < 8 || digitosCand.length > 13) continue;
+      const montado = (digitosCand.length === 8 || digitosCand.length === 9)
+        ? '5511' + digitosCand : digitosCand;
+      const normCand = normalizarTelefoneBR(montado);
+      if (!normCand.erro)
+        validosLinha.push({ cand: cand, telefone: normCand.telefone,
+          semDDD: digitosCand.length === 8 || digitosCand.length === 9 });
     }
-    if (!melhor) {
-      invalidos.push({ linha: linha.slice(0, 80), motivo: 'não achei um número nessa linha' });
+    const telefonesDistintos = [...new Set(validosLinha.map(v => v.telefone))];
+    if (telefonesDistintos.length > 1) {
+      invalidos.push({ linha: linha.slice(0, 80),
+        motivo: 'dois números na linha: deixa só o WhatsApp' });
       continue;
     }
-    let digitos = melhor.replace(/\D/g, '');
-    if (digitos.length === 8 || digitos.length === 9) digitos = '5511' + digitos;
-    const norm = normalizarTelefoneBR(digitos);
-    if (norm.erro) {
-      invalidos.push({ linha: linha.slice(0, 80), motivo: norm.erro });
+    if (!validosLinha.length) {
+      invalidos.push({ linha: linha.slice(0, 80), motivo: 'não achei um número válido nessa linha' });
       continue;
     }
-    const nome = linha.replace(melhor, ' ')
-      .replace(/^[\s;,|\t"']+|[\s;,|\t"']+$/g, '')
+    const melhor = validosLinha[0].cand;
+    const norm = { telefone: validosLinha[0].telefone };
+    if (validosLinha[0].semDDD) assumiramDDD11++;
+    let nome = linha;
+    for (const cand of candidatos) nome = nome.split(cand).join(' ');
+    nome = nome.replace(/[;,|\t]+/g, ' ')
+      .replace(/^[\s"']+|[\s"']+$/g, '')
       .replace(/\s+/g, ' ').trim().slice(0, 120);
+    // Nome com 8+ digitos e resto de outro numero/documento: recusa.
+    if (nome.replace(/\D/g, '').length >= 8) {
+      invalidos.push({ linha: linha.slice(0, 80),
+        motivo: 'nome com número junto: confere a linha' });
+      continue;
+    }
     const nomeLimpo = /^\d+$/.test(nome) ? '' : nome;
     if (vistos.has(norm.telefone)) {
       repetidos++;
@@ -9932,7 +10325,9 @@ function analisarListaManualCampanha(texto) {
     entradas.push(entrada);
   }
   return { entradas: entradas, invalidos: invalidos, repetidos: repetidos,
-    totalLinhas: linhasBrutas.length, aviso: aviso };
+    totalLinhas: linhasBrutas.length, aviso: aviso,
+    cabecalhoIgnorado: cabecalhoIgnorado, cortadas: cortadas,
+    assumiramDDD11: assumiramDDD11 };
 }
 // Resolve o publico AGORA: contatos do painel (conversas + importados),
 // filtrados, sem duplicado, sem descadastrado, sem lista negra, so com
@@ -10006,7 +10401,7 @@ async function resolverPublicoCampanha(tipo, valor, subValor) {
       const nomeExistente = nomeUtilContato(
         (fichaM && fichaM.nome) || cacheNomesSalvos.get(e.telefone) ||
         (conversaM ? conversaM.nome : ''), e.telefone);
-      return { telefone: e.telefone, nome: e.nome || nomeExistente,
+      return { telefone: e.telefone, nome: nomeExistente || e.nome,
         nomeManual: e.nome, nomeExistente: nomeExistente };
     });
     extrasManual = analise;
@@ -10033,11 +10428,17 @@ async function resolverPublicoCampanha(tipo, valor, subValor) {
   if (extrasManual) {
     excluidos.invalidos += extrasManual.invalidos.length;
     excluidos.repetidos = extrasManual.repetidos;
+    excluidos.cabecalhoIgnorado = extrasManual.cabecalhoIgnorado || 0;
+    excluidos.cortadas = extrasManual.cortadas || 0;
   }
   return { destinatarios: destinatarios, excluidos: excluidos,
     totalBase: extrasManual ? extrasManual.totalLinhas : filtrados.length,
     descricao: descricao, aviso: avisoEtiquetas,
     semNome: destinatarios.filter(d => !d.nome).length,
+    assumiramDDD11: extrasManual ? (extrasManual.assumiramDDD11 || 0) : 0,
+    conjuntoHash: require('crypto').createHash('sha256')
+      .update(destinatarios.map(d => d.telefone).sort().join(','))
+      .digest('hex').slice(0, 32),
     invalidosAmostra: extrasManual ? extrasManual.invalidos.slice(0, 10) : [] };
 }
 function resumoCampanha(c) {
@@ -10126,12 +10527,60 @@ async function enviarCampanha(c) {
   try { return await enviarCampanhaInterno(c); }
   finally { campanhasEmEnvioAtivo.delete(c.id); }
 }
+// Auditoria 02/01 (G1): claim atomico por destinatario no banco.
+// Deploy sobreposto/duas instancias: so quem vence o UPDATE
+// pendente->enviando chama a Meta; a perdedora nao duplica.
+async function reivindicarDestinatarioCampanha(d) {
+  if (!banco) return 'sem-banco';
+  try {
+    if (!campanhasCarregando) await garantirCampanhas();
+    const r = await serializarSalvarCampanha('dest:' + d.id, () =>
+      banco.query(
+        'INSERT INTO campanha_destinatarios (id, campanha_id, telefone, nome, status, wamid, erro, enviado_em, status_ts, respondido_em, tentativas) ' +
+        "VALUES ($1,$2,$3,$4,'enviando',NULL,NULL,NULL,$5,NULL,1) " +
+        'ON CONFLICT (id) DO UPDATE SET status=$6, ' +
+        'tentativas=campanha_destinatarios.tentativas+1, status_ts=$5 ' +
+        "WHERE campanha_destinatarios.status='pendente' RETURNING id",
+        [d.id, d.campanhaId, d.telefone, d.nome || null, Date.now(), 'enviando']));
+    return r.rows.length ? 'venceu' : 'perdeu';
+  } catch (e) {
+    console.log('campanhas: erro no claim do destinatario', d.id, e.message);
+    return 'erro';
+  }
+}
+async function sincronizarDestinatariosCampanhaBanco(c) {
+  if (!banco) return;
+  try {
+    const r = await banco.query(
+      'SELECT id, status, wamid, erro, enviado_em, status_ts, tentativas FROM campanha_destinatarios WHERE campanha_id=$1',
+      [c.id]);
+    const porId = new Map(r.rows.map(l => [l.id, l]));
+    for (const d of c.destinatarios) {
+      const l = porId.get(d.id);
+      if (!l || d.registroPendente) continue;
+      d.status = l.status || d.status;
+      d.wamid = l.wamid || d.wamid;
+      d.erro = l.erro || null;
+      d.enviadoEm = l.enviado_em ? Number(l.enviado_em) : d.enviadoEm;
+      d.statusTs = l.status_ts ? Number(l.status_ts) : d.statusTs;
+      d.tentativas = Number(l.tentativas) || d.tentativas;
+    }
+  } catch (e) { console.log('campanhas: erro sincronizando destinatarios', e.message); }
+}
 async function enviarCampanhaInterno(c) {
   // Lote A: restauracao pausa o loop sem queimar ninguem: destinatario
   // fica pendente e a campanha (status enviando) retoma depois, so nos
   // pendentes. Quem ja recebeu nunca recebe de novo.
   if (restaurandoBackup || restauracaoRecargaPendente) return;
   if (banco && !campanhasBancoOk) return; // carga parcial: nao dispara/conclui
+  if (!banco) {
+    // G1: sem banco nao ha claim: nao dispara em memoria.
+    if (c.status === 'enviando') {
+      c.status = 'pausada';
+      c.motivoPausa = 'Sem banco de dados agora: pausei a campanha sem enviar pra ninguém, pra não duplicar o disparo. Toca em Retomar quando o banco voltar.';
+    }
+    return;
+  }
   let info;
   try {
     info = acharModelo(await buscarModelosMeta(false), c.modelo, c.idioma);
@@ -10209,14 +10658,20 @@ async function enviarCampanhaInterno(c) {
       await salvarCampanhaSeguro(c);
       return;
     }
-    d.status = 'enviando'; d.tentativas = (d.tentativas || 0) + 1; d.statusTs = Date.now();
-    if (!(await salvarDestinatarioSeguro(d))) {
-      // Sem registrar "enviando" no banco nao envia (duplicaria num
-      // restart): pausa a campanha com o destinatario de volta na fila.
-      await pausarCampanhaInfra(c, d,
+    const claimDest = await reivindicarDestinatarioCampanha(d);
+    if (claimDest === 'perdeu') {
+      // Outra instancia reivindicou: marca local e segue pros proximos
+      // sem enviar nem concluir a campanha por cima dela.
+      d.status = 'enviando'; d.statusTs = Date.now();
+      c._claimPerdido = true;
+      continue;
+    }
+    if (claimDest !== 'venceu') {
+      await pausarCampanhaInfra(c, null,
         'Banco de dados falhou ao registrar o envio, então pausei a campanha sem mandar esta mensagem. Toca em Retomar quando o banco voltar.');
       return;
     }
+    d.status = 'enviando'; d.tentativas = (d.tentativas || 0) + 1; d.statusTs = Date.now();
     if (restaurandoBackup) {
       d.status = 'pendente'; d.statusTs = Date.now();
       await salvarDestinatarioSeguro(d);
@@ -10319,8 +10774,12 @@ async function enviarCampanhaInterno(c) {
     await esperarCampanha(
       enviadosNestaRodada % CAMPANHA_LOTE === 0 ? CAMPANHA_PAUSA_LOTE_MS : CAMPANHA_PAUSA_MS, c);
   }
+  if (c._claimPerdido) {
+    delete c._claimPerdido;
+    await sincronizarDestinatariosCampanhaBanco(c);
+  }
   if (c.status === 'enviando' && !restaurandoBackup && !restauracaoRecargaPendente &&
-      (!banco || campanhasBancoOk) &&
+      banco && campanhasBancoOk &&
       !c.destinatarios.some(x => x.status === 'pendente' || x.status === 'enviando')) {
     c.status = 'concluida'; c.concluidaEm = Date.now();
     const incertosFim = c.destinatarios.filter(d => d.status === 'incerto');
@@ -10434,9 +10893,20 @@ async function registrarOptoutCampanha(telefone, motivo, origem) {
         'INSERT INTO campanhas_optout (telefone, motivo, origem, ts) VALUES ($1,$2,$3,$4) ON CONFLICT (telefone) DO UPDATE SET motivo=$2, origem=$3, ts=$4',
         [tel, registro.motivo, registro.origem, registro.ts]);
     } catch (e) {
+      // G7: intencao persistente + retry com backoff ate gravar.
+      registrarIntencaoBloqueio('optout', tel, registro.motivo, registro.origem)
+        .catch(() => {});
+      const tentOpt = (registro.tentativasGravacao || 0) + 1;
+      registro.tentativasGravacao = tentOpt;
+      agendarRetryEscrita(
+        () => registrarOptoutCampanha(tel, registro.motivo, registro.origem),
+        Math.min(30000 * Math.pow(2, tentOpt - 1), 10 * 60 * 1000),
+        'optout ' + tel,
+        { chave: 'optout:' + tel, preservarAposRestauracao: true });
       console.log('campanhas: erro salvando descadastro', e.message);
       throw e; // memoria ja bloqueia; quem chamou sabe que nao gravou
     }
+    limparIntencaoBloqueio('optout', tel).catch(() => {});
   }
   // Quem pediu pra sair nao recebe nem o resto de um disparo em andamento.
   for (const c of campanhasMem.values()) {
@@ -10627,13 +11097,25 @@ app.get('/api/campanhas/opcoes', async (req, res) => {
     await garantirCampanhas();
     const contatos = listaContatosMesclada();
     const { mapa, nomes, subs, nomesSub, aviso: avisoEtiquetasOpcoes } = await mapaEtiquetasCampanha();
+    // Comp M1: seletor mostra o LIQUIDO (quem vai receber, mesma regra
+    // da previa) e o fora; sem sub-etiqueta vira linha propria.
+    const listaNegraOpcoes = await conjuntoListaNegra();
     const etiquetas = nomes.map((nome, i) => {
       const doProjeto = contatos.filter(c => mapa[c.telefone] === i);
+      const recebe = c => !optoutMem.has(c.telefone) &&
+        !listaNegraOpcoes.has(c.telefone) &&
+        !normalizarTelefoneBR(c.telefone).erro;
+      const liquidos = doProjeto.filter(recebe);
       return {
-        indice: i, nome: nome, total: doProjeto.length,
+        indice: i, nome: nome, total: liquidos.length,
+        totalBruto: doProjeto.length,
+        fora: doProjeto.length - liquidos.length,
+        semSub: liquidos.filter(c => !(subs[c.telefone] &&
+          subs[c.telefone][i] !== undefined)).length,
         subEtiquetas: nomesSub.map((nomeSub, sIdx) => ({
           indice: sIdx, nome: nomeSub,
-          total: doProjeto.filter(c => subs[c.telefone] && subs[c.telefone][i] === sIdx).length
+          total: liquidos.filter(c => subs[c.telefone] && subs[c.telefone][i] === sIdx).length,
+          totalBruto: doProjeto.filter(c => subs[c.telefone] && subs[c.telefone][i] === sIdx).length
         }))
       };
     });
@@ -10658,6 +11140,8 @@ function respostaPublicoCampanha(res, tipo, publico) {
     amostra: publico.destinatarios.slice(0, 10)
       .map(d => ({ telefone: d.telefone, nome: d.nome })),
     semNome: publico.semNome || 0,
+    assumiramDDD11: publico.assumiramDDD11 || 0,
+    conjuntoHash: publico.conjuntoHash || '',
     invalidosAmostra: publico.invalidosAmostra || [],
     semBanco: !banco || !campanhasBancoOk, aviso: publico.aviso || '' });
 }
@@ -10717,6 +11201,7 @@ app.post('/api/campanhas/optout/remover', async (req, res) => {
       // continua descadastrado (bloqueado).
       if (banco) await banco.query('DELETE FROM campanhas_optout WHERE telefone=$1', [tel]);
       optoutMem.delete(tel);
+      limparIntencaoBloqueio('optout', tel).catch(() => {});
       await registrarDecisaoWebhookPersistente('campanha:' + tel, Date.now(), null);
       await registrarDecisaoWebhookPersistente('lista:' + tel, Date.now(), null);
     });
@@ -10826,7 +11311,8 @@ app.post('/api/campanhas', async (req, res) => {
   const impressaoCampanha = crypto.createHash('sha256').update(JSON.stringify([
     modeloNome, corpo.idioma || '', tipo,
     String(valorPublicoEfetivo == null ? '' : valorPublicoEfetivo),
-    variaveisOrdenadasChave, corpo.agendarPara || null])).digest('hex');
+    variaveisOrdenadasChave, corpo.agendarPara || null,
+    nomePadraoPedido, String(corpo.nome || '').trim()])).digest('hex');
   let idIdempotente = null, chaveReserva, semChave = false;
   if (/^[A-Za-z0-9_-]{8,80}$/.test(chaveBruta)) {
     idIdempotente = 'camp_' + crypto.createHash('sha256')
@@ -10896,13 +11382,22 @@ app.post('/api/campanhas', async (req, res) => {
       const existente = campanhasMem.get(idIdempotente);
       // Mesma chave, outro modelo/publico (ex.: depois de restart, sem
       // a reserva em memoria): nao devolve a campanha errada.
+      const variaveisExistente = Object.assign({}, existente.variaveis || {});
+      const nomePadraoExistente = String(variaveisExistente.__nomePadrao || '');
+      delete variaveisExistente.__nomePadrao;
+      const canonVars = o => JSON.stringify(Object.keys(o || {}).sort()
+        .map(k => [k, String(o[k] == null ? '' : o[k])]));
       const mesmoConteudo = existente.modelo === modeloNome &&
         existente.publicoTipo === tipo &&
         String(existente.publicoValor == null ? '' : existente.publicoValor) ===
           (tipo === 'etiqueta' ? valorPublicoEfetivo
             : (tipo === 'selecionados' || tipo === 'manual') ? valorPublicoEfetivo
             : String(corpo.publicoValor || '').trim()) &&
-        (!corpo.idioma || !existente.idioma || existente.idioma === corpo.idioma);
+        (!corpo.idioma || !existente.idioma || existente.idioma === corpo.idioma) &&
+        canonVars(variaveisExistente) === canonVars(variaveisOrdenadasChave) &&
+        nomePadraoExistente === nomePadraoPedido &&
+        (Number(existente.agendadaPara || 0) || null) === (agendadaPara || null) &&
+        (!String(corpo.nome || '').trim() || existente.nome === String(corpo.nome || '').trim().slice(0, 120));
       if (!mesmoConteudo)
         falhar(409, { erro: 'Essa chave de envio já foi usada para outra campanha (modelo/público diferente). Não criei nada: gera uma chave nova pra essa campanha.' });
       reserva.concluida = true;
@@ -10942,10 +11437,11 @@ app.post('/api/campanhas', async (req, res) => {
     if (!publico.destinatarios.length) falhar(400, {
       erro: 'Ninguém vai receber: o público "' + publico.descricao + '" está vazio depois de tirar descadastrados, lista negra e números inválidos.',
       excluidos: publico.excluidos });
-    if (Number(corpo.confirmadoTotal) !== publico.destinatarios.length)
+    if (Number(corpo.confirmadoTotal) !== publico.destinatarios.length ||
+        (corpo.confirmadoHash && String(corpo.confirmadoHash) !== publico.conjuntoHash))
       falhar(409, {
         erro: 'O público mudou desde a contagem: agora são ' + publico.destinatarios.length +
-          ' destinatários. Confere e confirma de novo.',
+          ' destinatários (pode ter entrado/saído alguém mesmo com o total igual). Confere e confirma de novo.',
         totalAtual: publico.destinatarios.length, excluidos: publico.excluidos });
     const agora = Date.now();
     const campanha = {
@@ -11691,7 +12187,9 @@ function garantirQualidadeAviso() {
   if (promessaQualidadeAviso) return promessaQualidadeAviso;
   promessaQualidadeAviso = (async () => {
     const db = bancoCacheMeta();
-    if (!db) { qualidadeAvisoCarregado = true; return true; }
+    // M14: sem banco NAO marca carregado (senao, quando o banco volta,
+    // a primeira observacao semeia por cima do estado persistido).
+    if (!db) { promessaQualidadeAviso = null; return true; }
     await garantirTabelaConfig();
     const r = await db.query(
       "SELECT valor FROM config WHERE chave = 'qualidadeAvisoNumero'");
@@ -11748,6 +12246,29 @@ function estadoAvisoQualidadePublico() {
     historico: qualidadeAviso.historico.slice(0, 10)
   };
 }
+// M14: claim da mudanca/lembrete no banco antes do push: so quem
+// grava por cima do estado anterior avisa (restart/2 instancias nao
+// repetem o mesmo push). Sem banco, vale a memoria.
+async function reivindicarAvisoQualidade(anteriorSerializado) {
+  const db = bancoCacheMeta();
+  if (!db) return true;
+  try {
+    await garantirTabelaConfig();
+    if (anteriorSerializado == null) {
+      const ins = await db.query(
+        "INSERT INTO config (chave, valor) VALUES ('qualidadeAvisoNumero',$1) ON CONFLICT (chave) DO NOTHING RETURNING chave",
+        [JSON.stringify(qualidadeAviso)]);
+      return ins.rows.length > 0;
+    }
+    const upd = await db.query(
+      "UPDATE config SET valor=$1 WHERE chave='qualidadeAvisoNumero' AND valor=$2 RETURNING chave",
+      [JSON.stringify(qualidadeAviso), anteriorSerializado]);
+    return upd.rows.length > 0;
+  } catch (e) {
+    console.log('qualidade: erro no claim do aviso', e.message);
+    return false;
+  }
+}
 async function pushQualidadeAviso(titulo, corpo) {
   try {
     await enviarPushOperadores({ title: titulo, body: corpo,
@@ -11784,8 +12305,12 @@ async function registrarQualidadeObservada(qualidade, quando) {
         if (qualidade !== 'GREEN' &&
             agora >= (qualidadeAviso.silenciadoAte || 0) &&
             agora - base >= QUALIDADE_LEMBRETE_MS) {
+          const anteriorQ = JSON.stringify(qualidadeAviso);
           qualidadeAviso.ultimoAvisoEm = agora;
-          await persistirQualidadeAviso();
+          if (!(await reivindicarAvisoQualidade(anteriorQ))) {
+            promessaQualidadeAviso = null; qualidadeAvisoCarregado = false;
+            return estadoAvisoQualidadePublico();
+          }
           await pushQualidadeAviso(
             '⚠️ Qualidade do número segue ' + QUALIDADE_NOME[qualidade],
             'Continua segurando o ritmo de disparos e chamadas.');
@@ -11794,6 +12319,7 @@ async function registrarQualidadeObservada(qualidade, quando) {
       }
       if (tsObs < (qualidadeAviso.desde || 0))
         return estadoAvisoQualidadePublico(); // cache velho nao volta atras
+      const anteriorMudancaQ = JSON.stringify(qualidadeAviso);
       const caiu = QUALIDADE_NOTA[qualidade] < QUALIDADE_NOTA[atual];
       const mudanca = { de: atual, para: qualidade, quando: tsObs,
         tipo: caiu ? 'queda' : 'subida' };
@@ -11804,7 +12330,15 @@ async function registrarQualidadeObservada(qualidade, quando) {
         .slice(0, 20);
       qualidadeAviso.ultimoAvisoEm = agora;
       qualidadeAviso.silenciadoAte = 0; // mudanca nova fura o silencio
-      await persistirQualidadeAviso();
+      if (!(await reivindicarAvisoQualidade(anteriorMudancaQ))) {
+        // Outra instancia ja registrou/avisou, ou banco falhou:
+        // nao repete push; rele o estado guardado na proxima.
+        promessaQualidadeAviso = null; qualidadeAvisoCarregado = false;
+        agendarRetryEscrita(() => garantirQualidadeAviso(), 60000,
+          'reler aviso de qualidade',
+          { chave: 'reler-aviso-qualidade', preservarAposRestauracao: true });
+        return estadoAvisoQualidadePublico();
+      }
       await pushQualidadeAviso(
         (caiu ? '⚠️ Qualidade do número caiu pra ' : '✅ Qualidade do número subiu pra ') +
           QUALIDADE_NOME[qualidade],
@@ -12314,8 +12848,9 @@ app.post('/webhook', async (req, res) => {
       if (telClienteEco.length < 10 || telClienteEco.length > 15) continue;
       if (telEmpresaEco && telEmpresaEco === telClienteEco) continue;
       const tsEcoBruto = Number(eco.timestamp) * 1000;
+      // M9: ts futuro capado em agora (nao suprime aguardando por 5min).
       const tsEco = tsEcoBruto > 0
-        ? Math.min(tsEcoBruto, Date.now() + 5 * 60 * 1000) : Date.now();
+        ? Math.min(tsEcoBruto, Date.now()) : Date.now();
       if (eco.type === 'reaction') {
         // Reacao feita pelo app: guarda na mensagem certa como reacao
         // do operador, sem virar bolha nova.
@@ -12381,10 +12916,24 @@ app.post('/webhook', async (req, res) => {
       // com a mensagem do app.
       const conversaEco = pegarConversa(telClienteEco,
         contatoEco && contatoEco.profile && contatoEco.profile.name);
-      conversaEco.mensagens.push({ de: 'eu', texto: String(textoEco || '').slice(0, 8192),
-        tipo: eco.type, midiaId: midiaIdEco, localizacao: localizacaoEco,
-        ts: tsEco, operador: 'App', wamid: eco.id || null,
-        status: 'sent', statusTs: tsEco });
+      // M9: eco sem id (repetido) ou eco de mensagem que o painel ja
+      // registrou (chegou antes do concluir gravar o wamid) nao duplica
+      // bolha: mesmo tipo/texto de saida em janela curta.
+      const textoEcoFinal = String(textoEco || '').slice(0, 8192);
+      const duplicadoEco = conversaEco.mensagens.some(m =>
+        m.de === 'eu' && m.tipo === eco.type &&
+        String(m.texto || '') === textoEcoFinal &&
+        Math.abs((Number(m.ts) || 0) - tsEco) <= (eco.id ? 2 * 60000 : 10000) &&
+        (eco.id ? m.operador !== 'App' : m.operador === 'App'));
+      if (!duplicadoEco) {
+        const msgEco = { de: 'eu', texto: textoEcoFinal,
+          tipo: eco.type, midiaId: midiaIdEco, localizacao: localizacaoEco,
+          ts: tsEco, operador: 'App', wamid: eco.id || null,
+          status: 'sent', statusTs: tsEco };
+        conversaEco.mensagens.push(msgEco);
+        if (eco.id) mensagensPorWamid.set(eco.id,
+          { telefone: telClienteEco, msg: msgEco });
+      }
       // Respondeu pelo app = assumiu a conversa: pausa o robo nela,
       // igual resposta manual pelo painel (eco nao DISPARA o robo).
       try { pausarRoboPorOperador(telClienteEco, 'App'); } catch (e) {}
@@ -12659,6 +13208,7 @@ app.get('/api/conversas', async (req, res) => {
       // reacao/aviso do sistema nao avisam nem silenciam o lote inteiro.
       let qtdClienteNotificavel = 0, ultimaClienteNotificavel = null;
       let ultimoAtendimentoTs = null, ultimoAtendimentoSeq = 0;
+      let ultimoHumanoTs = null, ultimoHumanoSeq = 0;
       const vistoBrutoLista = vistasAguardando.get(c.telefone) || 0;
       const vistoAteTsReal = vistoBrutoLista > agora + 5 * 60 * 1000 ? 0 : vistoBrutoLista;
       const vistoAteSeq = vistasSeqAguardando.get(c.telefone) || 0;
@@ -12701,6 +13251,15 @@ app.get('/api/conversas', async (req, res) => {
             ultimoAtendimentoTs = m.ts;
             ultimoAtendimentoSeq = Number(m.seq) || 0;
           }
+          // B5: parada so sai com operador/App; robo nao tira.
+          if (ehRespostaAtendimento(m) &&
+              categoriaOperadorRelatorio(m.operador) !== 'Robô' &&
+              (ultimoHumanoTs === null || m.ts > ultimoHumanoTs ||
+               (m.ts === ultimoHumanoTs &&
+                (Number(m.seq) || 0) > ultimoHumanoSeq))) {
+            ultimoHumanoTs = m.ts;
+            ultimoHumanoSeq = Number(m.seq) || 0;
+          }
         }
       }
       const fechada = !!(fechadasLista[c.telefone] && fechadasLista[c.telefone].fechada);
@@ -12726,10 +13285,10 @@ app.get('/api/conversas', async (req, res) => {
           { ultimaClienteSeq: ultimaClienteSeq,
             ultimoAtendimentoSeq: ultimoAtendimentoSeq,
             vistoAteSeq: vistoAteSeq }),
-        parada: conversaParadaServidor(ultimaClienteTs, ultimoAtendimentoTs,
+        parada: conversaParadaServidor(ultimaClienteTs, ultimoHumanoTs,
           fechada, arquivada, paradaCfgLista, agora,
           { ultimaClienteSeq: ultimaClienteSeq,
-            ultimoAtendimentoSeq: ultimoAtendimentoSeq }),
+            ultimoAtendimentoSeq: ultimoHumanoSeq }),
         arquivada: arquivada,
         qtdCliente, qtdClienteNotificavel, naoLidas, operador, vistoAteTs,
         vistoAteTsReal: vistoAteTsReal, vistoAteSeq: vistoAteSeq };
@@ -12885,6 +13444,12 @@ async function subirMidia(buffer, tipoMime, nomeArquivo) {
     const erro = new Error(traduzirErroMeta(e.code, e.message || 'erro ao subir o arquivo'));
     erro.codigoMeta = e.code;
     throw erro;
+  }
+  // B8: resposta sem id nao vira envio quebrado depois.
+  if (!dados.id) {
+    const erroSemId = new Error('A Meta não devolveu o código do arquivo enviado. Nenhuma mensagem foi enviada: tenta de novo.');
+    erroSemId.etapaUpload = true;
+    throw erroSemId;
   }
   return dados.id;
 }
@@ -13256,7 +13821,7 @@ function checksumsBackup(backup) {
     .update(',"contagens":').update(JSON.stringify(backup.contagens || {}))
     .update(',"geradoEmTs":').update(JSON.stringify(backup.geradoEmTs || null))
     .update('}').digest('hex');
-  return { checksum: v1, checksumV2: v2 };
+  return { checksum: v1, checksumV2: v2, tamanhoTabelas: tabelasJson.length };
 }
 function checksumBackupV2(backup) {
   return checksumsBackup(backup).checksumV2;
@@ -13352,6 +13917,12 @@ async function gerarBackup(origem) {
     for (const item of lista.rows) {
       const nome = item.table_name;
       if (!nomeSeguroBackup(nome)) continue;
+      // Comp G4: biblioteca_audio e cache rebaixavel, fora do backup
+      // (inchava o arquivo sem proteger dado nenhum).
+      if (nome === 'biblioteca_audio') {
+        avisos.add('biblioteca_audio fora do backup (cache de audio, baixa de novo sozinho)');
+        continue;
+      }
       const cols = await queryLongaBackup(cliente, "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position", [nome]);
       const dados = await queryLongaBackup(cliente, 'SELECT * FROM "' + nome + '"');
       tabelas[nome] = {
@@ -13376,6 +13947,10 @@ async function gerarBackup(origem) {
   const somasGeradas = checksumsBackup(backup);
   backup.checksum = somasGeradas.checksum;
   backup.checksumV2 = somasGeradas.checksumV2;
+  if (somasGeradas.tamanhoTabelas > 150 * 1024 * 1024)
+    backup.avisos.push('⚠️ Backup grande demais (' +
+      Math.round(somasGeradas.tamanhoTabelas / 1048576) +
+      ' MB): acima de 200 MB ele NÃO restaura pela tela. Apaga imagens de respostas rápidas que não usa mais pra diminuir.');
   // Sem revalidar serializando tudo de novo: contagens ja conferem com
   // as linhas lidas na mesma transacao.
   return backup;
@@ -13453,6 +14028,9 @@ app.get('/api/backup', async (req, res) => {
     res.json({ semBanco: false, backups: backups,
       ultimoAutomatico: backups.find(b => b.tipo === 'automatico') || null,
       ultimoDownload: ultimoDownload,
+      avisoTamanho: backups.some(b => b.tamanho > 150 * 1024 * 1024)
+        ? '⚠️ Tem backup guardado acima de 150 MB: acima de 200 MB o arquivo NÃO restaura pela tela. Apaga imagens de respostas rápidas que não usa mais pra diminuir os próximos.'
+        : '',
       avisoExterno: 'O backup automático fica no mesmo banco (Neon). Se o banco for perdido, ele vai junto: só o arquivo baixado e guardado fora do painel protege de verdade.' });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar os backups.') }); }
 });
@@ -13771,6 +14349,7 @@ async function restaurarBackup(backup) {
 // Recarrega TODOS os caches a partir do banco restaurado. Sessao
 // revogada NUNCA volta: a lista atual e mantida e mesclada com a do
 // backup (uniao), nao apagada como antes.
+let ultimaNeutralizacaoRestauracao = { agendadasCanceladas: 0, lembretesVisitaVencidos: 0 };
 async function recarregarCachesAposRestaurar() {
   conversas.clear(); mensagensPorWamid.clear();
   cacheConversas = { ts: 0, json: '', gz: null, etag: '' };
@@ -13813,6 +14392,10 @@ async function recarregarCachesAposRestaurar() {
   promessaTabelaConfig = null; promessaEtiquetasBanco = null;
   promessaEnviosIdempotentes = null; promessaTabelaModelosNovos = null;
   promessaColunasStatus = null; promessaTabelaBackups = null;
+  // Comp M11: ideias/pastas/gastos em memoria nao misturam com o restaurado.
+  try { promessaTabelasIdeias = null; } catch (e) {}
+  try { pastasMemoria.clear(); } catch (e) {}
+  try { gastosMemoria = []; } catch (e) {}
   // Espera de modelo novo restaurada de backup antigo NAO retoma
       // sozinha (pode enviar pra quem nao deve): cancela as pendentes.
       if (banco) {
@@ -13827,6 +14410,27 @@ async function recarregarCachesAposRestaurar() {
             "erro='Envio ficou incerto na restauração do backup. Confere a conversa antes de mandar de novo.', " +
             "atualizado_em=$1 WHERE status='enviando'", [Date.now()]);
         } catch (e) { console.log('backup: erro cancelando esperas de modelo novo', e.message); }
+        // Comp G2: agendada restaurada NAO ressuscita (cancelada/enviada
+        // depois do backup nao volta a sair sozinha) e lembrete de
+        // visita ja vencido nao gera push atrasado.
+        try {
+          const rAg = await banco.query(
+            "UPDATE mensagens_agendadas SET status='cancelada', " +
+            "erro='Cancelada na restauração do backup. Agenda de novo se ainda quiser.', " +
+            "atualizado_em=$1 WHERE status IN ('pendente','enviando')", [Date.now()]);
+          const rVis = await banco.query(
+            'UPDATE visitas_agendadas SET lembrete_enviado_em=$1 ' +
+            'WHERE lembrete_enviado_em IS NULL AND lembrete_em IS NOT NULL AND lembrete_em <= $1',
+            [Date.now()]);
+          ultimaNeutralizacaoRestauracao = {
+            agendadasCanceladas: rAg.rowCount || 0,
+            lembretesVisitaVencidos: rVis.rowCount || 0 };
+          if (rAg.rowCount || rVis.rowCount)
+            console.log('backup: neutralizadas na restauracao:', ultimaNeutralizacaoRestauracao);
+        } catch (e) {
+          if (!e || e.code !== '42P01')
+            console.log('backup: erro neutralizando agendadas/visitas', e.message);
+        }
       }
   const cargaOk = await carregarBanco();
   const resultadosRecarga = await Promise.allSettled([
@@ -14529,6 +15133,10 @@ app.post('/api/backup/restaurar', express.text({ type: 'text/plain', limit: '200
     criadas: resultadoRestauracao.criadas,
     ignoradas: resultadoRestauracao.ignoradas,
     avisos: [...(resultadoRestauracao.avisos || []),
+      ...(ultimaNeutralizacaoRestauracao.agendadasCanceladas
+        ? [ultimaNeutralizacaoRestauracao.agendadasCanceladas + ' mensagem(ns) agendada(s) do backup foram CANCELADAS na restauração (não saem sozinhas). Agenda de novo se ainda quiser.'] : []),
+      ...(ultimaNeutralizacaoRestauracao.lembretesVisitaVencidos
+        ? [ultimaNeutralizacaoRestauracao.lembretesVisitaVencidos + ' lembrete(s) de visita já vencido(s) não vão gerar aviso atrasado.'] : []),
       'Estado atual de segurança preservado: pausa do robô por conversa, robô ligado/desligado e configuração, status das campanhas, quem já recebeu, descadastrados e lista negra atuais vencem o arquivo. Backup antigo não ressuscita campanha, não religa robô, não desbloqueia quem pediu pra sair e não duplica envio/robô já feitos. Campanha que só estava no arquivo ficou pausada pra você conferir.'],
     pushPreservado: true,
     noBancoSemBackup: resultadoRestauracao.noBancoSemBackup,
@@ -14584,6 +15192,40 @@ function ehModeloLimpeza(m) {
   return m.tipo === 'template' || !!m.modeloInfo ||
     texto.startsWith('[modelo:') || texto.startsWith('[campanha:');
 }
+// Auditoria 02/01 (G6): compromisso futuro segura a conversa na
+// limpeza e pula na exclusao em lote: visita futura, mensagem
+// agendada pendente/enviando, modelo novo criando/aguardando/enviando.
+async function compromissosTelefones(telefones) {
+  const mapa = new Map();
+  if (!banco) return mapa;
+  const filtro = Array.isArray(telefones) && telefones.length
+    ? ' AND telefone = ANY($2::text[])' : '';
+  const params = filtro ? [Date.now(), telefones] : [Date.now()];
+  const consultas = [
+    ["SELECT DISTINCT telefone FROM visitas_agendadas WHERE status='agendada' AND quando >= $1" + filtro,
+      'tem visita agendada futura'],
+    ["SELECT DISTINCT telefone FROM mensagens_agendadas WHERE status IN ('pendente','enviando')" +
+      (filtro ? ' AND telefone = ANY($1::text[])' : ''),
+      'tem mensagem agendada pendente'],
+    ["SELECT DISTINCT telefone FROM modelos_novos_fila WHERE status IN ('criando','aguardando','enviando')" +
+      (filtro ? ' AND telefone = ANY($1::text[])' : ''),
+      'tem modelo novo aguardando aprovação/envio']
+  ];
+  for (let i = 0; i < consultas.length; i++) {
+    const [sql, motivo] = consultas[i];
+    try {
+      const r = await banco.query(sql, i === 0 ? params : (filtro ? [telefones] : []));
+      for (const l of r.rows) {
+        const tel = String(l.telefone || '');
+        if (tel && !mapa.has(tel)) mapa.set(tel, motivo);
+      }
+    } catch (e) {
+      if (e && e.code === '42P01') continue;
+      throw e; // fail-closed: nao apaga sem saber
+    }
+  }
+  return mapa;
+}
 async function analisarLimpezaConversas() {
   if (!banco) throw new Error('Sem banco de dados conectado: nao da pra limpar com seguranca.');
   await garantirFichas();
@@ -14631,11 +15273,17 @@ async function analisarLimpezaConversas() {
       conjuntoTelefonesLimpeza(
         "SELECT DISTINCT telefone FROM campanha_destinatarios WHERE status IN ('pendente','enviando','incerto')")
     ]);
-  let arquivadas = {}, fechadas = {};
-  try { arquivadas = await lerItensEstadoConfig('arquivadasConversas', 'arquivadas'); } catch (e) {}
-  try { fechadas = await lerItensEstadoConfig('fechadasConversas', 'fechadas'); } catch (e) {}
+  // G6: arquivadas/fechadas fail-closed (erro = nao limpa).
+  let arquivadas, fechadas;
+  try {
+    arquivadas = await lerItensEstadoConfig('arquivadasConversas', 'arquivadas');
+    fechadas = await lerItensEstadoConfig('fechadasConversas', 'fechadas');
+  } catch (e) {
+    throw new Error('Não consegui ler as conversas arquivadas/fechadas do banco. Não apaguei nada pra não apagar conversa arquivada na mão.');
+  }
+  const compromissos = await compromissosTelefones(null);
   const criterios = { interesse: 0, bloquear: 0, respondeu: 0, etiqueta: 0,
-    pasta: 0, ficha: 0, atendido: 0, duvida: 0,
+    pasta: 0, ficha: 0, compromisso: 0, atendido: 0, duvida: 0,
     detalhe: { manual: 0, arquivadaFechada: 0, campanhaPendente: 0,
       disparoRepetido: 0, nomeSalvoIgnorado: 0 } };
   // Conta pra quantos telefones diferentes cada texto de saida foi.
@@ -14723,6 +15371,7 @@ async function analisarLimpezaConversas() {
     else if (etiquetados.has(tel) || historicoEtiquetas.has(tel)) criterio = 'etiqueta';
     else if (pastas.has(tel)) criterio = 'pasta';
     else if (fichaUtil) criterio = 'ficha';
+    else if (compromissos.has(tel)) criterio = 'compromisso';
     else if (atendido) criterio = 'atendido';
     // Sem prova de disparo, nao apaga: duvida fica (ex.: conversa so
     // com ficha, aviso de sistema ou disparo antigo sem marca).
@@ -14731,7 +15380,7 @@ async function analisarLimpezaConversas() {
     else saem.push(tel);
   }
   return { total: ficam.length + saem.length, ficam: ficam, saem: saem,
-    criterios: criterios };
+    criterios: criterios, geradaEm: Date.now() };
 }
 function previaLimpezaPublica(analise) {
   return { total: analise.total, ficam: analise.ficam.length,
@@ -14807,6 +15456,17 @@ app.post('/api/limpeza-conversas/executar', async (req, res) => {
         const proteger = new Set(responderamAgora.rows.map(l => String(l.telefone)));
         saem = saem.filter(tel => !proteger.has(tel));
       }
+      // M13: atendimento manual posterior a analise tambem protege.
+      const manualAgora = await queryLongaBackup(cliente,
+        "SELECT DISTINCT telefone FROM mensagens WHERE telefone = ANY($1::text[]) AND de = 'eu' AND ts > $2 AND (tipo IS NULL OR tipo <> 'template') AND texto NOT LIKE '[modelo:%' AND texto NOT LIKE '[campanha:%'",
+        [saem, analise.geradaEm || 0]).catch(() => ({ rows: [] }));
+      if (manualAgora.rows.length) {
+        const protegerManual = new Set(manualAgora.rows.map(l => String(l.telefone)));
+        saem = saem.filter(tel => !protegerManual.has(tel));
+      }
+      const compromissosAgora = await compromissosTelefones(saem);
+      if (compromissosAgora.size)
+        saem = saem.filter(tel => !compromissosAgora.has(tel));
       for (let i = 0; i < saem.length; i += 500) {
         const lote = saem.slice(i, i + 500);
         for (const tabela of tabelasApagar) {
@@ -18307,6 +18967,15 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
     }
     const resultados = [];
     let enviadosNovos = 0;
+    // B3: assinatura da sequencia INTEIRA entra em cada bloco: retry
+    // com a mesma chave mas sequencia editada nao mistura versoes.
+    const assinaturaSequenciaRR = require('crypto').createHash('sha256')
+      .update(JSON.stringify(preparados.map(p => [p.tipo,
+        p.textoFinal || '', p.corpoFinal || '', p.cabecalhoFinal || '',
+        p.rodapeFinal || '', p.botoes || [],
+        (p.img && (p.img.sha256 || p.img.id)) || '',
+        p.legendaFinal || ''])))
+      .digest('hex').slice(0, 32);
     for (let i = 0; i < preparados.length; i++) {
       const prep = preparados[i];
       const idLocal = chave + '-' + i;
@@ -18337,7 +19006,7 @@ app.post('/api/respostas-rapidas/enviar', async (req, res) => {
               ? 'botoes|' + prep.cabecalhoFinal + '|' + prep.corpoFinal +
                 '|' + prep.botoes.join('|') + '|' + prep.rodapeFinal
               : 'imagem|' + (prep.img.sha256 || prep.img.id) + '|' +
-                prep.legendaFinal)
+                prep.legendaFinal) + '|seq:' + assinaturaSequenciaRR
           .digest('hex').slice(0, 32);
         let midiaIdEnviada = null;
         const resultado = await chamarMetaUmaVez(telefone, idLocal,
@@ -18553,9 +19222,11 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
     }
     // Nome repetido na fila ou na Meta: no formato novo avisa pra ele
     // mudar (igual Facebook); no antigo, sufixo curto como antes.
+    const idIdempotenteRR = idModeloNovoIdempotente(operador, 'resposta-rapida',
+      corpo.chaveIdempotencia);
     const rNome = await banco.query(
-      'SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1',
-      [nomeModelo]);
+      "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status <> 'recusado' OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
+      [nomeModelo, idIdempotenteRR]);
     const jaNaMeta = (cacheModelos.lista || []).some(m =>
       m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
     if (rNome.rows.length || jaNaMeta) {
@@ -18566,20 +19237,46 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
     }
     const componentes = componentesModeloNovo(validado,
       midiaRef ? midiaRef.handle : '');
-    const id = 'mn' + Date.now().toString(36) +
-      require('crypto').randomBytes(4).toString('hex');
+    const id = idIdempotenteRR || ('mn' + Date.now().toString(36) +
+      require('crypto').randomBytes(4).toString('hex'));
     const agora = Date.now();
-    await banco.query(
+    const inseridoRR = await banco.query(
       'INSERT INTO modelos_novos_fila (id, telefone, nome_modelo, categoria, ' +
       'texto, variaveis, status, operador, criado_em, atualizado_em, ' +
       'proxima_conferencia, tentativas, origem, componentes, ' +
       'resposta_rapida_id, midia_exemplo_id) ' +
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13,$14)',
+      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,0,$11,$12,$13,$14) ' +
+      'ON CONFLICT (id) DO NOTHING RETURNING id',
       [id, '', nomeModelo, validado.categoria, validado.texto,
        JSON.stringify(validado.variaveis), 'criando', operador, agora,
        agora + 60 * 1000, 'resposta-rapida',
        JSON.stringify(componentes), String(resposta.id),
        midiaRef ? midiaRef.id : null]);
+    if (!inseridoRR.rows.length) {
+      const existenteRR = await buscarModeloNovoPorId(id);
+      if (!modeloNovoMesmoConteudo(existenteRR, '', validado, componentes,
+          validado.nomeModelo || null) ||
+          String(existenteRR.resposta_rapida_id || '') !== String(resposta.id))
+        return res.status(409).json({ erro: 'Essa chave de aprovação já foi usada para outro modelo. Não criei nada de novo: fecha e abre o editor pra aprovar com chave nova.' });
+      if (existenteRR && existenteRR.status === 'criando')
+        conferirModelosNovos(id).catch(() => {});
+      return res.json({ ok: true, duplicado: true,
+        item: itemModeloNovoPublico(existenteRR),
+        aviso: 'Esse modelo já tinha sido mandado pra Meta (toque duplicado ou resposta perdida). Não criei outro na biblioteca.' });
+    }
+    if (!idIdempotenteRR) {
+      const gemeoRR = await banco.query(
+        "SELECT * FROM modelos_novos_fila WHERE origem='resposta-rapida' AND resposta_rapida_id=$1 AND categoria=$2 AND texto=$3 AND variaveis=$4 AND status IN ('criando','aguardando') AND id <> $5 ORDER BY criado_em DESC LIMIT 1",
+        [String(resposta.id), validado.categoria, validado.texto,
+         JSON.stringify(validado.variaveis), id]);
+      if (gemeoRR.rows.length) {
+        await banco.query('DELETE FROM modelos_novos_fila WHERE id=$1', [id])
+          .catch(() => {});
+        return res.json({ ok: true, duplicado: true,
+          item: itemModeloNovoPublico(gemeoRR.rows[0]),
+          aviso: 'Já tinha uma espera igual dessa resposta rápida (toque duplicado). Não criei outro modelo.' });
+      }
+    }
     try {
       const dados = await criarModeloNaMeta(nomeModelo, validado.categoria,
         validado.texto, validado.tokens, validado.variaveis, componentes);
@@ -18592,6 +19289,17 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
       if (statusMeta === 'APPROVED')
         conferirModelosNovos(id).catch(() => {});
     } catch (e) {
+      if (erroCriacaoModeloIncerto(e)) {
+        await atualizarModeloNovoFila(id, { status: 'criando',
+          proxima_conferencia: Date.now() + 30 * 1000,
+          erro: 'A conexão com a Meta caiu criando o modelo. Vou conferir pelo nome se ele foi criado; não aprova de novo pra não duplicar.' })
+          .catch(() => {});
+        conferirModelosNovos(id).catch(() => {});
+        const rIncRR = await buscarModeloNovoPorId(id);
+        return res.json({ ok: true, incerto: true,
+          item: itemModeloNovoPublico(rIncRR),
+          aviso: 'A conexão com a Meta caiu criando o modelo "' + nomeModelo + '". Não criei outro: vou conferir pelo nome.' });
+      }
       await atualizarModeloNovoFila(id, { status: 'recusado',
         erro: String(e.message || 'A Meta recusou a criação do modelo.')
           .slice(0, 500) }).catch(() => {});
@@ -18633,8 +19341,15 @@ async function listarVisitasTelefone(tel) {
       .sort((a, b) => (b.quando || 0) - (a.quando || 0)).slice(0, 20)
       .map(visitaPublica);
   await garantirTabelasMelhorias();
-  const r = await banco.query('SELECT * FROM visitas_agendadas WHERE telefone = $1 ORDER BY quando DESC LIMIT 20', [tel]);
-  return r.rows.map(visitaPublica);
+  const rFut = await banco.query(
+    "SELECT * FROM visitas_agendadas WHERE telefone = $1 AND status='agendada' AND quando >= $2 ORDER BY quando ASC",
+    [tel, Date.now() - 86400000]);
+  const rRec = await banco.query(
+    'SELECT * FROM visitas_agendadas WHERE telefone = $1 ORDER BY quando DESC LIMIT 20', [tel]);
+  const vistosVis = new Set();
+  return [...rFut.rows, ...rRec.rows]
+    .filter(l => { if (vistosVis.has(l.id)) return false; vistosVis.add(l.id); return true; })
+    .map(visitaPublica);
 }
 async function listarVisitasProximas(agora) {
   const ts = agora || Date.now();
@@ -18699,17 +19414,25 @@ async function verificarLembretesVisita(agora) {
     for (const linha of pendentes) {
       const quando = Number(linha.quando) || 0;
       const velha = quando < ts - 2 * 3600000;
+      // M12: claim atomico no banco (duas instancias nao duplicam push).
+      if (banco) {
+        const claimVis = await banco.query(
+          'UPDATE visitas_agendadas SET lembrete_enviado_em=$2, atualizado_em=$2 ' +
+          'WHERE id=$1 AND lembrete_enviado_em IS NULL RETURNING id',
+          [linha.id, ts]);
+        if (!claimVis.rows.length) continue;
+      }
       linha.lembrete_enviado_em = ts;
       linha.atualizado_em = ts;
-      await gravarVisita(linha);
+      if (!banco) await gravarVisita(linha);
       if (velha) continue;
-      avisadas++;
       const nome = linha.nome || linha.telefone;
       const hora = new Date(quando).toLocaleString('pt-BR', {
         timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
         hour: '2-digit', minute: '2-digit' });
+      let enviadosPush = 0;
       try {
-        await enviarPushOperadores({
+        const rPush = await enviarPushOperadores({
           title: '📅 Visita em breve',
           body: nome + ' — visita ' + hora +
             (linha.anotacoes ? ' · ' + String(linha.anotacoes).slice(0, 80) : ''),
@@ -18717,7 +19440,18 @@ async function verificarLembretesVisita(agora) {
           telefone: linha.telefone,
           url: '/?tel=' + encodeURIComponent(linha.telefone)
         }, 'Guaraci Mariano');
+        enviadosPush = (rPush && rPush.enviados) || 0;
       } catch (e) { console.log('visita: erro no push do lembrete', e.message); }
+      if (enviadosPush > 0) avisadas++;
+      else {
+        // M12: push nao saiu (sem inscricao/falha): limpa o claim pra
+        // tentar no proximo ciclo, ate a visita ficar velha (2h).
+        linha.lembrete_enviado_em = null;
+        if (banco) await banco.query(
+          'UPDATE visitas_agendadas SET lembrete_enviado_em=NULL WHERE id=$1 AND lembrete_enviado_em=$2',
+          [linha.id, ts]).catch(() => {});
+        else await gravarVisita(linha).catch(() => {});
+      }
     }
     return avisadas;
   });
@@ -18898,10 +19632,29 @@ function ultimaClienteConversacionalTs235(tel) {
 }
 function janela24h235(tel, agora) {
   const ts = agora || Date.now();
-  const ultima = ultimaClienteConversacionalTs235(tel);
+  let ultima = ultimaClienteConversacionalTs235(tel);
+  // M10: ts futuro (cap +5min do webhook) nao estica a janela.
+  if (ultima && ultima > ts) ultima = ts;
   const fechaEm = ultima ? ultima + 24 * 3600000 : null;
   return { aberta: !!fechaEm && fechaEm > ts, ultimaClienteTs: ultima,
     fechaEm: fechaEm };
+}
+async function janela24hBanco235(tel, agora) {
+  const ts = agora || Date.now();
+  const memoria = janela24h235(tel, ts);
+  if (memoria.aberta || !banco) return memoria;
+  try {
+    const r = await banco.query(
+      "SELECT MAX(ts) AS ultima FROM mensagens WHERE telefone=$1 AND de='cliente' AND (tipo IS NULL OR tipo NOT IN ('system','request_welcome'))",
+      [String(tel)]);
+    let ultima = r.rows.length && r.rows[0].ultima ? Number(r.rows[0].ultima) : null;
+    if (ultima && ultima > ts) ultima = ts;
+    if (ultima && (!memoria.ultimaClienteTs || ultima > memoria.ultimaClienteTs)) {
+      const fechaEm = ultima + 24 * 3600000;
+      return { aberta: fechaEm > ts, ultimaClienteTs: ultima, fechaEm: fechaEm };
+    }
+  } catch (e) { console.log('janela24h: erro consultando banco', e.message); }
+  return memoria;
 }
 function nomeCliente235(tel) {
   const ficha = fichasContatos.get(String(tel));
@@ -18979,8 +19732,16 @@ async function montarAgenda235(diasPedido, agora) {
   }
   return { ok: true, semBanco: !banco, hoje: hoje, amanha: amanha,
     dias: dias, geradoEm: ts, grupos: grupos,
+    truncado: visitas.length >= 500,
+    avisoTruncado: visitas.length >= 500
+      ? 'Agenda muito cheia: mostrando as 500 visitas mais antigas do período; pode ter visita fora da lista.'
+      : '',
     totais: { atrasadas: grupos.atrasadas.length,
-      hoje: grupos.hoje.length, amanha: grupos.amanha.length,
+      hoje: grupos.hoje.length,
+      hojeAgendadas: grupos.hoje.filter(v => v.status === 'agendada').length,
+      hojeFeitas: grupos.hoje.filter(v => v.status === 'feita').length,
+      hojeCanceladas: grupos.hoje.filter(v => v.status === 'cancelada').length,
+      amanha: grupos.amanha.length,
       proximos: grupos.proximos.length } };
 }
 app.get('/api/agenda', async (req, res) => {
@@ -19015,7 +19776,7 @@ async function gravarAgendada235(linha) {
      linha.atualizado_em, linha.enviado_em || null]);
   return r.rows[0] || linha;
 }
-async function atualizarStatusAgendada235(id, status, erro, agora) {
+async function atualizarStatusAgendada235(id, status, erro, agora, statusEsperado) {
   const ts = agora || Date.now();
   if (!banco) {
     const linha = mensagensAgendadasMemoria.get(id);
@@ -19026,10 +19787,12 @@ async function atualizarStatusAgendada235(id, status, erro, agora) {
     return linha;
   }
   await garantirTabelasMelhorias();
-  const r = await banco.query(
-    'UPDATE mensagens_agendadas SET status=$2, erro=$3, atualizado_em=$4, ' +
+  const paramsUpdAg = [id, status, erro || null, ts];
+  let sqlUpdAg = 'UPDATE mensagens_agendadas SET status=$2, erro=$3, atualizado_em=$4, ' +
     'enviado_em = CASE WHEN $2 = \'enviada\' THEN $4 ELSE enviado_em END ' +
-    'WHERE id=$1 RETURNING *', [id, status, erro || null, ts]);
+    'WHERE id=$1';
+  if (statusEsperado) { sqlUpdAg += ' AND status=$5'; paramsUpdAg.push(statusEsperado); }
+  const r = await banco.query(sqlUpdAg + ' RETURNING *', paramsUpdAg);
   return r.rows[0] || null;
 }
 async function listarAgendadasTelefone235(tel) {
@@ -19041,10 +19804,14 @@ async function listarAgendadasTelefone235(tel) {
       .sort((a, b) => (a.quando || 0) - (b.quando || 0));
   } else {
     await garantirTabelasMelhorias();
-    const r = await banco.query(
-      'SELECT * FROM mensagens_agendadas WHERE telefone = $1 ' +
-      'ORDER BY quando ASC LIMIT 100', [tel]);
-    linhas = r.rows;
+    // B7: pendentes sempre (historico antigo nao empurra a nova pra fora).
+    const rPend = await banco.query(
+      "SELECT * FROM mensagens_agendadas WHERE telefone = $1 AND status IN ('pendente','enviando') ORDER BY quando ASC",
+      [tel]);
+    const rRec = await banco.query(
+      "SELECT * FROM mensagens_agendadas WHERE telefone = $1 AND status NOT IN ('pendente','enviando') AND atualizado_em >= $2 ORDER BY atualizado_em DESC LIMIT 10",
+      [tel, limiteRecentes]);
+    linhas = [...rPend.rows, ...rRec.rows];
   }
   const pendentes = [], recentes = [];
   for (const l of linhas) {
@@ -19098,19 +19865,61 @@ app.post('/api/mensagens-agendadas', async (req, res) => {
     return res.status(400).json({ erro: 'Data longe demais pra mensagem agendada (máximo 30 dias). Confere o dia e o mês.' });
   // Janela ja fechada ao agendar: recusa claro (mensagem comum nao
   // sairia; pra esse cliente e modelo aprovado).
-  const janela = janela24h235(tel, agora);
+  const janela = await janela24hBanco235(tel, agora);
   if (!janela.aberta)
     return res.status(400).json({ erro: 'A janela de 24h desse cliente já fechou, então mensagem comum agendada não sairia. Pra ele, usa um modelo aprovado.' });
   try {
     const pendentes = (await listarAgendadasTelefone235(tel)).pendentes;
-    if (pendentes.length >= 20)
+    // G8: chave do cliente -> id deterministico; sem chave, duplicata
+    // exata pendente devolve a existente (duplo toque nao agenda 2x).
+    const chaveAg = String(corpo.chaveIdempotencia || '').trim();
+    const idAg = /^[A-Za-z0-9_-]{8,128}$/.test(chaveAg)
+      ? 'ag_' + require('crypto').createHash('sha256')
+          .update(operador + '|' + chaveAg).digest('hex').slice(0, 32)
+      : null;
+    const gemea = pendentes.find(p => p.telefone === tel &&
+      Number(p.quando) === Math.round(quando) && p.texto === texto.trim());
+    if (!idAg && gemea) {
+      const listaGemea = await listarAgendadasTelefone235(tel);
+      return res.json({ ok: true, duplicada: true, semBanco: !banco,
+        agendada: gemea, pendentes: listaGemea.pendentes,
+        recentes: listaGemea.recentes, janela: janela,
+        avisoJanela: 'Já tinha essa mesma mensagem agendada pra esse horário (toque duplicado). Não agendei outra.' });
+    }
+    if (pendentes.length >= 20 && !(idAg && pendentes.some(p => p.id === idAg)))
       return res.status(400).json({ erro: 'Já tem 20 mensagens agendadas esperando pra esse cliente. Cancela alguma antes de agendar outra.' });
-    const linha = { id: novoIdMelhorias('ag_'), telefone: tel,
+    const linha = { id: idAg || novoIdMelhorias('ag_'), telefone: tel,
       nome: nomeCliente235(tel), texto: texto.trim(),
       quando: Math.round(quando), status: 'pendente', erro: '',
       criado_em: agora, criado_por: operador, atualizado_em: agora,
       enviado_em: null };
-    const salva = await gravarAgendada235(linha);
+    let salva;
+    if (banco && idAg) {
+      await garantirTabelasMelhorias();
+      const insAg = await banco.query(
+        'INSERT INTO mensagens_agendadas (id,telefone,nome,texto,quando,status,erro,criado_em,criado_por,atualizado_em,enviado_em) ' +
+        "VALUES ($1,$2,$3,$4,$5,'pendente',NULL,$6,$7,$6,NULL) ON CONFLICT (id) DO NOTHING RETURNING *",
+        [linha.id, linha.telefone, linha.nome, linha.texto, linha.quando,
+         linha.criado_em, linha.criado_por]);
+      if (insAg.rows.length) salva = insAg.rows[0];
+      else {
+        const rExist = await banco.query(
+          'SELECT * FROM mensagens_agendadas WHERE id=$1', [linha.id]);
+        const existenteAg = rExist.rows[0];
+        if (!existenteAg || String(existenteAg.telefone) !== tel ||
+            Number(existenteAg.quando) !== linha.quando ||
+            String(existenteAg.texto || '') !== linha.texto)
+          return res.status(409).json({ erro: 'Essa chave de agendamento já foi usada para outra mensagem. Não agendei nada: fecha e abre o agendar pra gerar chave nova.' });
+        salva = existenteAg;
+      }
+    } else if (!banco && idAg && mensagensAgendadasMemoria.has(idAg)) {
+      const existenteAg = mensagensAgendadasMemoria.get(idAg);
+      if (String(existenteAg.telefone) !== tel ||
+          Number(existenteAg.quando) !== linha.quando ||
+          String(existenteAg.texto || '') !== linha.texto)
+        return res.status(409).json({ erro: 'Essa chave de agendamento já foi usada para outra mensagem. Não agendei nada.' });
+      salva = existenteAg;
+    } else salva = await gravarAgendada235(linha);
     const lista = await listarAgendadasTelefone235(tel);
     res.json({ ok: true, semBanco: !banco,
       agendada: agendadaPublica235(salva),
@@ -19181,14 +19990,14 @@ async function reivindicarAgendada235(id, agora) {
 }
 async function enviarAgendada235(linha, agora) {
   const tel = String(linha.telefone);
-  const janela = janela24h235(tel, agora);
+  const janela = await janela24hBanco235(tel, agora);
   if (!janela.aberta) {
     const aviso = '⚠️ Mensagem agendada NÃO enviada: a janela de 24h do ' +
       'cliente fechou antes do horário marcado (' +
       horaSaoPaulo235(linha.quando) + '). Pra falar com ele agora, ' +
       'usa um modelo aprovado. Texto que não saiu: "' +
       String(linha.texto || '').slice(0, 300) + '"';
-    await atualizarStatusAgendada235(linha.id, 'janela_fechada', aviso, agora);
+    await atualizarStatusAgendada235(linha.id, 'janela_fechada', aviso, agora, 'enviando');
     registrarAvisoAgendada235(tel, aviso, agora);
     return 'janela_fechada';
   }
@@ -19219,7 +20028,7 @@ async function enviarAgendada235(linha, agora) {
       status: 'sent', erroStatus: null, statusTs: Date.now(),
       idLocal: idLocal });
     pausarRoboPorOperador(tel, linha.criado_por || 'Guaraci Mariano');
-    await atualizarStatusAgendada235(linha.id, 'enviada', '', Date.now());
+    await atualizarStatusAgendada235(linha.id, 'enviada', '', Date.now(), 'enviando');
     return 'enviada';
   } catch (e) {
     // Falha (clara ou ambigua): registra e NUNCA reenvia sozinho.
@@ -19228,7 +20037,7 @@ async function enviarAgendada235(linha, agora) {
       operador: linha.criado_por || 'Guaraci Mariano', wamid: null,
       status: 'failed', erroStatus: erroTxt, statusTs: Date.now(),
       idLocal: idLocal });
-    await atualizarStatusAgendada235(linha.id, 'falhou', erroTxt, Date.now());
+    await atualizarStatusAgendada235(linha.id, 'falhou', erroTxt, Date.now(), 'enviando');
     return 'falhou';
   }
 }
@@ -19290,9 +20099,10 @@ async function processarMensagensAgendadas235(agoraPedido) {
       let processadas = 0;
       const desfechos = {};
       for (const vencida of vencidas) {
-        const reivindicada = await reivindicarAgendada235(vencida.id, agora);
+        // M16: relogio do claim e o de AGORA, nao o do inicio do lote.
+        const reivindicada = await reivindicarAgendada235(vencida.id, Date.now());
         if (!reivindicada) continue; // outra instancia/cancelamento venceu
-        const desfecho = await enviarAgendada235(reivindicada, agora);
+        const desfecho = await enviarAgendada235(reivindicada, Date.now());
         desfechos[desfecho] = (desfechos[desfecho] || 0) + 1;
         processadas++;
       }
@@ -19316,9 +20126,10 @@ async function montarResumoDia235(agoraPedido) {
   await garantirFichas().catch(() => {});
   const paradaCfg = await lerParadaConfig()
     .catch(() => ({ ligado: true, horas: 4 }));
+  let resumoParcial = false;
   const [fechadasMapa, arquivadasMapa] = await Promise.all([
-    mapaFechadasRelatorio().catch(() => ({})),
-    mapaArquivadasRelatorio().catch(() => ({}))]);
+    mapaFechadasRelatorio().catch(() => { resumoParcial = true; return {}; }),
+    mapaArquivadasRelatorio().catch(() => { resumoParcial = true; return {}; })]);
   let clientesHoje = 0, recebidasHoje = 0, enviadasHoje = 0;
   let aguardando = 0, paradas = 0;
   for (const c of conversas.values()) {
@@ -19368,15 +20179,31 @@ async function montarResumoDia235(agoraPedido) {
           ultimoAtendimentoSeq: ultimoAtendimentoSeq }))
       paradas++;
   }
-  const visitas = await listarVisitasAgenda235(inicioHoje, inicioDepois)
-    .catch(() => []);
   let visitasHoje = 0, visitasAmanha = 0, visitasFeitasHoje = 0;
-  for (const v of visitas) {
-    if (v.quando >= inicioHoje && v.quando < inicioAmanha) {
-      if (v.status === 'agendada') visitasHoje++;
-      if (v.status === 'feita') visitasFeitasHoje++;
-    } else if (v.quando >= inicioAmanha && v.quando < inicioDepois &&
-        v.status === 'agendada') visitasAmanha++;
+  if (banco) {
+    // M15: COUNT no banco (LIMIT 500 da agenda truncava a contagem).
+    try {
+      await garantirTabelasMelhorias();
+      const rVisResumo = await banco.query(
+        "SELECT COUNT(*) FILTER (WHERE quando >= $1 AND quando < $2 AND status='agendada') AS hoje, " +
+        "COUNT(*) FILTER (WHERE quando >= $1 AND quando < $2 AND status='feita') AS feitas, " +
+        "COUNT(*) FILTER (WHERE quando >= $2 AND quando < $3 AND status='agendada') AS amanha " +
+        'FROM visitas_agendadas', [inicioHoje, inicioAmanha, inicioDepois]);
+      const lv = rVisResumo.rows[0] || {};
+      visitasHoje = Number(lv.hoje) || 0;
+      visitasFeitasHoje = Number(lv.feitas) || 0;
+      visitasAmanha = Number(lv.amanha) || 0;
+    } catch (e) { resumoParcial = true; }
+  } else {
+    const visitas = await listarVisitasAgenda235(inicioHoje, inicioDepois)
+      .catch(() => []);
+    for (const v of visitas) {
+      if (v.quando >= inicioHoje && v.quando < inicioAmanha) {
+        if (v.status === 'agendada') visitasHoje++;
+        if (v.status === 'feita') visitasFeitasHoje++;
+      } else if (v.quando >= inicioAmanha && v.quando < inicioDepois &&
+          v.status === 'agendada') visitasAmanha++;
+    }
   }
   let pastasIniciadasHoje = 0, pastasAprovadasHoje = 0,
     pastasReprovadasHoje = 0, pastasSemBanco = !banco;
@@ -19406,7 +20233,8 @@ async function montarResumoDia235(agoraPedido) {
       agendadasPendentes = Number(r.rows[0] && r.rows[0].total) || 0;
     }
   } catch (e) { console.log('resumo: erro contando agendadas', e.message); }
-  return { ok: true, semBanco: !banco, hoje: hoje, geradoEm: agora,
+  return { ok: true, semBanco: !banco, parcial: resumoParcial,
+    hoje: hoje, geradoEm: agora,
     clientesHoje: clientesHoje, recebidasHoje: recebidasHoje,
     enviadasHoje: enviadasHoje, aguardando: aguardando,
     paradas: paradas, paradaHoras: paradaCfg.horas,
@@ -19423,7 +20251,7 @@ async function montarResumoDia235(agoraPedido) {
       aguardando: 'Aguardando = cliente falou, você ainda não abriu nem respondeu (mesma conta do botão Aguardando). Fechada/arquivada fora.',
       paradas: 'Paradas = cliente esperando retorno há ' + paradaCfg.horas +
         'h ou mais, mesmo já aberta (mesma conta do botão Paradas). Fechada/arquivada fora.',
-      enviadas: 'Enviadas hoje = mensagens suas (inclui robô e campanha), sem contar as que falharam.' } };
+      enviadas: 'Enviadas hoje = mensagens suas (inclui robô, campanha e eco do app; envio incerto conta como enviado), sem contar as que falharam.' } };
 }
 app.get('/api/resumo-dia', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
@@ -19769,11 +20597,11 @@ const SCRIPT_MELHORIAS_234 = `<script>
     /* Ja leve e legivel: guarda o original (PNG de planta com
        transparencia/linha fina nao vira JPEG a toa). */
     if ((tipo === 'image/jpeg' || tipo === 'image/png') &&
-        arquivo.size <= 1200 * 1024 && maior <= 2400) {
+        arquivo.size <= 600 * 1024 && maior <= 2000) {
       if (bitmap.close) bitmap.close();
       return { blob: arquivo, mime: tipo, nome: arquivo.name || '' };
     }
-    var tentativas = [[1920, 0.87], [1600, 0.8], [1280, 0.72]];
+    var tentativas = [[1600, 0.82], [1280, 0.75], [1024, 0.68]];
     for (var t = 0; t < tentativas.length; t++) {
       var teto = tentativas[t][0];
       var escala = Math.min(1, teto / maior);
@@ -19785,7 +20613,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       var blob = await blobParaJpegRR(canvas, tentativas[t][1]);
-      if (blob && blob.size <= LIMITE) {
+      if (blob && blob.size <= LIMITE &&
+          (blob.size <= 700 * 1024 || t === tentativas.length - 1)) {
         if (bitmap.close) bitmap.close();
         var base = String(arquivo.name || 'imagem')
           .replace(/\.[^.]*$/, '');
@@ -19941,6 +20770,12 @@ const SCRIPT_MELHORIAS_234 = `<script>
         apagar.title = 'Apagar bloco';
         apagar.setAttribute('aria-label', 'Apagar bloco ' + (i + 1));
         apagar.onclick = function() {
+          var temConteudoBloco = !!((b.texto || '').trim() ||
+            (b.legenda || '').trim() || b.imagemId ||
+            (b.botoes || []).some(function(t) { return (t || '').trim(); }));
+          if (temConteudoBloco &&
+              !confirm('Apagar esse bloco com conteúdo? Não tem desfazer.'))
+            return;
           blocos.splice(i, 1);
           if (!blocos.length) blocos = [{ tipo: 'texto', texto: '' }];
           desenhar();
@@ -20130,6 +20965,10 @@ const SCRIPT_MELHORIAS_234 = `<script>
         if (!blocos.length) blocos = [{ tipo: 'texto', texto: '' }];
         desenhar();
       },
+      foto: function() {
+        return JSON.stringify({ blocos: blocos,
+          cab: cabecalhoSequencia, rod: rodapeSequencia });
+      },
       getCabecalhoRodapeSequencia: function() {
         var cab = String(cabecalhoSequencia || '').trim();
         var rod = String(rodapeSequencia || '').trim();
@@ -20315,6 +21154,14 @@ const SCRIPT_MELHORIAS_234 = `<script>
       try {
         var dados = editor.dados();
         dados.respostaId = r.id;
+        var conteudoChaveRR = JSON.stringify(dados);
+        if (!btnEnviar.dataset.chaveModelo || btnEnviar.dataset.chaveConteudo !== conteudoChaveRR) {
+          btnEnviar.dataset.chaveModelo = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : 'chave-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+          btnEnviar.dataset.chaveConteudo = conteudoChaveRR;
+        }
+        dados.chaveIdempotencia = btnEnviar.dataset.chaveModelo;
         var d = await post234('/api/respostas-rapidas/modelo', dados);
         fb.textContent = '✅ ' + (d.aviso || 'Modelo mandado pra Meta.');
         fb.className = 'fichaFeedback';
@@ -20360,7 +21207,8 @@ const SCRIPT_MELHORIAS_234 = `<script>
         aprovado: '✅ aprovado — já está na lista de modelos',
         recusado: '❌ recusado pela Meta',
         cancelado: 'cancelado', enviado: '✅ aprovado e enviado',
-        'erro-envio': '⚠️ erro no envio', incerto: '⚠️ envio incerto' };
+        'erro-envio': '⚠️ erro no envio', incerto: '⚠️ envio incerto',
+        expirado: '⏰ expirado sem enviar', erro: '⚠️ erro ao conferir' };
       caixa.innerHTML = modelos.map(function(m) {
         var trocou = m.categoriaMeta && m.categoria &&
           m.categoriaMeta !== m.categoria;
@@ -20562,7 +21410,19 @@ const SCRIPT_MELHORIAS_234 = `<script>
     fb.className = 'fichaFeedback' + (msg ? ' erro' : '');
   });
   var rrEditandoId = '';
+  var rrFotoInicial = null;
+  function rrSujo() {
+    var form = document.getElementById('formRespostaRapida');
+    if (!form || form.style.display === 'none' || rrFotoInicial == null)
+      return false;
+    return (document.getElementById('rrTitulo').value + '|' +
+      editorRRModal.foto()) !== rrFotoInicial;
+  }
   function fecharModalRespostas() {
+    if (rrSujo() && !confirm(
+        'Você editou a resposta rápida e não salvou. Fechar e perder as mudanças?'))
+      return;
+    rrFotoInicial = null;
     modalRR.style.display = 'none';
     esconderPreviaRR();
     esconderModeloRR();
@@ -20576,7 +21436,9 @@ const SCRIPT_MELHORIAS_234 = `<script>
       resposta ? blocosDaResposta(resposta) : null, resposta);
     document.getElementById('rrFeedback').textContent = '';
     document.getElementById('formRespostaRapida').style.display = '';
-    document.getElementById('rrTitulo').focus();
+    rrFotoInicial = document.getElementById('rrTitulo').value + '|' +
+      editorRRModal.foto();
+    if(!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches))document.getElementById('rrTitulo').focus();
   }
   function desenharRespostasRapidas() {
     var caixa = document.getElementById('listaRespostasRapidas');
@@ -20644,6 +21506,10 @@ const SCRIPT_MELHORIAS_234 = `<script>
     mostrarFormRR(null);
   };
   document.getElementById('btnCancelarRR').onclick = function() {
+    if (rrSujo() && !confirm(
+        'Você editou a resposta rápida e não salvou. Cancelar e perder as mudanças?'))
+      return;
+    rrFotoInicial = null;
     document.getElementById('formRespostaRapida').style.display = 'none';
     rrEditandoId = '';
   };
@@ -20660,6 +21526,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
         rodapeSequencia: cabRodModal.rodapeSequencia,
         blocos: editorRRModal.getBlocos() });
       respostasRapidas = d.respostas || respostasRapidas;
+      rrFotoInicial = null;
       document.getElementById('formRespostaRapida').style.display = 'none';
       rrEditandoId = '';
       desenharRespostasRapidas();
@@ -20914,7 +21781,7 @@ const SCRIPT_MELHORIAS_234 = `<script>
           'Salvar remarcação';
         document.getElementById('btnCancelarEdicaoVisita')
           .style.display = '';
-        document.getElementById('visitaQuando').focus();
+        if(!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches))document.getElementById('visitaQuando').focus();
         return;
       }
       var status = feita ? 'feita' : cancelar ? 'cancelada' : 'agendada';
@@ -21740,7 +22607,7 @@ const SCRIPT_MELHORIAS_235 = `<script>
     avisoJanelaAgendar235();
     atualizarPreviaAgendada235();
     modalAgendar.style.display = 'flex';
-    document.getElementById('agendarTexto235').focus();
+    if(!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches))document.getElementById('agendarTexto235').focus();
   };
   document.getElementById('btnConfirmarAgendar235').onclick =
     async function() {
@@ -21763,8 +22630,17 @@ const SCRIPT_MELHORIAS_235 = `<script>
       var btn = document.getElementById('btnConfirmarAgendar235');
       btn.disabled = true;
       try {
+        var conteudoChaveAg = tel + '|' + quando + '|' + texto;
+        if (!btn.dataset.chaveAgendada || btn.dataset.chaveConteudo !== conteudoChaveAg) {
+          btn.dataset.chaveAgendada = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : 'chave-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+          btn.dataset.chaveConteudo = conteudoChaveAg;
+        }
         var d = await post235('/api/mensagens-agendadas',
-          { telefone: tel, texto: texto, quando: quando });
+          { telefone: tel, texto: texto, quando: quando,
+            chaveIdempotencia: btn.dataset.chaveAgendada });
+        btn.dataset.chaveAgendada = ''; btn.dataset.chaveConteudo = '';
         agendadasAtual235 = { pendentes: d.pendentes || [],
           recentes: d.recentes || [] };
         telAgendadas235 = tel;
@@ -21836,11 +22712,40 @@ const SCRIPT_MELHORIAS_235 = `<script>
         'Confere o número do cliente na ficha.');
       return;
     }
-    var janela = window.open(link, '_blank', 'noopener');
-    if (!janela) {
-      avisar235('⚠️ O navegador barrou a abertura do WhatsApp. ' +
-        'Libera pop-up pra este site e toca de novo.');
-    }
+    // G3: lista negra/descadastro nao e furado calado pelo app:
+    // confere e exige confirmacao nomeando o bloqueio.
+    var abrir = function() {
+      var janela = window.open(link, '_blank', 'noopener');
+      if (!janela) {
+        avisar235('⚠️ O navegador barrou a abertura do WhatsApp. ' +
+          'Libera pop-up pra este site e toca de novo.');
+      }
+    };
+    fetch('/api/bloqueio-contato?telefone=' + encodeURIComponent(tel))
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (d && (d.listaNegra || d.optout)) {
+          var qual = d.listaNegra && d.optout
+            ? 'está na LISTA NEGRA e DESCADASTRADO (pediu para não receber)'
+            : d.listaNegra
+              ? 'está na LISTA NEGRA (pediu para não receber)'
+              : 'está DESCADASTRADO (pediu para não receber marketing)';
+          if (window.confirm('⚠️ Esse cliente ' + qual + '.\\n\\n' +
+              'Chamar pelo app fura esse bloqueio. Quer abrir o WhatsApp mesmo assim?'))
+            abrir();
+          return;
+        }
+        if (!d || !d.conferido) {
+          if (window.confirm('Não consegui conferir lista negra/descadastro agora.\\n\\nQuer abrir o WhatsApp mesmo assim?'))
+            abrir();
+          return;
+        }
+        abrir();
+      })
+      .catch(function() {
+        if (window.confirm('Não consegui conferir lista negra/descadastro agora.\\n\\nQuer abrir o WhatsApp mesmo assim?'))
+          abrir();
+      });
   };
   var linhaModeloChamar = document.getElementById('linhaModelo');
   if (linhaModeloChamar &&
@@ -21997,6 +22902,7 @@ button{padding:10px 16px;border:0;border-radius:8px;background:#dc2626;color:#ff
 .caixaVariaveisModelo .tituloVariaveis{font-weight:700;font-size:13px;color:#b91c1c;margin-bottom:8px;overflow-wrap:anywhere}
 .fecharAreaModelo{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;margin-right:8px;padding:0;border:1px solid #e5b4b4;border-radius:50%;background:#fff;color:#b91c1c;font-size:14px;font-weight:700;line-height:1;cursor:pointer;vertical-align:middle}
 .fecharAreaModelo:hover{background:#fdecec}
+@media(pointer:coarse){.fecharAreaModelo{width:40px;height:40px;font-size:16px}}
 .caixaVariaveisModelo label{display:block;font-weight:600;font-size:13px;color:#3b4a54;margin:8px 0 4px}
 .caixaVariaveisModelo input{width:100%;box-sizing:border-box;padding:11px 12px;font-size:15px;border:1px solid #d1d7db;border-radius:10px;background:#fff}
 .caixaVariaveisModelo input:focus{outline:none;border-color:#dc2626;box-shadow:0 0 0 2px #ffe4e6}
@@ -22673,6 +23579,12 @@ body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
 #etiquetaTopo .nomeEtiquetaChip,#sub10Topo .nomeEtiquetaChip{flex:0 1 auto;text-align:center}
 @media(pointer:coarse){#etiquetaTopo,#sub10Topo{height:32px;min-height:32px}}
 @media(max-width:768px){#etiquetaTopo,#sub10Topo{max-width:min(190px,44vw);font-size:11.5px;padding:0 11px!important}}
+/* Auditoria celular C01/C02 sem mexer no tamanho aprovado do topo:
+   dropdown dos chips ancorado pela direita (nao corta) e fonte da
+   busca 16px no toque (iPhone nao da zoom), altura 28px mantida. */
+@media(max-width:768px){#listaEtiquetasTopo,#listaSub10Topo{left:auto;right:0;width:min(248px,calc(100vw - 24px))}}
+body.celular-paisagem #listaEtiquetasTopo,body.celular-paisagem #listaSub10Topo{left:auto;right:0;width:min(248px,calc(100vw - 24px))}
+@media(pointer:coarse){#coluna #busca{font-size:16px!important}#coluna #busca::placeholder{font-size:12px}}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
 <button type="button" id="abinhaEsquerda" class="abinhaLateral" data-lado="esquerda" title="Fechar menu Vivaz House" aria-label="Fechar menu Vivaz House" aria-expanded="true">‹</button>
 <button type="button" id="abinhaDireita" class="abinhaLateral" data-lado="direita" title="Abrir ficha do cliente" aria-label="Abrir ficha do cliente" aria-expanded="false">‹</button>
@@ -24244,6 +25156,12 @@ function criarEditorModeloFacebook(caixa, opcoes) {
     const proxima = tokens.length
       ? Math.max.apply(null, tokens.map(Number)) + 1 : 1;
     const insercao = '{{' + proxima + '}}';
+    // B4: nao estoura os 1024 do corpo inserindo variavel.
+    if (campo.value.length + insercao.length > 1024) {
+      mostrarErro('O corpo já está no limite de 1024 letras: ' +
+        'encurta o texto pra caber outra variável.');
+      return;
+    }
     const ini = campo.selectionStart != null ? campo.selectionStart
       : campo.value.length;
     const fim = campo.selectionEnd != null ? campo.selectionEnd : ini;
@@ -24278,6 +25196,16 @@ function criarEditorModeloFacebook(caixa, opcoes) {
   desenharCabecalho();
   desenharBotoes();
   atualizarPrevia();
+  // M9: dois editores abertos nao dividem id (label/foco certos).
+  // Sufixo no fim; rascunho guarda pelo nome base.
+  const sufixoEditor = '__ed' + Math.random().toString(36).slice(2, 8);
+  caixa.querySelectorAll('[id]').forEach(function(el) {
+    if (/__ed[0-9a-z]+$/.test(el.id)) return;
+    const idAntigo = el.id;
+    el.id = idAntigo + sufixoEditor;
+    caixa.querySelectorAll('label[for="' + idAntigo + '"]')
+      .forEach(function(rot) { rot.setAttribute('for', el.id); });
+  });
   function validar() {
     const nome = estado.nome.trim();
     if (nome && !/^[a-z0-9_]{1,512}$/.test(nome))
@@ -24609,7 +25537,15 @@ if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 function mostrarPrevia(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModelo');
 const valores=modeloObj&&modeloObj.nome===m.nome?coletarValoresModelo('varModelo'):{};
 c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+previaWhatsFundoHtml(previaModeloAprovadoHtml(m,valores),null);c.style.display='block'}
-function esconderPrevia(){document.getElementById('previaModelo').style.display='none'}
+function esconderPrevia(){document.getElementById('previaModelo').style.display='none';window._previaToqueIdx=null}
+function tocarModelo(i){const toque=window.matchMedia&&window.matchMedia('(pointer:coarse)').matches;
+if(!toque){escolherModelo(i);return}
+if(window._previaToqueIdx===i){escolherModelo(i);return}
+window._previaToqueIdx=i;mostrarPrevia(i);
+const c=document.getElementById('previaModelo');
+const b=document.createElement('button');b.type='button';b.textContent='Usar este modelo';
+b.style.cssText='display:block;width:100%;margin-top:10px;padding:12px;border:0;border-radius:10px;background:#128c7e;color:#fff;font-weight:700;font-size:15px;cursor:pointer;min-height:44px';
+b.onclick=function(ev){ev.stopPropagation();escolherModelo(i)};c.appendChild(b)}
 function mostrarPreviaDisparo(i){const m=modelosLista[i];if(!m)return;const c=document.getElementById('previaModeloDisparo');if(!c)return;
 const valores=modeloDisparoObj&&modeloDisparoObj.nome===m.nome?coletarValoresModelo('varDisparo'):{};
 c.innerHTML='<div class="previaTitulo">👀 Prévia: '+esc(m.nome)+'</div>'+previaWhatsFundoHtml(previaModeloAprovadoHtml(m,valores),null);c.style.display='block'}
@@ -24666,7 +25602,7 @@ function agendarRetryModelos(){
     if(!modelosLista.length&&!modelosEstado.legitimaVazia)carregarModelos(false)},espera);
 }
 function montarModelos(){
-redesenharPreservandoFoco(document.getElementById('listaModelos'),modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onfocus="mostrarPrevia('+i+')" onblur="esconderPrevia()" onclick="escolherModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia());
+redesenharPreservandoFoco(document.getElementById('listaModelos'),modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPrevia('+i+')" onmouseleave="esconderPrevia()" onfocus="mostrarPrevia('+i+')" onblur="esconderPrevia()" onclick="tocarModelo('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia());
 redesenharPreservandoFoco(document.getElementById('listaModelosCampanha'),modelosLista.length?modelosLista.map(function(m,i){return '<button class="opcaoEtiqueta" onmouseenter="mostrarPreviaCampanha('+i+')" onfocus="mostrarPreviaCampanha('+i+')" onblur="esconderPrevia()" onclick="escolherModeloCampanha('+i+')">'+esc(m.nome)+'</button>'}).join(''):htmlModelosVazia());
 if(!modeloEscolhido)document.getElementById('modeloBtn').textContent='Modelo ▾';
 if(!modeloCampanhaEscolhido)document.getElementById('modeloCampanhaBtn').textContent='Escolhe o modelo ▾';}
@@ -25527,6 +26463,9 @@ function avisoEmbaixo(msg){
    o painel cria na Meta e envia sozinho pra esse cliente quando a
    Meta aprovar. Status fica na conversa, com cancelar a espera. */
 var modeloNovoAberto=false,modeloNovoTel='',modeloNovoEnviando=false;
+var modeloNovoChave='',modeloNovoChaveConteudo='';
+function gerarChaveIdempotenciaPainel(){try{if(window.crypto&&crypto.randomUUID)return crypto.randomUUID()}catch(e){}
+return 'chave-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12)}
 var modeloNovoEditor=null,modeloNovoStatusTel='',modeloNovoTimer=null;
 function abrirModeloNovo(){
 const telefone=String(((typeof atual!=='undefined'&&atual)?atual:'')||'').replace(/[^0-9]/g,'');
@@ -25538,7 +26477,9 @@ const btnModelo=document.getElementById('modeloBtn');if(btnModelo)btnModelo.text
 const lista=document.getElementById('listaModelos');if(lista)lista.classList.remove('aberta');
 try{esconderPrevia()}catch(e){}
 renderizarModeloNovo();
-const texto=document.getElementById('editorModeloTexto');if(texto)texto.focus()}
+const caixaMN=document.getElementById('caixaVariaveisModelo');
+const texto=caixaMN?caixaMN.querySelector('[id^="editorModeloTexto"]'):null;
+if(texto&&!(window.matchMedia&&window.matchMedia('(pointer:coarse)').matches))texto.focus()}
 function fecharModeloNovo(){modeloNovoAberto=false;modeloNovoTel='';
 if(modeloNovoEditor){modeloNovoEditor.destruir();modeloNovoEditor=null}
 const caixa=document.getElementById('caixaVariaveisModelo');
@@ -25554,6 +26495,28 @@ caixa.style.display='block';
 modeloNovoEditor=criarEditorModeloFacebook(
 document.getElementById('editorModeloNovoConversa'),
 {nomeOpcional:true,nomeCliente:function(){return nomeClienteAtual()}});
+// C05: rascunho por telefone (localStorage): fechar/trocar de
+// conversa nao perde o que foi escrito; sucesso limpa.
+try{
+const chaveRascMN='rascunhoModeloNovo:'+modeloNovoTel;
+const salvoMN=JSON.parse(localStorage.getItem(chaveRascMN)||'null');
+if(salvoMN&&typeof salvoMN==='object'){
+Object.keys(salvoMN).forEach(function(idCampo){
+const campoMN=caixa.querySelector('[id^="'+idCampo+'"]');
+if(campoMN&&'value' in campoMN&&campoMN.type!=='file'){
+campoMN.value=salvoMN[idCampo];
+campoMN.dispatchEvent(new Event('input',{bubbles:true}))}});
+avisoEmbaixo('Rascunho do modelo novo restaurado.')}
+if(!caixa._rascunhoMN){
+caixa._rascunhoMN=true;
+caixa.addEventListener('input',function(){
+if(!modeloNovoAberto||!modeloNovoTel)return;
+const fotoMN={};
+caixa.querySelectorAll('input,textarea,select').forEach(function(c){
+if(c.id&&c.type!=='file')fotoMN[c.id.replace(/__ed[0-9a-z]+$/,'')]=c.value});
+try{localStorage.setItem('rascunhoModeloNovo:'+modeloNovoTel,
+JSON.stringify(fotoMN))}catch(e){}})}
+}catch(e){}
 caixa.scrollTop=0;if(caixa.scrollIntoView)caixa.scrollIntoView({block:'nearest'})}
 async function aprovarModeloNovo(){
 if(modeloNovoEnviando||!modeloNovoEditor)return;
@@ -25566,10 +26529,15 @@ const btn=document.getElementById('btnAprovarModeloNovo');
 if(btn){btn.disabled=true;btn.textContent='Mandando pra Meta...'}
 try{
 const dados=modeloNovoEditor.dados();dados.telefone=telefone;
+const conteudoChaveMN=JSON.stringify(dados);
+if(!modeloNovoChave||modeloNovoChaveConteudo!==conteudoChaveMN){modeloNovoChave=gerarChaveIdempotenciaPainel();modeloNovoChaveConteudo=conteudoChaveMN}
+dados.chaveIdempotencia=modeloNovoChave;
 const r=await fetch('/api/modelo-novo',{method:'POST',headers:{'Content-Type':'application/json'},
 body:JSON.stringify(dados)});
 const d=await r.json().catch(function(){return{}});
 if(!r.ok||d.erro)throw new Error(d.erro||'Não consegui criar o modelo agora.');
+modeloNovoChave='';modeloNovoChaveConteudo='';
+try{localStorage.removeItem('rascunhoModeloNovo:'+telefone)}catch(e){}
 fecharModeloNovo();
 avisoEmbaixo(d.aviso||'Modelo mandado pra Meta. Assim que aprovar, envio sozinho pra esse cliente.');
 carregarStatusModeloNovo(telefone);
@@ -25616,7 +26584,7 @@ html='<span>⏳ Modelo novo "'+esc(item.nomeModelo||'')+'" ('+categoria+') '+(it
 if(Date.now()-(item.atualizadoEm||0)>24*60*60*1000){el.style.display='none';el.innerHTML='';return}
 html='<span>✅ Modelo novo "'+esc(item.nomeModelo||'')+'" ('+categoria+') aprovado e enviado pra esse cliente.</span>'+
 '<button type="button" onclick="dispensarStatusModeloNovo(\\''+esc(item.id)+'\\',\\''+esc(item.status)+'\\')" aria-label="Fechar aviso">✕</button>';
-}else if(item.status==='recusado'||item.status==='erro-envio'||item.status==='incerto'){
+}else if(item.status==='recusado'||item.status==='erro-envio'||item.status==='incerto'||item.status==='expirado'||item.status==='erro'){
 html='<span>⚠️ '+esc(item.erro||'O modelo novo não foi enviado.')+'</span>'+
 '<button type="button" onclick="dispensarStatusModeloNovo(\\''+esc(item.id)+'\\',\\''+esc(item.status)+'\\')" aria-label="Fechar aviso">✕</button>';
 }else{el.style.display='none';el.innerHTML='';return}
@@ -27555,7 +28523,9 @@ async function carregarBackup() {
         : '<div style="color:#667781;font-size:13px;margin-top:8px">Último download pra guardar fora: <b>' + esc(formatarDataBackup(d.ultimoDownload)) + '</b>. O automático fica no mesmo banco — o arquivo baixado é a proteção de verdade.</div>');
     ultimo.innerHTML = (d.ultimoAutomatico
       ? 'Último backup automático: <b>' + esc(formatarDataBackup(d.ultimoAutomatico.criadoEm)) + '</b> (' + esc(formatarTamanhoBackup(d.ultimoAutomatico.tamanho)) + ')'
-      : 'Ainda não há backup automático. Ele é gerado de madrugada, ou na primeira abertura do dia.') + lembreteDownload;
+      : 'Ainda não há backup automático. Ele é gerado de madrugada, ou na primeira abertura do dia.') +
+      (d.avisoTamanho ? '<div style="background:#fdecec;border:1px solid #f3c2c2;border-radius:10px;padding:10px 12px;margin-top:10px">' + esc(d.avisoTamanho) + '</div>' : '') +
+      lembreteDownload;
     if (!d.backups.length) { lista.innerHTML = '<p>Nenhum backup guardado ainda. Toca em <b>Baixar backup agora</b> pra gerar o primeiro.</p>'; return; }
     redesenharPreservandoFoco(lista, '<div class="roboRotulo">Backups guardados no painel</div>' + d.backups.map(function(b) {
       return '<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;margin-bottom:8px;flex-wrap:wrap">' +
@@ -27614,7 +28584,7 @@ async function baixarArquivoBackup(url, nomePadrao) {
 }
 let previaLimpezaAtual=null;
 function atualizarBotaoLimpeza(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');if(btn)btn.disabled=!(previaLimpezaAtual&&previaLimpezaAtual.saem>0&&campo&&campo.value.trim()==='EXCLUIR')}
-async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};const dt=c.detalhe||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.<br>Detalhe: '+(dt.manual||0)+' com texto manual seu, '+(dt.disparoRepetido||0)+' só com disparo repetido, '+(dt.nomeSalvoIgnorado||0)+' com nome salvo (não segura mais).';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
+async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};const dt=c.detalhe||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.compromisso||0)+' com compromisso (visita/agendada/modelo novo), '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.<br>Detalhe: '+(dt.manual||0)+' com texto manual seu, '+(dt.disparoRepetido||0)+' só com disparo repetido, '+(dt.nomeSalvoIgnorado||0)+' com nome salvo (não segura mais).';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function executarLimpezaConversas(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');const f=document.getElementById('limpezaFeedback');if(!campo||campo.value.trim()!=='EXCLUIR')return;if(btn)btn.disabled=true;if(f){f.textContent='Fazendo backup completo e limpando... não fecha a tela.';f.className='fichaFeedback'}try{const r=await fetch('/api/limpeza-conversas/executar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmacao:'EXCLUIR'})});const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui limpar');campo.value='';previaLimpezaAtual=null;if(f){f.textContent='✅ '+(d.backup?'Backup feito e conferido. ':'')+d.apagadas+' conversas apagadas, '+d.mantidas+' mantidas.'+(d.aviso?' '+d.aviso:'');f.className='fichaFeedback ok'}if(typeof carregarLista==='function')carregarLista();if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco();if(typeof carregarBackups==='function')carregarBackups()}catch(e){if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function baixarBackupAgora() {
   const btn = document.getElementById('btnBaixarBackup');
@@ -27709,6 +28679,7 @@ async function selecionarArquivoRestaurar(input) {
     const resumo = Object.keys(contagens).sort().map(function(t) { return t + ': ' + contagens[t]; }).join(' • ');
     if (info) info.innerHTML = 'Arquivo: <b>' + esc(arquivo.name) + '</b><br>Gerado em: <b>' +
       esc(formatarDataBackup(dados.geradoEmTs || Date.parse(dados.geradoEm))) + '</b><br>' + esc(resumo) +
+      '<br>Tabelas do banco que não estão neste arquivo serão <b>mantidas como estão</b> (a lista aparece no resultado). Mensagens agendadas do arquivo serão canceladas na restauração.' +
       '<br>Se estiver certo, digita <b>RESTAURAR</b> aqui embaixo e toca no botão.';
   } catch (e) {
     if (minhaSeqBackup !== selecionarBackupSeq) return;
@@ -27745,6 +28716,7 @@ async function confirmarRestaurarBackup() {
       ((d.criadas || []).length ? '. Criadas no banco novo: ' + d.criadas.join(', ') : '') +
       ((d.ignoradas || []).length ? '. Ignoradas: ' + d.ignoradas.join(', ') : '') +
       ((d.noBancoSemBackup || []).length ? '. No banco sem backup (mantidas): ' + d.noBancoSemBackup.join(', ') : '') +
+      ((d.avisos || []).length ? ' Avisos: ' + d.avisos.join(' ') : '') +
       '. A cópia do estado anterior ficou guardada na lista. Fecha e abre o aplicativo pra ver tudo atualizado.'; f.className = 'fichaFeedback ok'; }
     campo.value = ''; arquivoBackupRestaurar = null;
     const info = document.getElementById('backupRestaurarInfo');
@@ -27820,6 +28792,8 @@ async function alternarRoboConversa() {
    com o modal de disparo. Criar exige confirmacao com o total exato de
    destinatarios; o servidor confere esse total de novo. */
 let campanhaTotalPublico = null;
+let campanhaHashPublico = '';
+let campanhaAssumiramDDD11 = 0;
 let campanhaOpcoesEtiquetas = [];
 let campanhaDescricaoPublico = '';
 let campanhaExcluidosPublico = null;
@@ -27883,11 +28857,13 @@ function montarSubEtiquetasCampanha(preservar) {
     return String(e.indice) === String(selEtiqueta.value); });
   const subsProjeto = projeto && Array.isArray(projeto.subEtiquetas) ? projeto.subEtiquetas : [];
   selSub.innerHTML = '<option value="">Todas as sub-etiquetas (' +
-    (projeto ? projeto.total : 0) + ' contatos)</option>' +
+    (projeto ? projeto.total : 0) + ' vão receber)</option>' +
     subsProjeto.map(function(s) {
       return '<option value="' + s.indice + '">↳ ' + esc(s.nome) +
-        ' (' + s.total + ' contatos)</option>';
-    }).join('');
+        ' (' + s.total + ' vão receber)</option>';
+    }).join('') +
+    (projeto && projeto.semSub
+      ? '<option value="" disabled>sem sub-etiqueta (' + projeto.semSub + ' vão receber)</option>' : '');
   selSub.value = subsProjeto.some(function(s) {
     return String(s.indice) === String(atualSub); }) ? atualSub : '';
 }
@@ -27953,6 +28929,8 @@ function atualizarContagemCampanha() {
       if (minhaSeqContagem !== campanhaContagemSeq) return; // resposta velha nao sobrescreve a nova
       if (!r.ok || d.erro) throw new Error(d.erro || 'erro ao contar');
       campanhaTotalPublico = d.total;
+      campanhaHashPublico = d.conjuntoHash || '';
+      campanhaAssumiramDDD11 = d.assumiramDDD11 || 0;
       campanhaDescricaoPublico = d.descricao;
       campanhaExcluidosPublico = d.excluidos;
       const ex = d.excluidos || {};
@@ -27961,6 +28939,8 @@ function atualizarContagemCampanha() {
       if (ex.listaNegra) fora.push(ex.listaNegra + ' na lista negra');
       if (ex.invalidos) fora.push(ex.invalidos + ' com número inválido');
       if (ex.repetidos) fora.push(ex.repetidos + ' repetido(s)');
+      if (ex.cabecalhoIgnorado) fora.push(ex.cabecalhoIgnorado + ' cabeçalho de planilha');
+      if (ex.cortadas) fora.push(ex.cortadas + ' linha(s) além do limite de 2.000');
       caixa.innerHTML = '<b>' + d.total + '</b> destinatário(s) — ' + esc(d.descricao) +
         (d.aviso ? '<br><span style="color:#8a5a00;font-size:13.5px">⚠️ ' + esc(d.aviso) + '</span>' : '') +
         (fora.length ? '<br><span style="color:#667781;font-size:13.5px">Fora da campanha: ' + esc(fora.join(', ')) + '.</span>' : '') +
@@ -27970,10 +28950,15 @@ function atualizarContagemCampanha() {
           ? '<br><span style="color:#667781;font-size:13.5px">Ex.: ' +
             esc(d.amostra.slice(0, 5).map(function(a) {
               return (a.nome ? a.nome + ' — ' : '') + a.telefone; }).join(' · ')) + '</span>' : '') +
+        (campanhaAssumiramDDD11
+          ? '<br><span style="color:#8a5a00;font-size:13.5px">⚠️ ' + campanhaAssumiramDDD11 +
+            ' número(s) sem DDD assumiram <b>11 (São Paulo)</b> — confere se são de SP mesmo.</span>' : '') +
         (d.invalidosAmostra && d.invalidosAmostra.length
           ? '<br><span style="color:#b91c1c;font-size:13.5px">Não entendi: ' +
             esc(d.invalidosAmostra.slice(0, 3).map(function(a) {
-              return '"' + a.linha + '" (' + a.motivo + ')'; }).join(' · ')) + '</span>' : '');
+              return '"' + a.linha + '" (' + a.motivo + ')'; }).join(' · ')) +
+            ((ex.invalidos || 0) > 3 ? ' e mais ' + ((ex.invalidos || 0) - 3) + ' linha(s) não entendida(s)' : '') +
+            '</span>' : '');
     } catch (e) {
       if (minhaSeqContagem !== campanhaContagemSeq) return;
       campanhaTotalPublico = null;
@@ -27992,7 +28977,8 @@ async function carregarOpcoesCampanha() {
     // Lote C: select focado/aberto nao e reconstruido (perdia foco).
     if (document.activeElement !== sel || !sel.options.length) {
       sel.innerHTML = (d.etiquetas || []).map(function(e) {
-        return '<option value="' + e.indice + '">' + esc(e.nome) + ' (' + e.total + ' contatos)</option>';
+        return '<option value="' + e.indice + '">' + esc(e.nome) + ' (' + e.total + ' vão receber' +
+          (e.fora ? ', ' + e.fora + ' fora' : '') + ')</option>';
       }).join('');
       if (atualSel !== '') sel.value = atualSel;
       if (sel.value !== atualSel) atualizarContagemCampanha();
@@ -28038,6 +29024,7 @@ async function criarCampanha() {
     'Criar a campanha com o modelo "' + modeloCampanhaEscolhido + '" para ' +
     campanhaTotalPublico + ' destinatário(s)?\\n\\nPúblico: ' + campanhaDescricaoPublico +
     (foraTotal ? '\\nFora: ' + foraTotal + ' (descadastrados, lista negra ou número inválido)' : '') +
+    (campanhaAssumiramDDD11 ? '\\n⚠️ ' + campanhaAssumiramDDD11 + ' número(s) sem DDD assumiram 11 (São Paulo). Confere se são de SP.' : '') +
     '\\nQuando: ' + (agendar ? 'agendada para ' + quando.replace('T', ' às ') + ' (horário de Brasília)' : 'enviar agora, em lotes com pausa entre as mensagens') +
     '\\n\\nQuem responder SAIR sai das próximas campanhas.');
   if (!confirmado) return;
@@ -28062,11 +29049,15 @@ async function criarCampanha() {
         nomePadrao: document.getElementById('campanhaNomePadrao').value.trim() || undefined,
         agendarPara: agendar ? quando : null,
         confirmadoTotal: campanhaTotalPublico,
+        confirmadoHash: campanhaHashPublico || undefined,
         chaveIdempotencia: campanhaChaveIdempotencia
       }) }, 30000, 'criar a campanha');
     const d = await r.json();
     if (!r.ok || d.erro) {
       if (d.totalAtual !== undefined) atualizarContagemCampanha();
+      // Chave presa em 409: proxima tentativa gera chave nova.
+      if (r.status === 409 && /chave/i.test(d.erro || ''))
+        campanhaChaveIdempotencia = '';
       throw new Error(d.erro || 'erro ao criar');
     }
     feedback.textContent = d.campanha.status === 'agendada'
@@ -28845,11 +29836,12 @@ app.post('/api/atalhos', async (req, res) => {
   const corpo = req.body || {};
   const atalhos = {};
   // Pagina antiga salvando sem a chave nova nao apaga o link guardado.
-  const atalhosAnteriores = corpo.creditoFacil === undefined
-    ? await lerAtalhosIdeias().catch(() => ATALHOS_PADRAO) : null;
+  const atalhosAnteriores =
+    await lerAtalhosIdeias().catch(() => ATALHOS_PADRAO);
   for (const chave of ['sellIt', 'facilita', 'simulaSonho', 'creditoFacil', 'gerenciador']) {
-    if (chave === 'creditoFacil' && corpo[chave] === undefined) {
-      atalhos[chave] = atalhosAnteriores.creditoFacil || ATALHOS_PADRAO.creditoFacil;
+    // B2: qualquer chave ausente preserva o guardado (pagina antiga).
+    if (corpo[chave] === undefined) {
+      atalhos[chave] = atalhosAnteriores[chave] || ATALHOS_PADRAO[chave] || '';
       continue;
     }
     const v = linkAtalhoValido(corpo[chave]);
@@ -28921,7 +29913,7 @@ app.get('/api/ideias/resumo', async (req, res) => {
     };
     // Garante baldes vazios no caminho (dia/semana/mes), sem inventar dado.
     for (let d = inicio; d <= fim; d = somarDiasGrafico(d, 1)) balde(d);
-    for (const c of conversas.values()) {
+    for (const [telConvResumo, c] of conversas.entries()) {
       let primeira = null;
       for (const m of c.mensagens) {
         const ts = Number(m.ts) || 0;
@@ -29082,10 +30074,21 @@ app.get('/api/ideias/resumo', async (req, res) => {
         const idxEvoTotal = Number(chaveEvoTotal.split('|')[1]);
         if (idxEvoTotal >= 0 && idxEvoTotal < totalEtiquetasResumo) totais.evolucoes[idxEvoTotal]++;
       }
-    // As etapas antigas Visita Agendada/Comprou sairam com as
-    // etiquetas 1 a 9: custo por visita/venda fica sem dados (nao
-    // inventa numero a partir de etiqueta de empreendimento).
-    const visitas = 0, vendas = 0;
+    // Comp M6: visita = visita FEITA na Agenda no periodo (dado real).
+    // Venda continua sem fonte registrada: sem dados, nao inventa.
+    let visitas = 0, visitasAgendadasPeriodo = 0;
+    if (banco) {
+      try {
+        const rVisFunil = await banco.query(
+          "SELECT status, COUNT(*) AS total FROM visitas_agendadas WHERE quando >= $1 AND quando < $2 AND status IN ('feita','agendada') GROUP BY status",
+          [inicioTs, fimTs]);
+        for (const l of rVisFunil.rows) {
+          if (l.status === 'feita') visitas = Number(l.total) || 0;
+          if (l.status === 'agendada') visitasAgendadasPeriodo = Number(l.total) || 0;
+        }
+      } catch (e) { if (!e || e.code !== '42P01') throw e; }
+    }
+    const vendas = 0;
     const custo = qtd => qtd > 0 && totais.gasto > 0 ? totais.gasto / qtd : null;
     const custoAnterior = qtd => qtd > 0 && anterior.gasto > 0 ? anterior.gasto / qtd : null;
     // Leads por dia da semana (segunda a domingo), no periodo.
@@ -29125,8 +30128,14 @@ app.get('/api/ideias/resumo', async (req, res) => {
             porAnalise: custoAnterior(anterior.pastasIniciadas),
             porVisita: null,
             porVenda: null } }) },
+      definicoes: {
+        captados: 'conversas novas (primeira mensagem da conversa, incluindo disparo nosso)',
+        evolucoes: 'pessoa distinta por período na série; o total é pessoas distintas no período inteiro (a soma dos períodos pode passar do total)',
+        visitas: 'visitas marcadas como feitas na Agenda, pela data da visita',
+        vendas: 'sem fonte registrada no painel (sem dados)' },
       custos: { gasto: totais.gasto, analises: totais.pastasIniciadas,
-        visitas: visitas, vendas: vendas, leads: totais.captados,
+        visitas: visitas, visitasAgendadas: visitasAgendadasPeriodo,
+        vendas: vendas, leads: totais.captados,
         porLead: custo(totais.captados),
         porAnalise: custo(totais.pastasIniciadas),
         porVisita: custo(visitas), porVenda: custo(vendas) } });
@@ -29329,6 +30338,7 @@ async function excluirLote(telefones, corpo, pulados) {
     for (const d of c.destinatarios)
       if (['pendente', 'enviando', 'incerto'].includes(d.status)) emCampanha.add(d.telefone);
   }
+  const compromissosLote = await compromissosTelefones(telefones);
   let saem = telefones.filter(tel => {
     if (!contatoExisteLote(tel)) {
       pulados.push({ telefone: tel, motivo: 'contato não existe mais (já foi excluído?)' });
@@ -29336,6 +30346,11 @@ async function excluirLote(telefones, corpo, pulados) {
     }
     if (emCampanha.has(tel)) {
       pulados.push({ telefone: tel, motivo: 'está numa campanha ativa (pausa/cancela ela antes de excluir)' });
+      return false;
+    }
+    if (compromissosLote.has(tel)) {
+      pulados.push({ telefone: tel, motivo: compromissosLote.get(tel) +
+        ' (cancela o compromisso antes de excluir)' });
       return false;
     }
     return true;
