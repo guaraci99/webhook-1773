@@ -3,18 +3,58 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
 // toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
-const VERSAO_PAINEL = '2027-01-02-auditoria-0201b-244-1';
+const VERSAO_PAINEL = '2027-01-02-auditoria-total-245-1';
 // ===== Auditoria 0201b: alias (34) conhecido desde a subida =====
 // Mapa/resolvedor nascem no topo: carga inicial, webhook, envio e
 // rotas usam o MESMO resolvedor (antes o mapa so nascia na linha do
 // pacote, no fim do arquivo, e a carga podia criar o duplicado).
 globalThis.__aliasesPacote = globalThis.__aliasesPacote || new Map();
+// Auditoria total G2: chave canonica (com/sem 55, com/sem nono de
+// celular) pra alias casar qualquer formato, nao so o gravado.
+function chaveCanonicaTelefonePacote(tel) {
+  let d = String(tel || '').replace(/[^0-9]/g, '');
+  if (d.startsWith('55') && d.length >= 12) d = d.slice(2);
+  if (d.length === 10 && /^[6-9]/.test(d.slice(2)))
+    return d.slice(0, 2) + '9' + d.slice(2);
+  return d;
+}
+function variantesTelefonePacote(tel) {
+  const d = String(tel || '').replace(/[^0-9]/g, '');
+  if (!d) return [];
+  const canon = chaveCanonicaTelefonePacote(d); // DDD+assinante (9 se celular)
+  const saida = new Set([d]);
+  if (canon.length === 10 || canon.length === 11) {
+    saida.add(canon); saida.add('55' + canon);
+    if (canon.length === 11 && canon[2] === '9' && /^[6-9]/.test(canon.slice(3))) {
+      const semNono = canon.slice(0, 2) + canon.slice(3);
+      saida.add(semNono); saida.add('55' + semNono);
+    }
+  }
+  return [...saida];
+}
+function telefoneDiscavelPacote(tel) {
+  // So pro payload.to: principal legado sem 55/sem nono sai discavel,
+  // sem trocar a chave gravada da conversa.
+  const canon = chaveCanonicaTelefonePacote(tel);
+  if (canon.length === 10 || canon.length === 11) return '55' + canon;
+  return String(tel || '').replace(/[^0-9]/g, '');
+}
 function resolverAliasPacote(tel) {
   try {
-    let atual = String(tel || '');
+    let atual = String(tel || '').replace(/[^0-9]/g, '') || String(tel || '');
     const vistos = new Set([atual]);
     for (let i = 0; i < 10; i++) {
-      const prox = globalThis.__aliasesPacote.get(atual);
+      let prox = globalThis.__aliasesPacote.get(atual);
+      if (!prox) {
+        // Formato diferente do gravado (sem 55/sem nono): casa pela
+        // chave canonica com algum secundario conhecido.
+        const canonAtual = chaveCanonicaTelefonePacote(atual);
+        if (canonAtual.length >= 10) {
+          for (const [sec, pri] of globalThis.__aliasesPacote.entries()) {
+            if (chaveCanonicaTelefonePacote(sec) === canonAtual) { prox = pri; break; }
+          }
+        }
+      }
       if (!prox || prox === atual || vistos.has(prox)) break;
       vistos.add(prox); atual = prox;
     }
@@ -24,16 +64,30 @@ function resolverAliasPacote(tel) {
 function telefonesAliasPacote(tel) {
   const bruto = String(tel || '').replace(/[^0-9]/g, '');
   const principal = resolverAliasPacote(bruto);
-  return [...new Set([bruto, principal].filter(Boolean))];
+  const conjunto = new Set();
+  for (const t of [bruto, principal]) variantesTelefonePacote(t).forEach(v => conjunto.add(v));
+  // Irmaos: todos os secundarios do mesmo principal (bloqueio num
+  // formato antigo vale pro principal e pros outros formatos).
+  try {
+    for (const [sec, pri] of globalThis.__aliasesPacote.entries()) {
+      if (resolverAliasPacote(pri) === principal || resolverAliasPacote(sec) === principal)
+        variantesTelefonePacote(sec).forEach(v => conjunto.add(v));
+    }
+  } catch (e) {}
+  return [...conjunto].filter(Boolean);
 }
 // Operacao exclusiva (juntar duplicado / limpeza / exclusao em lote):
 // enquanto roda, webhook e escrita via API ESPERAM (fila curta) em vez
 // de gravar no meio e ressuscitar duplicado ou apagar mensagem nova.
 globalThis.__operacaoExclusivaPacote = null;
+function exclusivaAtivaPacote() { return !!globalThis.__operacaoExclusivaPacote; }
 function iniciarOperacaoExclusivaPacote(rotulo) {
+  // Auditoria total G3: segunda exclusiva NAO sobrescreve a primeira.
+  if (globalThis.__operacaoExclusivaPacote) return null;
   let liberar;
   const promessa = new Promise(r => { liberar = r; });
-  const op = { rotulo: rotulo, desde: Date.now(), promessa: promessa };
+  const op = { rotulo: rotulo, desde: Date.now(), promessa: promessa,
+    clienteTrava: null, pidTrava: null };
   globalThis.__operacaoExclusivaPacote = op;
   let liberou = false;
   return function liberarOperacaoExclusiva() {
@@ -41,7 +95,86 @@ function iniciarOperacaoExclusivaPacote(rotulo) {
     if (globalThis.__operacaoExclusivaPacote === op)
       globalThis.__operacaoExclusivaPacote = null;
     liberar();
+    const cliente = op.clienteTrava; op.clienteTrava = null;
+    if (cliente) {
+      cliente.query('SELECT pg_advisory_unlock(177399)').catch(() => {})
+        .finally(() => { try { cliente.release(); } catch (e) {} });
+    }
   };
+}
+// Trava entre instancias (deploy sobreposto): advisory lock numa
+// conexao dedicada, segurada durante toda a operacao exclusiva.
+async function iniciarOperacaoExclusivaPacoteAsync(rotulo) {
+  const liberar = iniciarOperacaoExclusivaPacote(rotulo);
+  if (!liberar) return null;
+  const op = globalThis.__operacaoExclusivaPacote;
+  try {
+    if (typeof banco !== 'undefined' && banco && banco.connect) {
+      const cliente = await banco.connect();
+      try {
+        const r = await cliente.query(
+          'SELECT pg_try_advisory_lock(177399) AS ok, pg_backend_pid() AS pid');
+        if (!r.rows.length || !r.rows[0].ok) {
+          try { cliente.release(); } catch (e) {}
+          liberar();
+          return null; // outra instancia ja esta numa exclusiva
+        }
+        op.clienteTrava = cliente;
+        op.pidTrava = Number(r.rows[0].pid) || null;
+      } catch (e) {
+        try { cliente.release(); } catch (e2) {}
+        // Sem conseguir travar no banco: segue so com a trava local
+        // (registrado; nao finge trava cruzada).
+        console.log('exclusiva: advisory lock indisponivel, seguindo so local:', e.message);
+      }
+    }
+  } catch (e) { console.log('exclusiva: erro pegando conexao da trava:', e.message); }
+  // Drena webhook/escrita ja aceitos antes de comecar (teto 20s: o
+  // middleware segura os novos; quem ja passou termina aqui).
+  try {
+    const limiteDreno = Date.now() + 20000;
+    while (Date.now() < limiteDreno &&
+        ((typeof webhooksAtivosPainel !== 'undefined' && webhooksAtivosPainel > 0) ||
+         (typeof escritasAtivasPainel !== 'undefined' && escritasAtivasPainel > 0)))
+      await new Promise(r => setTimeout(r, 100));
+  } catch (e) {}
+  return liberar;
+}
+let cacheExclusivaOutraInstancia = { ts: 0, ativa: false };
+async function exclusivaOutraInstanciaPacote() {
+  // Outra instancia segurando a advisory lock? (cache 1s)
+  try {
+    if (typeof banco === 'undefined' || !banco) return false;
+    if (Date.now() - cacheExclusivaOutraInstancia.ts < 1000)
+      return cacheExclusivaOutraInstancia.ativa;
+    const pidProprio = globalThis.__operacaoExclusivaPacote &&
+      globalThis.__operacaoExclusivaPacote.pidTrava;
+    const r = await banco.query(
+      "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objid=177399 " +
+      (pidProprio ? 'AND pid <> ' + Number(pidProprio) + ' ' : '') + 'LIMIT 1');
+    cacheExclusivaOutraInstancia = { ts: Date.now(), ativa: r.rows.length > 0 };
+    return cacheExclusivaOutraInstancia.ativa;
+  } catch (e) { return false; }
+}
+async function aguardarExclusivaPacote(tetoMs) {
+  const limite = Date.now() + (Number(tetoMs) || 110000);
+  while (Date.now() < limite) {
+    const op = globalThis.__operacaoExclusivaPacote;
+    if (op) {
+      const terminou = await Promise.race([
+        op.promessa.then(() => true),
+        new Promise(r => setTimeout(() => r(false),
+          Math.max(1, Math.min(5000, limite - Date.now()))))]);
+      if (!terminou && Date.now() >= limite) return false;
+      continue;
+    }
+    if (await exclusivaOutraInstanciaPacote()) {
+      await new Promise(r => setTimeout(r, 500));
+      continue;
+    }
+    return true;
+  }
+  return !globalThis.__operacaoExclusivaPacote;
 }
 app.disable('etag');
 app.disable('x-powered-by');
@@ -219,15 +352,22 @@ app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 // reentrega) e API 409, nada processa pela metade.
 app.use(async (req, res, next) => {
   try {
-    const op = globalThis.__operacaoExclusivaPacote;
-    if (!op || Date.now() - op.desde > 10 * 60 * 1000) return next();
     const ehWebhook = req.path.startsWith('/webhook') && req.method === 'POST';
     const ehEscrita = req.method !== 'GET' && req.method !== 'HEAD' &&
       (req.path.startsWith('/api/') || req.path.startsWith('/correspondente'));
     if (!ehWebhook && !ehEscrita) return next();
-    const terminou = await Promise.race([
-      op.promessa.then(() => true),
-      new Promise(r => setTimeout(() => r(false), 110000))]);
+    // Sem login nao segura conexao esperando: a rota responde 401 ja.
+    if (ehEscrita) {
+      let logadoExclusiva = false;
+      try { logadoExclusiva = !!operadorDoPedido(req) ||
+        /correspondente_sessao=/.test(String(req.headers.cookie || '')); } catch (e) {}
+      if (!logadoExclusiva) return next();
+    }
+    // Auditoria total G3: sem bypass por tempo (operacao longa mantem
+    // a espera) e valendo tambem pra exclusiva da outra instancia.
+    if (!globalThis.__operacaoExclusivaPacote &&
+        !(await exclusivaOutraInstanciaPacote())) return next();
+    const terminou = await aguardarExclusivaPacote(110000);
     if (terminou) return next();
     if (ehWebhook) return res.sendStatus(503);
     return res.status(409).json({ erro: 'Tem uma operação de limpeza/junção em andamento. Espera terminar e tenta de novo; nada foi alterado.' });
@@ -281,9 +421,10 @@ function agendarRetryEscrita(fn, ms, rotulo, opcoes) {
     preservar: !!opts.preservarAposRestauracao, timer: null, feita: false };
   const disparar = () => {
     if (entrada.feita) return;
-    if (typeof restaurandoBackup !== 'undefined' &&
+    if ((typeof restaurandoBackup !== 'undefined' &&
         (restaurandoBackup ||
-         (typeof restauracaoRecargaPendente !== 'undefined' && restauracaoRecargaPendente))) {
+         (typeof restauracaoRecargaPendente !== 'undefined' && restauracaoRecargaPendente))) ||
+        exclusivaAtivaPacote()) {
       entrada.timer = setTimeout(disparar, 5000);
       if (entrada.timer.unref) entrada.timer.unref();
       return;
@@ -1784,7 +1925,9 @@ async function conferirOptoutMarketing(telBruto) {
 async function enviarWhats(payload) {
   // 34: envio pro numero antigo sai pro principal (mesma pessoa).
   const tel = resolverAliasPacote(String((payload && payload.to) || '').replace(/\D/g, ''));
-  if (payload && tel) payload.to = tel;
+  // Auditoria total G2: principal legado sem 55/sem nono sai discavel
+  // (55+DDD+9) so no payload; a chave da conversa nao muda.
+  if (payload && tel) payload.to = telefoneDiscavelPacote(tel);
   if (!tel || tel.length < 10 || tel.length > 15)
     throw new Error('Telefone inválido pra enviar. Confere o número do cliente.');
   if (restaurandoBackup) {
@@ -2516,6 +2659,7 @@ function acharModelo(lista, nome, idioma) {
   if (idioma) {
     const exato = candidatos.find(m => m.idioma === idioma);
     if (exato) return exato;
+    return null; // idioma pedido nao existe: nao troca em silencio
   }
   return candidatos.find(m => m.status === 'APPROVED' && m.idioma === 'pt_BR') ||
     candidatos.find(m => m.status === 'APPROVED') ||
@@ -2531,14 +2675,15 @@ function normalizarValoresModelo(corpoReq, info, nome, produto) {
   // campanha inchava historico e banco de todos os destinatarios).
   const chavesValidasModelo = new Set(info.variaveis.map(v => v.chave));
   chavesValidasModelo.add('header:midia:nome');
-  const tetoValorModelo = chave => chave === 'header:midia' ? 2048 : 1000;
+  const tetoValorModelo = (chave, v) => chave === 'header:midia' ||
+    /^https?:\/\//i.test(String(v || '')) ? 2048 : 1000;
   if (Array.isArray(bruto)) {
     const tokensCorpo = info.variaveis.filter(v => v.componente === 'body');
     bruto.forEach((v, i) => { if (tokensCorpo[i]) valores[tokensCorpo[i].chave] = String(v == null ? '' : v).slice(0, 1000); });
   } else if (explicito) {
     for (const [chave, v] of Object.entries(bruto))
       if (chavesValidasModelo.has(chave))
-        valores[chave] = String(v == null ? '' : v).slice(0, tetoValorModelo(chave));
+        valores[chave] = String(v == null ? '' : v).slice(0, tetoValorModelo(chave, v));
   }
   // Compatibilidade com o formato antigo {telefone, modelo, nome?, produto?}:
   // {{1}} do texto continua sendo o nome do cliente e, num modelo de 2
@@ -3863,6 +4008,7 @@ async function enviarModeloNovoAprovado(item) {
 }
 let conferindoModelosNovos = false;
 async function conferirModelosNovos(forcarId) {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   if (!banco || conferindoModelosNovos) return;
   if (typeof restaurandoBackup !== 'undefined' &&
       (restaurandoBackup || restauracaoRecargaPendente)) return;
@@ -4034,7 +4180,7 @@ app.post('/api/modelo-novo', async (req, res) => {
     if (validado.nomeModelo) {
       // M3: recusado sem meta_id (criacao nao confirmada) nao prende o nome.
       const rNome = await banco.query(
-        "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status <> 'recusado' OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
+        "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status NOT IN ('recusado','cancelado') OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
         [nomeModelo, idIdempotente]);
       const jaNaMeta = (cacheModelos.lista || []).some(m =>
         m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
@@ -4074,9 +4220,10 @@ app.post('/api/modelo-novo', async (req, res) => {
     // devolve a espera existente em vez de criar gemea.
     if (!idIdempotente) {
       const gemeoMN = await banco.query(
-        "SELECT * FROM modelos_novos_fila WHERE telefone=$1 AND origem='conversa' AND categoria=$2 AND texto=$3 AND variaveis=$4 AND status IN ('criando','aguardando','enviando') AND id <> $5 ORDER BY criado_em DESC LIMIT 1",
+        "SELECT * FROM modelos_novos_fila WHERE telefone=$1 AND origem='conversa' AND categoria=$2 AND texto=$3 AND variaveis=$4 AND componentes=$6 AND status IN ('criando','aguardando','enviando') AND id <> $5 AND (criado_em < $7 OR (criado_em = $7 AND id < $5)) ORDER BY criado_em ASC, id ASC LIMIT 1",
         [tel, validado.categoria, validado.texto,
-         JSON.stringify(validado.variaveis), id]);
+         JSON.stringify(validado.variaveis), id,
+         JSON.stringify(componentes), agora]);
       if (gemeoMN.rows.length) {
         await banco.query('DELETE FROM modelos_novos_fila WHERE id=$1', [id])
           .catch(() => {});
@@ -4275,17 +4422,50 @@ async function gravarBloqueiosPendentes(lista) {
   await db.query("INSERT INTO config (chave, valor) VALUES ('bloqueiosPendentes',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
     [JSON.stringify((lista || []).slice(-500))]);
 }
+// Auditoria total M13: alterar a fila dentro de transacao com advisory
+// lock — outra instancia nao sobrescreve a intencao de SAIR/opt-out.
+async function alterarBloqueiosPendentes(transformar) {
+  const db = bancoCacheMeta();
+  if (!db) return;
+  await garantirTabelaConfig();
+  if (!db.connect) {
+    const lista = await lerBloqueiosPendentes();
+    await gravarBloqueiosPendentes(transformar(lista) || lista);
+    return;
+  }
+  const cliente = await db.connect();
+  try {
+    await cliente.query('BEGIN');
+    await cliente.query('SELECT pg_advisory_xact_lock(177402)');
+    const r = await cliente.query(
+      "SELECT valor FROM config WHERE chave='bloqueiosPendentes'");
+    let lista = [];
+    if (r.rows.length) {
+      try { const v = JSON.parse(r.rows[0].valor); if (Array.isArray(v)) lista = v; }
+      catch (e) {}
+    }
+    const nova = transformar(lista) || lista;
+    await cliente.query(
+      "INSERT INTO config (chave, valor) VALUES ('bloqueiosPendentes',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
+      [JSON.stringify(nova.slice(-500))]);
+    await cliente.query('COMMIT');
+  } catch (e) {
+    try { await cliente.query('ROLLBACK'); } catch (e2) {}
+    throw e;
+  } finally { try { cliente.release(); } catch (e) {} }
+}
 async function registrarIntencaoBloqueio(tipo, telefone, motivo, origem) {
   // Trava unica da fila: dois SAIR simultaneos nao se sobrescrevem.
   return comTravaEstado('bloqueios-pendentes', async () => {
   try {
-    const lista = await lerBloqueiosPendentes();
     const tel = resolverAliasPacote(String(telefone || '').replace(/[^0-9]/g, ''));
-    if (!lista.some(x => x.tipo === tipo && x.telefone === tel))
-      lista.push({ tipo: tipo, telefone: tel,
-        motivo: String(motivo || '').slice(0, 200),
-        origem: String(origem || '').slice(0, 80), ts: Date.now() });
-    await gravarBloqueiosPendentes(lista);
+    await alterarBloqueiosPendentes(lista => {
+      if (!lista.some(x => x.tipo === tipo && x.telefone === tel))
+        lista.push({ tipo: tipo, telefone: tel,
+          motivo: String(motivo || '').slice(0, 200),
+          origem: String(origem || '').slice(0, 80), ts: Date.now() });
+      return lista;
+    });
   } catch (e) { console.log('bloqueio pendente: nao consegui gravar intencao', e.message); }
   });
 }
@@ -4293,14 +4473,14 @@ async function limparIntencaoBloqueio(tipo, telefone) {
   return comTravaEstado('bloqueios-pendentes', async () => {
   try {
     const tels = telefonesAliasPacote(telefone);
-    const lista = await lerBloqueiosPendentes();
-    const nova = lista.filter(x => !(x.tipo === tipo && tels.includes(x.telefone)));
-    if (nova.length !== lista.length) await gravarBloqueiosPendentes(nova);
+    await alterarBloqueiosPendentes(lista =>
+      lista.filter(x => !(x.tipo === tipo && tels.includes(x.telefone))));
   } catch (e) {}
   });
 }
 let reaplicandoBloqueios = false;
 async function reaplicarBloqueiosPendentes() {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   if (reaplicandoBloqueios || !bancoCacheMeta()) return;
   if (typeof restaurandoBackup !== 'undefined' && restaurandoBackup) return;
   reaplicandoBloqueios = true;
@@ -4955,7 +5135,7 @@ const SCRIPT_SINO = `<script>
     });
     if (!baselineFeita) { baselineFeita = true; return; }
     if (!novas.length || !notificacaoLigada()) return;
-    if (window.innerWidth <= 768) return; // celular: push do sistema avisa, sem toast sobre o composer
+    if (window.innerWidth <= 768 || (typeof ehCelularPainel === 'function' && ehCelularPainel())) return; // celular incl. paisagem: sem toast sobre o enviar
 
     var lidas = {};
     try { if (typeof lidasConversas === 'function') lidas = lidasConversas() || {}; } catch (e) {}
@@ -5185,7 +5365,7 @@ const SCRIPT_LOTE = `<script>
     '#lista .item{position:relative}' +
     '.caixinhaLote{position:absolute;left:87px;top:26px;width:20px;height:20px;border-radius:50%;background:rgba(255,255,255,.92);border:2px solid #8696a0;color:#fff;font-size:13px;font-weight:800;line-height:17px;text-align:center;z-index:3;box-sizing:border-box;pointer-events:none}' +
     '.caixinhaLote.marcada{background:#16a34a;border-color:#16a34a}' +
-    '@media(min-width:769px){body:not(.celular-paisagem) .caixinhaLote{left:77px;top:22px;width:18px;height:18px;font-size:12px;line-height:15px}}' +
+    '@media(min-width:769px){body:not(.celular-paisagem) .caixinhaLote{left:57px;top:22px;width:18px;height:18px;font-size:12px;line-height:15px}}' +
     '#lista .item.selecionadaLote{background:#dcf8c6;box-shadow:inset 4px 0 0 #16a34a}' +
     '#lista .item.alerta2min.selecionadaLote{background:#fca5a5!important;box-shadow:inset 0 0 0 2px #b91c1c,inset 6px 0 0 #16a34a}' +
     '.fundoModalLote{position:fixed;inset:0;background:rgba(11,20,26,.55);z-index:80;display:flex;align-items:flex-end;justify-content:center}' +
@@ -5346,6 +5526,7 @@ const SCRIPT_LOTE = `<script>
   // captura antes do onclick do item.
   document.addEventListener('click', function(e) {
     if (!modoSelecao) return;
+    if (e.target && e.target.closest && e.target.closest('.btnFavoritaPacote')) return;
     var item = e.target && e.target.closest
       ? e.target.closest('#lista .item[data-telefone]') : null;
     if (!item) return;
@@ -5355,6 +5536,7 @@ const SCRIPT_LOTE = `<script>
   }, true);
   document.addEventListener('keydown', function(e) {
     if (!modoSelecao || (e.key !== 'Enter' && e.key !== ' ')) return;
+    if (e.target && e.target.closest && e.target.closest('button')) return; // estrela favorita, nao seleciona
     var item = e.target && e.target.closest
       ? e.target.closest('#lista .item[data-telefone]') : null;
     if (!item) return;
@@ -5377,7 +5559,18 @@ const SCRIPT_LOTE = `<script>
     fundo.className = 'fundoModalLote';
     fundo.id = 'modalLote';
     fundo.innerHTML = '<div class="caixaModalLote" role="dialog" aria-modal="true">' + html + '</div>';
-    fundo.addEventListener('click', function(e) { if (e.target === fundo) fecharModalLote(); });
+    fundo.addEventListener('click', function(e) {
+      if (e.target !== fundo) return;
+      // Auditoria total G2 (celular): fundo nao apaga preenchimento.
+      var sujo = !!modeloLoteObj ||
+        [...fundo.querySelectorAll('input,textarea,select')].some(function(el) {
+          return el.type === 'file' ? !!(el.files && el.files.length)
+            : String(el.value || '').trim() !== '' &&
+              el.id !== 'buscaModeloLote';
+        });
+      if (sujo && !confirm('Fechar sem enviar? O modelo, as variáveis e a mídia preenchidos vão ser perdidos.')) return;
+      fecharModalLote();
+    });
     document.body.appendChild(fundo);
     return fundo;
   }
@@ -5917,7 +6110,7 @@ const SCRIPT_QUALIDADE = `<script>
       faixa.id = 'faixaQualidadeAviso';
       faixa.setAttribute('role', 'alert');
       faixa.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);' +
-        'top:calc(10px + env(safe-area-inset-top));z-index:100000;' +
+        'top:calc(66px + env(safe-area-inset-top));z-index:70;' +
         'max-width:min(640px,calc(100vw - 24px));box-sizing:border-box;' +
         'display:flex;gap:10px;align-items:center;padding:10px 12px;' +
         'border-radius:12px;border:1px solid;font-size:13.5px;font-weight:600;' +
@@ -5927,7 +6120,7 @@ const SCRIPT_QUALIDADE = `<script>
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = 'Entendi';
-      btn.style.cssText = 'flex-shrink:0;border:0;border-radius:999px;padding:7px 14px;' +
+      btn.style.cssText = 'flex-shrink:0;border:0;border-radius:999px;padding:7px 14px;min-height:40px;' +
         'font-weight:700;cursor:pointer;background:rgba(0,0,0,.18);color:inherit';
       btn.onclick = function() {
         btn.disabled = true;
@@ -6594,7 +6787,7 @@ function garantirVistasAguardando() {
 // conhece: relogio adiantado no aparelho nao esconde mensagem futura.
 async function registrarVistaAguardando(telefone, vistoAteTs, opcoesVista) {
   const opts = opcoesVista || {};
-  const tel = String(telefone || '').replace(/\D/g, '');
+  const tel = resolverAliasPacote(String(telefone || '').replace(/\D/g, '')); // M1 alias
   let ts = Number(vistoAteTs) || 0;
   if (!tel || !Number.isFinite(ts) || ts <= 0) return 0;
   const conversa = conversas.get(tel);
@@ -6731,7 +6924,8 @@ function aplicarStatusPendente(m, telefone) {
   const pendente = statusPendentesPorWamid.get(m.wamid);
   if (!pendente) return;
   if (pendente.telefone && telefone &&
-      String(pendente.telefone).replace(/\D/g, '') !== String(telefone).replace(/\D/g, '')) return;
+      resolverAliasPacote(String(pendente.telefone).replace(/\D/g, '')) !==
+      resolverAliasPacote(String(telefone).replace(/\D/g, ''))) return; // M1 alias
   statusPendentesPorWamid.delete(m.wamid);
   if (podeAvancarStatus(m.status, pendente.status)) {
     m.status = pendente.status;
@@ -7080,7 +7274,8 @@ async function concluirEnvioIdempotente(telefone, idLocal, estado, wamid, erroMs
   }
 }
 const enviosSemIdLocalRecentes = new Map(); // telefone|assinatura -> {promessa,ts}
-async function chamarMetaUmaVez(telefone, idLocal, executar, assinaturaConteudo) {
+async function chamarMetaUmaVez(telefoneBruto, idLocal, executar, assinaturaConteudo) {
+  const telefone = resolverAliasPacote(String(telefoneBruto || '').replace(/[^0-9]/g, '')) || telefoneBruto; // M1: chave idempotente pelo principal
   if (!idLocal) {
     // Clique duplo SEM idLocal (cliente antigo): mesmo conteudo pro
     // mesmo numero, enquanto envia + 2s apos sucesso, nao duplica.
@@ -7210,7 +7405,8 @@ function assinaturaConteudoMidia(buffer, partes) {
   return crypto.createHash('sha256').update(buffer || Buffer.alloc(0))
     .update('|' + (partes || []).join('|')).digest('hex').slice(0, 32);
 }
-function registrarEnvioOperador(telefone, registro) {
+function registrarEnvioOperador(telefoneBruto, registro) {
+  const telefone = resolverAliasPacote(String(telefoneBruto || '').replace(/[^0-9]/g, '')) || telefoneBruto; // M1 alias
   const c = pegarConversa(telefone);
   if (!registro.idLocal && registro.wamid) {
     const mesmaWamid = c.mensagens.find(m => m.wamid === registro.wamid);
@@ -7929,7 +8125,8 @@ function aplicarRegistroFichaMemoria(registro, apagandoNome) {
     cacheNomesSalvos.set(registro.telefone, registro.nome); podarMapa(cacheNomesSalvos, 5000);
   }
 }
-async function salvarFichaContato(telefone, dados, operador, origemPadrao) {
+async function salvarFichaContato(telefoneBruto, dados, operador, origemPadrao) {
+  const telefone = resolverAliasPacote(String(telefoneBruto || '').replace(/[^0-9]/g, '')) || telefoneBruto; // M1 alias
   // Celular e computador salvando a mesma ficha ao mesmo tempo: um de
   // cada vez, pra memoria e banco nao terminarem com versoes trocadas.
   // Lote D: trava global das fichas tambem segura a importacao de
@@ -8169,7 +8366,7 @@ function celulaCsvExportar(valor) {
 }
 app.get('/api/ficha/:telefone', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
-  const tel = String(req.params.telefone || '').replace(/\D/g, '');
+  const tel = resolverAliasPacote(String(req.params.telefone || '').replace(/\D/g, '')); // M1 alias
   if (tel.length < 10 || tel.length > 15 ||
       (!fichasContatos.has(tel) && !conversas.has(tel) && !telefoneValidadoServidor(tel)))
     return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
@@ -8278,7 +8475,7 @@ async function importarContatosRota(req, res) {
       return res.status(400).json({ erro: 'Arquivo grande demais: ' + dados.length + ' linhas (maximo 5000 por vez)' });
     // Etiquetas atuais: importacao so preenche etiqueta vazia.
     let etiquetasAtuais = { mapa: {}, sub: {}, sub11: {}, subs: {}, nomes: [], nomesSub: [] };
-    if (banco && (idxEtiqueta !== -1 || idxEtiquetaIndice !== -1 || idxSub !== -1 || idxSubIndice !== -1 || idxSub11 !== -1 || idxSub11Indice !== -1))
+    if (banco && (idxEtiqueta !== -1 || idxEtiquetaIndice !== -1 || idxSub !== -1 || idxSubIndice !== -1 || idxSub11 !== -1 || idxSub11Indice !== -1 || idxSubsJson !== -1)) // M12 subs_json sozinho tambem carrega
       etiquetasAtuais = await lerEtiquetasExportacao();
     const indiceEtiquetaDe = (indiceBruto, nomeBruto, nomes, padrao, limite) => {
       const maximo = limite === undefined ? 9 : limite;
@@ -8339,7 +8536,7 @@ async function importarContatosRota(req, res) {
       if (norm.erro) {
         relatorio.ignorados++; detalhar(l.numero, nome, telBruto, 'ignorado', norm.erro); continue;
       }
-      const tel = norm.telefone;
+      const tel = resolverAliasPacote(norm.telefone); // M1: importacao cai no principal
       if (vistosNoArquivo.has(tel)) {
         relatorio.duplicados++;
         detalhar(l.numero, nome, telBruto, 'duplicado', 'repetido no arquivo (primeira vez na linha ' + vistosNoArquivo.get(tel) + ')');
@@ -8447,8 +8644,21 @@ async function importarContatosRota(req, res) {
     }
     // Historico depois do commit: falha aqui nao desfaz a importacao
     // nem vira "nao importei nada" (registrarHistorico ja engole erro).
-    for (const e of etiquetasPlanejadas.values())
-      if (e.etiqueta !== null) await registrarHistoricoEtiqueta(e.telefone, null, e.etiqueta, 'importacao');
+    for (const e of etiquetasPlanejadas.values()) {
+      if (e.etiqueta === null) continue;
+      // M12: historico so do que realmente ficou gravado (corrida pode
+      // ter mantido outra etiqueta pelo COALESCE).
+      let aplicada = e.etiqueta;
+      if (banco) {
+        try {
+          const rReal = await banco.query(
+            'SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [e.telefone]);
+          aplicada = rReal.rows.length ? indiceValido(rReal.rows[0].etiqueta) : null;
+        } catch (eReal) { aplicada = null; }
+      }
+      if (aplicada !== null && aplicada === e.etiqueta)
+        await registrarHistoricoEtiqueta(e.telefone, null, aplicada, 'importacao');
+    }
     relatorio.detalhesOmitidos = Math.max(0, relatorio.totalLinhas - relatorio.detalhes.length);
     res.json(relatorio);
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui importar.') }); }
@@ -8914,7 +9124,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
         estado.set(telNorm, idx);
     }
     const rHist = await banco.query(
-      'SELECT telefone, de, para, ts FROM etiquetas_historico WHERE ts >= $1 ORDER BY ts DESC, id DESC',
+      'SELECT telefone, de, para, ts FROM etiquetas_historico WHERE ts >= $1 ORDER BY ts DESC, id DESC LIMIT 50000',
       [inicioTs]);
     const rDesde = await banco.query('SELECT MIN(ts) AS desde FROM etiquetas_historico');
     const historicoDesde = rDesde.rows.length && rDesde.rows[0].desde
@@ -8942,7 +9152,7 @@ app.get('/api/etiquetas/historico', async (req, res) => {
     }
     const evolucoesAnterior = new Array(totalEtiquetasGrafico).fill(0);
     const rHistAnterior = await banco.query(
-      'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2',
+      'SELECT telefone, para, ts FROM etiquetas_historico WHERE ts >= $1 AND ts < $2 LIMIT 50000',
       [inicioAnteriorTs, inicioTs]);
     const evolucoesAnteriorVistas = new Set();
     for (const m of rHistAnterior.rows) {
@@ -9277,6 +9487,7 @@ let roboBancoOk = false;
 // (ou de nao existir linha salva). Falha de leitura nunca sobrescreve
 // config/regras salvas com o padrao.
 let roboConfigCarregada = false;
+let roboConfigValorBancoConhecido = undefined; // M4: CAS entre instancias
 let roboConfigInvalida = false;
 let roboProcessandoAtivos = 0;
 const roboTravasConversa = new Map(); // telefone -> cadeia (trava por conversa)
@@ -9358,8 +9569,10 @@ function garantirRobo() {
     await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS boas_vindas_em BIGINT');
     await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS fora_horario_em BIGINT');
     await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS atualizado_em BIGINT');
+    await banco.query('ALTER TABLE robo_conversas ADD COLUMN IF NOT EXISTS ultimo_menu_msg_ts BIGINT');
     await banco.query('CREATE TABLE IF NOT EXISTS robo_processadas (id TEXT PRIMARY KEY, ts BIGINT)');
     const rc = await banco.query("SELECT valor FROM robo_config WHERE chave='config'");
+    roboConfigValorBancoConhecido = rc.rows.length ? rc.rows[0].valor : null;
     roboConfigInvalida = false;
     if (rc.rows.length) {
       try { roboConfig = sanitizarConfigRobo(JSON.parse(rc.rows[0].valor)); }
@@ -9371,7 +9584,7 @@ function garantirRobo() {
         console.log('robo: config salva invalida, usando padrao DESLIGADO sem sobrescrever a salva');
       }
     }
-    const re = await banco.query('SELECT telefone, pausado, motivo, boas_vindas_em, fora_horario_em FROM robo_conversas');
+    const re = await banco.query('SELECT telefone, pausado, motivo, boas_vindas_em, fora_horario_em, ultimo_menu_msg_ts FROM robo_conversas');
     for (const l of re.rows) {
       const boasSalvas = l.boas_vindas_em
         ? (Number(l.boas_vindas_em) > Date.now() ? Date.now() - 31 * 24 * 60 * 60 * 1000 : Number(l.boas_vindas_em)) : null;
@@ -9381,7 +9594,8 @@ function garantirRobo() {
       if (!existenteRobo) {
         roboEstados.set(l.telefone, {
           pausado: l.pausado === true, motivo: l.motivo || '',
-          boasVindasEm: boasSalvas, foraHorarioEm: foraSalvo
+          boasVindasEm: boasSalvas, foraHorarioEm: foraSalvo,
+          ultimoMenuMsgTs: l.ultimo_menu_msg_ts ? Number(l.ultimo_menu_msg_ts) : null
         });
       } else {
         // Estado vazio criado antes da carga (pausa do operador, tela)
@@ -9390,6 +9604,9 @@ function garantirRobo() {
           existenteRobo.boasVindasEm = boasSalvas;
         if (foraSalvo && (!existenteRobo.foraHorarioEm || foraSalvo > existenteRobo.foraHorarioEm))
           existenteRobo.foraHorarioEm = foraSalvo;
+        const menuSalvo = l.ultimo_menu_msg_ts ? Number(l.ultimo_menu_msg_ts) : null;
+        if (menuSalvo && (!existenteRobo.ultimoMenuMsgTs || menuSalvo > existenteRobo.ultimoMenuMsgTs))
+          existenteRobo.ultimoMenuMsgTs = menuSalvo;
         if (l.pausado === true && !existenteRobo.pausado) {
           existenteRobo.pausado = true;
           existenteRobo.motivo = existenteRobo.motivo || l.motivo || '';
@@ -9426,10 +9643,31 @@ async function salvarConfigRobo(explicito) {
     if (!roboConfigCarregada && !(explicito && roboConfigInvalida))
       throw new Error('Não consegui ler a configuração salva do robô no banco, então não sobrescrevi nada. Tenta de novo daqui a pouco.');
   }
+  const valorNovoRobo = JSON.stringify(roboConfig);
   try {
-    await banco.query("INSERT INTO robo_config (chave, valor) VALUES ('config',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
-      [JSON.stringify(roboConfig)]);
+    const rSalvarRobo = await banco.query(
+      "INSERT INTO robo_config (chave, valor) VALUES ('config',$1) " +
+      'ON CONFLICT (chave) DO UPDATE SET valor=$1 ' +
+      'WHERE $2::text IS NULL OR robo_config.valor = $2 OR robo_config.valor = $1 RETURNING chave',
+      [valorNovoRobo,
+       roboConfigValorBancoConhecido === undefined ? null : roboConfigValorBancoConhecido]);
+    if (!rSalvarRobo.rows.length) {
+      // Outra instancia salvou depois: adota a config dela (inclusive
+      // ligado/desligado) em vez de religar o robo com memoria velha.
+      const rAtualRobo = await banco.query(
+        "SELECT valor FROM robo_config WHERE chave='config'").catch(() => ({ rows: [] }));
+      if (rAtualRobo.rows.length) {
+        roboConfigValorBancoConhecido = rAtualRobo.rows[0].valor;
+        try { roboConfig = sanitizarConfigRobo(JSON.parse(rAtualRobo.rows[0].valor)); }
+        catch (eParse) { roboConfig = sanitizarConfigRobo(null); }
+      }
+      const erroConflitoRobo = new Error('A configuração do robô foi alterada em outra instância/aparelho. Não sobrescrevi nada (o robô ficou como está salvo: ligado = ' + roboConfig.ligado + '). Recarrega a tela e confere.');
+      erroConflitoRobo.conflitoRobo = true;
+      throw erroConflitoRobo;
+    }
+    roboConfigValorBancoConhecido = valorNovoRobo;
   } catch (e) {
+    if (e && e.conflitoRobo) throw e;
     agendarRetryEscrita(() => salvarConfigRobo(true), 15000,
       'config robo', { chave: 'config-robo' });
     throw e;
@@ -9451,7 +9689,8 @@ function estadoRoboDe(telefone) {
   }
   return roboEstados.get(telefone);
 }
-async function salvarEstadoRobo(telefone) {
+async function salvarEstadoRobo(telefoneBruto) {
+  const telefone = resolverAliasPacote(String(telefoneBruto || '').replace(/[^0-9]/g, '')) || telefoneBruto; // M1 alias
   // Lote D: gravacoes do mesmo telefone uma de cada vez, lendo o estado
   // na hora de gravar. Pausar e reativar quase juntos (celular +
   // computador) nao terminam com o banco divergindo da memoria.
@@ -9462,9 +9701,9 @@ async function salvarEstadoRobo(telefone) {
     await garantirRobo();
     if (!roboConfigCarregada && !roboConfigInvalida) return false; // leitura falhou: nao sobrescreve estado salvo
     await banco.query(
-      'INSERT INTO robo_conversas (telefone, pausado, motivo, boas_vindas_em, fora_horario_em, atualizado_em) VALUES ($1,$2,$3,$4,$5,$6) ' +
-      'ON CONFLICT (telefone) DO UPDATE SET pausado=$2, motivo=$3, boas_vindas_em=$4, fora_horario_em=$5, atualizado_em=$6',
-      [telefone, e.pausado, e.motivo || null, e.boasVindasEm, e.foraHorarioEm, Date.now()]);
+      'INSERT INTO robo_conversas (telefone, pausado, motivo, boas_vindas_em, fora_horario_em, atualizado_em, ultimo_menu_msg_ts) VALUES ($1,$2,$3,$4,$5,$6,$7) ' +
+      'ON CONFLICT (telefone) DO UPDATE SET pausado=$2, motivo=$3, boas_vindas_em=$4, fora_horario_em=$5, atualizado_em=$6, ultimo_menu_msg_ts=GREATEST(COALESCE(robo_conversas.ultimo_menu_msg_ts,0), COALESCE($7,0))',
+      [telefone, e.pausado, e.motivo || null, e.boasVindasEm, e.foraHorarioEm, Date.now(), e.ultimoMenuMsgTs || null]);
     return true;
   } catch (err) {
     console.log('robo: erro salvando estado (retry em 60s)', err.message);
@@ -9624,6 +9863,7 @@ const SAUDACOES_ROBO = ['oi', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'menu'
 // processam uma de cada vez (boas-vindas/menu/fora-de-horario nao
 // duplicam). Durante restauracao, segura pra depois (sem perder).
 async function processarMensagemRobo(info) {
+  if (exclusivaAtivaPacote()) { await aguardarExclusivaPacote(110000); } // G3: robo espera a exclusiva
   const telefoneTrava = resolverAliasPacote(String((info && info.msg && info.msg.from) || '').replace(/[^0-9]/g, ''));
   if (restaurandoBackup || restauracaoRecargaPendente) { reenfileirarRoboAposRestauracao(info); return; }
   roboProcessandoAtivos++;
@@ -9921,7 +10161,10 @@ app.post('/api/robo/config', async (req, res) => {
     roboConfig = sanitizarConfigRobo(req.body || {});
     let semBanco = !banco;
     try { if (banco) await salvarConfigRobo(true); }
-    catch (e) { semBanco = true; console.log('robo: erro salvando config', e.message); }
+    catch (e) {
+      if (e && e.conflitoRobo) return { conflito: true, erroConflito: e.message };
+      semBanco = true; console.log('robo: erro salvando config', e.message);
+    }
     console.log('robo: config salva por', operador, '- ligado =', roboConfig.ligado);
     return { ok: true, config: roboConfig, versaoConfig: versaoObjetoPainel(roboConfig), semBanco,
       aviso: semBanco ? ('Configuração do robô valeu aqui (ligado = ' + roboConfig.ligado +
@@ -9929,7 +10172,7 @@ app.post('/api/robo/config', async (req, res) => {
   });
   if (resultadoConfig.conflito)
     return res.status(409).json({ ok: false, conflito: true,
-      erro: 'A configuração do robô foi alterada em outro aparelho enquanto você editava. Não sobrescrevi nada: recarrega a tela e confere a configuração atual.',
+      erro: resultadoConfig.erroConflito || 'A configuração do robô foi alterada em outro aparelho enquanto você editava. Não sobrescrevi nada: recarrega a tela e confere a configuração atual.',
       config: roboConfig, versaoConfig: versaoObjetoPainel(roboConfig) });
   res.json(resultadoConfig);
 });
@@ -9981,9 +10224,15 @@ app.post('/api/robo/regras', async (req, res) => {
       roboConfig.regras.push({ palavra, resposta });
     }
     let semBanco = !banco;
-    try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+    try { if (banco) await salvarConfigRobo(); }
+    catch (e) {
+      if (e && e.conflitoRobo) return { conflito: true, erroConflito: e.message };
+      semBanco = true;
+    }
     return { ok: true, regras: roboConfig.regras, semBanco, aviso: semBanco ? 'Regra valeu aqui, mas o banco não confirmou agora; confere depois de um reinício.' : '' };
   });
+  if (resultadoRegra.conflito)
+    return res.status(409).json({ ok: false, conflito: true, erro: resultadoRegra.erroConflito, regras: roboConfig.regras });
   if (resultadoRegra.erroLimite)
     return res.status(400).json({ erro: 'Limite de 50 regras atingido.' });
   res.json(resultadoRegra);
@@ -10000,9 +10249,15 @@ app.post('/api/robo/regras/remover', async (req, res) => {
     const chave = semAcentoMinusculo(req.body && req.body.palavra);
     roboConfig.regras = roboConfig.regras.filter(r => semAcentoMinusculo(r.palavra) !== chave);
     let semBanco = !banco;
-    try { if (banco) await salvarConfigRobo(); } catch (e) { semBanco = true; }
+    try { if (banco) await salvarConfigRobo(); }
+    catch (e) {
+      if (e && e.conflitoRobo) return { conflito: true, erroConflito: e.message };
+      semBanco = true;
+    }
     return { ok: true, regras: roboConfig.regras, semBanco, aviso: semBanco ? 'Regra valeu aqui, mas o banco não confirmou agora; confere depois de um reinício.' : '' };
   });
+  if (resultadoRemocao.conflito)
+    return res.status(409).json({ ok: false, conflito: true, erro: resultadoRemocao.erroConflito, regras: roboConfig.regras });
   res.json(resultadoRemocao);
 });
 // ===== FIM ETAPA 3 ROBO =====
@@ -10157,7 +10412,7 @@ function garantirCampanhas() {
         id: l.id, nome: l.nome || '', modelo: l.modelo || '', idioma: l.idioma || 'pt_BR',
         variaveis: variaveis, publicoTipo: l.publico_tipo || 'todos',
         publicoValor: l.publico_valor || '', publicoDescricao: l.publico_descricao || '',
-        status: l.status || 'agendada',
+        status: l.status || 'agendada', _statusBancoConhecido: l.status || 'agendada',
         agendadaPara: l.agendada_para ? Number(l.agendada_para) : null,
         iniciadaEm: l.iniciada_em ? Number(l.iniciada_em) : null,
         concluidaEm: l.concluida_em ? Number(l.concluida_em) : null,
@@ -10237,17 +10492,23 @@ async function salvarCampanhaInterno(c) {
     const rSalvarCamp = await banco.query(
       'INSERT INTO campanhas (id, nome, modelo, idioma, variaveis, publico_tipo, publico_valor, publico_descricao, status, agendada_para, iniciada_em, concluida_em, criada_em, criada_por, atrasada, atraso_ms, motivo_pausa) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ' +
       'ON CONFLICT (id) DO UPDATE SET nome=$2, modelo=$3, idioma=$4, variaveis=$5, publico_tipo=$6, publico_valor=$7, publico_descricao=$8, status=$9, agendada_para=$10, iniciada_em=$11, concluida_em=$12, criada_em=$13, criada_por=$14, atrasada=$15, atraso_ms=$16, motivo_pausa=$17 ' +
-      // Deploy sobreposto: memoria velha nao ressuscita cancelada/concluida.
-      "WHERE campanhas.status NOT IN ('cancelada','concluida') OR EXCLUDED.status = campanhas.status RETURNING status",
+      // Auditoria total G4: CAS pelo status que ESTA instancia conhecia
+      // do banco. Memoria velha (enviando) nao sobrescreve pausada/
+      // cancelada/concluida gravada pela outra instancia; retomar/
+      // cancelar legitimo parte do status conhecido e passa.
+      'WHERE ($18::text IS NULL OR campanhas.status = $18 OR EXCLUDED.status = campanhas.status) RETURNING status',
       [c.id, c.nome, c.modelo, c.idioma, JSON.stringify(c.variaveis || {}), c.publicoTipo,
        String(c.publicoValor == null ? '' : c.publicoValor), c.publicoDescricao, c.status,
        c.agendadaPara, c.iniciadaEm, c.concluidaEm, c.criadaEm, c.criadaPor,
-       !!c.atrasada, c.atrasoMs, c.motivoPausa || null]);
+       !!c.atrasada, c.atrasoMs, c.motivoPausa || null,
+       c._statusBancoConhecido === undefined ? null : c._statusBancoConhecido]);
+    if (rSalvarCamp.rows.length) c._statusBancoConhecido = c.status;
     if (!rSalvarCamp.rows.length) {
       const atualCamp = await banco.query(
         'SELECT status, motivo_pausa FROM campanhas WHERE id=$1', [c.id]).catch(() => ({ rows: [] }));
       if (atualCamp.rows.length) {
         c.status = atualCamp.rows[0].status;
+        c._statusBancoConhecido = atualCamp.rows[0].status;
         c.motivoPausa = atualCamp.rows[0].motivo_pausa || c.motivoPausa;
       }
     }
@@ -10263,7 +10524,7 @@ async function salvarDestinatarioCampanhaInterno(d) {
   if (!banco) return;
   try {
     if (!campanhasCarregando) await garantirCampanhas();
-    await banco.query(
+    const rDestCamp = await banco.query(
       'INSERT INTO campanha_destinatarios (id, campanha_id, telefone, nome, status, wamid, erro, enviado_em, status_ts, respondido_em, tentativas) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ' +
       'ON CONFLICT (id) DO UPDATE SET campanha_id=$2, telefone=$3, nome=$4, status=$5, ' +
       'wamid=COALESCE($6, campanha_destinatarios.wamid), erro=$7, ' +
@@ -10276,10 +10537,17 @@ async function salvarDestinatarioCampanhaInterno(d) {
       "OR (campanha_destinatarios.status = 'enviando' AND EXCLUDED.status IN ('pendente','cancelado','excluido','falha','incerto','enviado','entregue','lido')) " +
       "OR (campanha_destinatarios.status = 'enviado' AND EXCLUDED.status IN ('entregue','lido','falha')) " +
       "OR (campanha_destinatarios.status = 'entregue' AND EXCLUDED.status = 'lido') " +
-      // respondido_em pode chegar depois, sem trocar o status terminal
-      'OR EXCLUDED.respondido_em IS NOT NULL',
+      // Auditoria total G4: respondido_em NAO libera troca de status
+      // (pendente com respondido antigo nao sobrescreve lido/enviado).
+      'OR (EXCLUDED.respondido_em IS NOT NULL AND EXCLUDED.status = campanha_destinatarios.status) RETURNING id',
       [d.id, d.campanhaId, d.telefone, d.nome || null, d.status, d.wamid, d.erro,
        d.enviadoEm, d.statusTs, d.respondidoEm, d.tentativas || 0]);
+    if (!rDestCamp.rows.length && d.respondidoEm) {
+      // Status nao regride, mas a resposta do cliente fica registrada.
+      await banco.query(
+        'UPDATE campanha_destinatarios SET respondido_em = COALESCE(respondido_em, $2) WHERE id = $1',
+        [d.id, d.respondidoEm]).catch(() => {});
+    }
   } catch (e) {
     console.log('campanhas: erro salvando destinatario', e.message);
     throw e;
@@ -10628,7 +10896,7 @@ async function resolverPublicoCampanha(tipo, valor, subValor) {
     excluidos.invalidos += extrasManual.invalidos.length;
     excluidos.repetidos += extrasManual.repetidos;
     excluidos.cabecalhoIgnorado = extrasManual.cabecalhoIgnorado || 0;
-    excluidos.cortadas = extrasManual.cortadas || 0;
+    excluidos.cortadas = (excluidos.cortadas || 0) + (extrasManual.cortadas || 0); // M14 soma, nao sobrescreve
   }
   return { destinatarios: destinatarios, excluidos: excluidos,
     totalBase: extrasManual ? extrasManual.totalLinhas : filtrados.length,
@@ -10820,7 +11088,7 @@ async function enviarCampanhaInterno(c) {
   }
   console.log('campanha enviando:', c.id, c.nome, '(' + c.destinatarios.length + ' destinatarios)');
   let enviadosNestaRodada = 0;
-  while (c.status === 'enviando' && !restaurandoBackup) {
+  while (c.status === 'enviando' && !restaurandoBackup && !exclusivaAtivaPacote()) {
     const d = c.destinatarios.find(x => x.status === 'pendente');
     if (!d) break;
     // Opt-out e lista negra conferidos de novo, um a um, na hora do envio.
@@ -11007,6 +11275,7 @@ async function enviarCampanhaInterno(c) {
   }
 }
 async function processarFilaCampanhas() {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   if (filaCampanhasRodando) { filaCampanhasPendente = true; return; }
   if (restaurandoBackup || restauracaoRecargaPendente) return;
   filaCampanhasRodando = true;
@@ -11044,6 +11313,7 @@ function dispararFilaCampanhas() {
 }
 let verificandoAgendamentosCampanha = false;
 async function verificarAgendamentosCampanha() {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   if (restaurandoBackup || restauracaoRecargaPendente || verificandoAgendamentosCampanha) return;
   verificandoAgendamentosCampanha = true;
   try {
@@ -11462,6 +11732,8 @@ app.get('/api/campanhas', async (req, res) => {
 app.post('/api/campanhas', async (req, res) => {
   const operador = operadorDoPedido(req);
   if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  if (!banco || !campanhasBancoOk)
+    return res.status(503).json({ erro: 'Banco de dados indisponível agora: não criei a campanha, porque sem banco ela sumiria no reinício e o relatório se perderia. Tenta de novo em instantes.' });
   const corpo = req.body || {};
   const modeloNome = String(corpo.modelo || '').trim();
   if (!modeloNome) return res.status(400).json({ erro: 'Escolhe o modelo aprovado primeiro.' });
@@ -11853,7 +12125,10 @@ app.post('/api/campanhas/:id/pausar', async (req, res) => {
         c.status = statusAntesPausa; c.motivoPausa = motivoAntesPausa;
         throw new Error('Não consegui gravar a pausa no banco, então a campanha continua como estava (' + statusAntesPausa + '). Tenta de novo daqui a pouco.');
       }
-      return { statusHttp: 200, corpo: { ok: true, campanha: resumoCampanha(c) } };
+      return { statusHttp: 200, corpo: { ok: true, campanha: resumoCampanha(c),
+        aviso: campanhasEmEnvioAtivo.has(c.id)
+          ? 'Campanha pausada. Atenção: 1 envio que já estava em andamento pode ainda sair; os próximos não saem.'
+          : 'Campanha pausada.' } };
     });
     res.status(resultado.statusHttp).json(resultado.corpo);
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui pausar a campanha.') }); }
@@ -12213,7 +12488,9 @@ function calcularRelatorio(periodo, agora, fechadas, vistas, arquivadas) {
         op._conversas.add(conversa.telefone);
         if (status === 'failed') op.falhas++;
         if (categoria === 'Guaraci' && ehHistoricaGuaraci(m.operador)) op.historicas++;
-        const achadoModelo = /\[modelo:\s*([^\]\n]+)\]/.exec(String(m.texto || ''));
+        const achadoModelo = (m.modeloInfo && m.modeloInfo.nome)
+          ? [null, String(m.modeloInfo.nome)]
+          : /\[modelo:\s*([^\]\n]+)\]/.exec(String(m.texto || ''));
         if (achadoModelo) {
           const nomeModelo = achadoModelo[1].trim().slice(0, 120);
           if (nomeModelo) {
@@ -12943,6 +13220,7 @@ app.post('/webhook', async (req, res) => {
               !mensagensPorWamid.has(String(eco.id).slice(0, 200)))
             idsWebhook.push(String(eco.id).slice(0, 200));
       }
+      if (idsWebhook.length > 500) idsWebhook.length = 500; // teto do lote
       if (idsWebhook.length) {
         const rVistos = await banco.query(
           'SELECT wamid FROM mensagens WHERE wamid = ANY($1)', [idsWebhook]);
@@ -13569,7 +13847,9 @@ app.get('/api/conversas/:telefone', async (req, res) => {
   if (!conversas.has(req.params.telefone) && !conversas.has(telPedido) &&
       !telefoneValidadoServidor(req.params.telefone))
     return res.status(400).json({ erro: 'Telefone inválido. Confere o número com DDD.' });
-  const conversa = conversas.get(req.params.telefone) || conversas.get(telPedido) ||
+  const telPrincipalPedido = resolverAliasPacote(telPedido); // M1: historico do principal
+  const conversa = conversas.get(telPrincipalPedido) ||
+    conversas.get(req.params.telefone) || conversas.get(telPedido) ||
     { telefone: telefoneValidadoServidor(req.params.telefone), nome: telefoneValidadoServidor(req.params.telefone), mensagens: [] };
   conversa.mensagens.forEach(garantirSeqMensagem);
   const ordenadas = ordenarMensagens(conversa.mensagens);
@@ -14019,7 +14299,24 @@ app.post('/api/eco-app/ativar', async (req, res) => {
 // So o Guaraci (login do painel) acessa qualquer rota daqui.
 const zlibBackup = require('zlib');
 const MARCA_SEGREDO_BACKUP = '[REMOVIDO DO BACKUP - segredo]';
-const PADRAO_SEGREDO_BACKUP = /token|secret|senha|password|private|privada|api[_-]?key|auth|p256dh|^endpoint$/i;
+const PADRAO_SEGREDO_BACKUP = /token|secret|senha|password|private|privada|api[_-]?key|auth|p256dh|credencial|chave[_-]?(api|secreta|privada)|^endpoint$/i;
+// Auditoria total M11: em config/robo_config, chave DESCONHECIDA mascara
+// por padrao (segredo futuro com nome novo nao vaza no arquivo). So a
+// lista conhecida abaixo vai em claro; restauracao preserva a atual.
+const CHAVES_CONFIG_CLARAS_BACKUP = new Set(['assinatura', 'atalhosExternos',
+  'backupUltimoDownloadTs', 'decisoesWebhook', 'etiquetasSistemaVersao',
+  'qualidadeAvisoNumero', 'sessoesRevogadas', 'arquivadasConversas',
+  'fechadasConversas', 'bloqueiosPendentes', 'nomesEtiquetas',
+  'coresEtiquetas', 'nomesSub10', 'paradaConfig', 'respostasRapidasSemeadas',
+  'config', 'vapid_publica', 'cacheModelosMeta',
+  'cacheQualidadeNumero', 'pausaMidiaMeta']);
+function chaveConfigSegredoBackup(tabela, chave) {
+  const k = String(chave || '');
+  if (PADRAO_SEGREDO_BACKUP.test(k)) return true;
+  if ((tabela === 'config' || tabela === 'push_config') &&
+      !CHAVES_CONFIG_CLARAS_BACKUP.has(k)) return true;
+  return false;
+}
 let gerandoBackup = false;
 function soGuaraciBackup(req, res) {
   if (req.operador !== 'Guaraci Mariano' && operadorDoPedido(req) !== 'Guaraci Mariano') {
@@ -14137,7 +14434,7 @@ function mascararLinhaBackup(tabela, linha, avisos) {
   let copia = null;
   for (const coluna of Object.keys(linha)) {
     const chaveConfig = (tabela === 'config' || tabela === 'push_config' || tabela === 'robo_config') &&
-      coluna === 'valor' && PADRAO_SEGREDO_BACKUP.test(String(linha.chave || ''));
+      coluna === 'valor' && chaveConfigSegredoBackup(tabela, linha.chave);
     const colunaSegredo = PADRAO_SEGREDO_BACKUP.test(coluna) && coluna !== 'wamid';
     if ((chaveConfig || colunaSegredo) && linha[coluna] != null && linha[coluna] !== '') {
       if (!copia) copia = Object.assign({}, linha);
@@ -14466,7 +14763,7 @@ async function restaurarBackup(backup) {
     for (const nome of ['config', 'robo_config']) {
       if (!permitidas.has(nome)) continue;
       const r = await queryLongaBackup(cliente, 'SELECT chave, valor FROM "' + nome + '"');
-      segredosPreservados[nome] = r.rows.filter(l => PADRAO_SEGREDO_BACKUP.test(String(l.chave || '')));
+      segredosPreservados[nome] = r.rows.filter(l => chaveConfigSegredoBackup(nome, l.chave));
     }
     const restauradas = {};
     for (const nome of Object.keys(backup.tabelas)) {
@@ -14504,7 +14801,7 @@ async function restaurarBackup(backup) {
       for (const linha of linhas) {
         if (!linha || typeof linha !== 'object') { puladas++; continue; }
         if (Object.values(linha).includes(MARCA_SEGREDO_BACKUP) &&
-            (nome === 'push_subs' || PADRAO_SEGREDO_BACKUP.test(String(linha.chave || '')))) continue;
+            (nome === 'push_subs' || chaveConfigSegredoBackup(nome, linha.chave))) continue;
         const colunas = colunasBanco.filter(c => Object.prototype.hasOwnProperty.call(linha, c));
         if (!colunas.length) { puladas++; continue; }
         const valores = colunas.map(c => coagir(c, linha[c]));
@@ -15061,6 +15358,7 @@ async function reaplicarFotoAposRestauracao(foto, geradoEmTsBackup) {
   // atuais ficam). Config ilegivel atual = desligado persistido.
   if (foto.roboConfig) {
     roboConfig = sanitizarConfigRobo(foto.roboConfig);
+    roboConfigValorBancoConhecido = undefined; // restauracao sobrescreve de proposito
     roboConfigCarregada = true;
     roboConfigInvalida = false;
     try { await salvarConfigRobo(true); }
@@ -15165,7 +15463,7 @@ async function reaplicarFotoAposRestauracao(foto, geradoEmTsBackup) {
     catch (e) { console.log('backup: decisoes preservadas em memoria, banco falhou', e.message); }
   }
   // --- Arquivadas/fechadas/assinatura atuais vencem.
-  if (banco && foto.arquivadas && Object.keys(foto.arquivadas).length) {
+  if (banco && foto.arquivadas) { // M16: vazio atual tambem vence o backup
     try {
       await banco.query(
         "INSERT INTO config (chave, valor) VALUES ('arquivadasConversas',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
@@ -15173,7 +15471,7 @@ async function reaplicarFotoAposRestauracao(foto, geradoEmTsBackup) {
       cacheMapaArquivadas = { ts: 0, mapa: null };
     } catch (e) { console.log('backup: arquivadas atuais nao reaplicaram', e.message); }
   }
-  if (banco && foto.fechadas && Object.keys(foto.fechadas).length) {
+  if (banco && foto.fechadas) { // M16: vazio atual tambem vence o backup
     try {
       await banco.query(
         "INSERT INTO config (chave, valor) VALUES ('fechadasConversas',$1) ON CONFLICT (chave) DO UPDATE SET valor=$1",
@@ -15534,7 +15832,7 @@ async function analisarLimpezaConversas() {
         "SELECT DISTINCT telefone FROM campanha_destinatarios WHERE status IN ('pendente','enviando','incerto')"),
       conjuntoTelefonesLimpeza('SELECT telefone FROM conversas_favoritas'),
       conjuntoTelefonesLimpeza('SELECT DISTINCT telefone FROM origens_lead'),
-      conjuntoTelefonesLimpeza('SELECT telefone_principal AS telefone FROM contatos_alias')
+      conjuntoTelefonesLimpeza('SELECT telefone_principal AS telefone FROM contatos_alias UNION SELECT telefone_antigo AS telefone FROM contatos_alias')
     ]);
   // G6: arquivadas/fechadas fail-closed (erro = nao limpa).
   let arquivadas, fechadas;
@@ -15647,11 +15945,16 @@ async function analisarLimpezaConversas() {
     else saem.push(tel);
   }
   return { total: ficam.length + saem.length, ficam: ficam, saem: saem,
-    criterios: criterios, geradaEm: Date.now() };
+    criterios: criterios, geradaEm: Date.now(),
+    impacto: {
+      aviso: 'Quem sai leva junto o histórico de etiquetas, pasta, visita, mensagem agendada e modelo novo dessa conversa (gráficos/estatísticas mudam pra trás). Backup completo é feito antes e lista negra/opt-out NÃO são apagados.',
+      comHistoricoEtiqueta: saem.filter(t => historicoEtiquetas.has(t)).length,
+      comPasta: saem.filter(t => pastas.has(t)).length } };
 }
 function previaLimpezaPublica(analise) {
   return { total: analise.total, ficam: analise.ficam.length,
-    saem: analise.saem.length, criterios: analise.criterios };
+    saem: analise.saem.length, criterios: analise.criterios,
+    impacto: analise.impacto || null };
 }
 app.get('/api/limpeza-conversas/previa', async (req, res) => {
   if (!soGuaraciBackup(req, res)) return;
@@ -15668,9 +15971,11 @@ app.post('/api/limpeza-conversas/executar', async (req, res) => {
     return res.status(409).json({ erro: 'Já tem limpeza, backup ou restauração em andamento. Espera terminar.' });
   if ([...campanhasMem.values()].some(c => c.status === 'enviando' || c.status === 'agendada'))
     return res.status(409).json({ erro: 'Tem campanha enviando ou agendada. Pausa/cancela ela antes de limpar, pra não apagar quem ainda vai receber.' });
+  const liberarExclusivaLimpeza = await iniciarOperacaoExclusivaPacoteAsync('limpeza');
+  if (!liberarExclusivaLimpeza)
+    return res.status(409).json({ erro: 'Já tem uma operação de limpeza/junção em andamento (talvez na outra instância do deploy). Espera terminar e tenta de novo; nada foi apagado.' });
   limpezaConversasEmAndamento = true;
   gerandoBackup = true;
-  const liberarExclusivaLimpeza = iniciarOperacaoExclusivaPacote('limpeza');
   try {
     const analiseAntes = await analisarLimpezaConversas();
     if (!analiseAntes.saem.length)
@@ -15828,6 +16133,11 @@ app.post('/api/enviar', async (req, res) => {
   if (!textoEnvio)
     return res.status(400).json({ erro: 'Escreve a mensagem primeiro (máximo 4096 letras).' });
   req.body.telefone = telefoneEnvio;
+  if (typeof janela24hBanco235 === 'function') {
+    const janelaEnvio = await janela24hBanco235(telefoneEnvio).catch(() => null);
+    if (janelaEnvio && !janelaEnvio.aberta)
+      return res.status(400).json({ erro: 'A janela de 24h desse cliente está fechada: mensagem comum não vai, só modelo aprovado. Escolhe um modelo e envia.' });
+  }
   // Assinatura: aguarda a config do banco (ate 5s no 1o envio); se nao
   // carregar, manda SEM assinatura em vez de assinar com o padrao.
   if (!assinaturaCarregada)
@@ -15876,6 +16186,11 @@ app.post('/api/reagir', async (req, res) => {
     return res.status(404).json({ erro: 'Essa mensagem é antiga e não aceita reação. Reage numa mensagem mais nova.' });
   if (achada.mensagem.status === 'failed')
     return res.status(400).json({ erro: 'Essa mensagem não foi entregue, então não dá pra reagir nela.' });
+  if (emoji && typeof janela24hBanco235 === 'function') {
+    const janelaReacao = await janela24hBanco235(telefone).catch(() => null);
+    if (janelaReacao && !janelaReacao.aberta)
+      return res.status(400).json({ erro: 'A janela de 24h desse cliente está fechada: reação não vai agora, só modelo aprovado.' });
+  }
   // Troca rapida de emoji (clique duplo, celular+computador): uma de
   // cada vez na mesma mensagem, na ordem dos pedidos. Mesmo emoji que
   // ja esta la nao chama a Meta de novo.
@@ -16821,8 +17136,8 @@ const CSS_BALAO = `.balao{white-space:pre-wrap;max-width:min(65%,560px);width:fi
 .seloNovasFim{position:absolute;top:-7px;right:-5px;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:999px;background:#dc2626;color:#fff;font-size:11.5px;font-weight:700;line-height:20px;text-align:center;box-shadow:0 1px 3px rgba(11,20,26,.3);pointer-events:none}
 body.sem-conversa .btnDescerFim{display:none!important}
 .balao img.fotoBalao{cursor:zoom-in}.midiaQuebrada{display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.06);border:1px dashed #b6c2c9;color:#54656f;border-radius:8px;padding:14px 12px;font-size:13px;font-weight:600;min-width:180px;white-space:normal}
-#fotoAmpliada{position:fixed;inset:0;z-index:100002;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;cursor:zoom-out}
-#fotoAmpliada img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border-radius:8px;box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.bolha audio{width:min(260px,72vw);max-width:100%}#fotoAmpliada{position:fixed;inset:0;z-index:100002;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;cursor:zoom-out}
+#fotoAmpliada img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border-radius:8px;box-shadow:0 10px 40px rgba(0,0,0,.5);touch-action:pinch-zoom}
 #fotoAmpliada button{position:absolute;top:calc(12px + env(safe-area-inset-top));right:14px;width:42px;height:42px;border:0;border-radius:50%;background:rgba(255,255,255,.16);color:#fff;font-size:20px;cursor:pointer}
 @media (hover:none){.balao{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}`;
 const JS_BALAO = `function tsBalao(m){
@@ -18292,8 +18607,8 @@ window.carregarGraficosIdeias=async function(){
       +'<div class="cartaoCustoIdeias"><div class="valor">'+(d.custos.gasto==null?'sem dados':moedaI(d.custos.gasto))+'</div><div class="rotulo">Gasto de anúncios registrado</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porLead)+'</div><div class="rotulo">Custo por lead ('+(d.custos.leads||0)+' lead(s) captado(s))</div></div>'
       +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porAnalise)+'</div><div class="rotulo">Custo por análise ('+d.custos.analises+' pasta(s) iniciada(s))</div></div>'
-      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVisita)+'</div><div class="rotulo">Custo por visita (etapa antiga removida)</div></div>'
-      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVenda)+'</div><div class="rotulo">Custo por venda (etapa antiga removida)</div></div></div>';
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVisita)+'</div><div class="rotulo">Custo por visita (gasto ÷ visitas feitas no período)</div></div>'
+      +'<div class="cartaoCustoIdeias"><div class="valor">'+moedaI(d.custos.porVenda)+'</div><div class="rotulo">Custo por venda (gasto ÷ vendas no período)</div></div></div>';
     html+='<h3>📅 Por '+({dia:'dia',semana:'semana',mes:'mês',bimestre:'bimestre',trimestre:'trimestre',semestre:'semestre',ano:'ano'}[d.granularidade]||'período')+'</h3>';
     var ultimos=d.serie.slice(-14);
     if(!ultimos.length)html+='<p class="graficoAviso">Sem dados no período.</p>';
@@ -18536,6 +18851,7 @@ function garantirTabelasMelhorias() {
       await banco.query('ALTER TABLE respostas_rapidas ADD COLUMN IF NOT EXISTS rodape_sequencia TEXT');
       await banco.query('CREATE TABLE IF NOT EXISTS respostas_rapidas_imagens (id TEXT PRIMARY KEY, mime TEXT, nome TEXT, tamanho INT, sha256 TEXT, conteudo TEXT, criado_em BIGINT, criado_por TEXT)');
       await banco.query('CREATE TABLE IF NOT EXISTS visitas_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, quando BIGINT, lembrete_min INT, lembrete_em BIGINT, lembrete_enviado_em BIGINT, status TEXT, anotacoes TEXT, criado_em BIGINT, atualizado_em BIGINT, atualizado_por TEXT)');
+      await banco.query('ALTER TABLE visitas_agendadas ADD COLUMN IF NOT EXISTS lembrete_confirmado_em BIGINT');
       await banco.query('CREATE TABLE IF NOT EXISTS mensagens_agendadas (id TEXT PRIMARY KEY, telefone TEXT, nome TEXT, texto TEXT, quando BIGINT, status TEXT, erro TEXT, criado_em BIGINT, criado_por TEXT, atualizado_em BIGINT, enviado_em BIGINT)');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_agendadas_status_quando_idx ON mensagens_agendadas (status, quando)');
       await banco.query('CREATE INDEX IF NOT EXISTS mensagens_agendadas_telefone_idx ON mensagens_agendadas (telefone, quando)');
@@ -19536,7 +19852,7 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
     const idIdempotenteRR = idModeloNovoIdempotente(operador, 'resposta-rapida',
       corpo.chaveIdempotencia);
     const rNome = await banco.query(
-      "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status <> 'recusado' OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
+      "SELECT nome_modelo FROM modelos_novos_fila WHERE nome_modelo = $1 AND (status NOT IN ('recusado','cancelado') OR meta_id IS NOT NULL) AND ($2::text IS NULL OR id <> $2)",
       [nomeModelo, idIdempotenteRR]);
     const jaNaMeta = (cacheModelos.lista || []).some(m =>
       m.nome === nomeModelo && (!m.idioma || m.idioma === 'pt_BR'));
@@ -19577,9 +19893,10 @@ app.post('/api/respostas-rapidas/modelo', async (req, res) => {
     }
     if (!idIdempotenteRR) {
       const gemeoRR = await banco.query(
-        "SELECT * FROM modelos_novos_fila WHERE origem='resposta-rapida' AND resposta_rapida_id=$1 AND categoria=$2 AND texto=$3 AND variaveis=$4 AND status IN ('criando','aguardando') AND id <> $5 ORDER BY criado_em DESC LIMIT 1",
+        "SELECT * FROM modelos_novos_fila WHERE origem='resposta-rapida' AND resposta_rapida_id=$1 AND categoria=$2 AND texto=$3 AND variaveis=$4 AND componentes=$6 AND status IN ('criando','aguardando') AND id <> $5 AND (criado_em < $7 OR (criado_em = $7 AND id < $5)) ORDER BY criado_em ASC, id ASC LIMIT 1",
         [String(resposta.id), validado.categoria, validado.texto,
-         JSON.stringify(validado.variaveis), id]);
+         JSON.stringify(validado.variaveis), id,
+         JSON.stringify(componentes), agora]);
       if (gemeoRR.rows.length) {
         await banco.query('DELETE FROM modelos_novos_fila WHERE id=$1', [id])
           .catch(() => {});
@@ -19683,11 +20000,11 @@ async function lerVisitaPorId(id) {
 async function gravarVisita(linha) {
   if (!banco) { visitasMemoria.set(linha.id, linha); return linha; }
   await garantirTabelasMelhorias();
-  const r = await banco.query('INSERT INTO visitas_agendadas (id,telefone,nome,quando,lembrete_min,lembrete_em,lembrete_enviado_em,status,anotacoes,criado_em,atualizado_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO UPDATE SET telefone=$2,nome=$3,quando=$4,lembrete_min=$5,lembrete_em=$6,lembrete_enviado_em=$7,status=$8,anotacoes=$9,atualizado_em=$11,atualizado_por=$12 RETURNING *',
+  const r = await banco.query('INSERT INTO visitas_agendadas (id,telefone,nome,quando,lembrete_min,lembrete_em,lembrete_enviado_em,status,anotacoes,criado_em,atualizado_em,atualizado_por,lembrete_confirmado_em) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (id) DO UPDATE SET telefone=$2,nome=$3,quando=$4,lembrete_min=$5,lembrete_em=$6,lembrete_enviado_em=$7,status=$8,anotacoes=$9,atualizado_em=$11,atualizado_por=$12,lembrete_confirmado_em=$13 RETURNING *',
     [linha.id, linha.telefone, linha.nome, linha.quando, linha.lembrete_min,
      linha.lembrete_em, linha.lembrete_enviado_em, linha.status,
      linha.anotacoes, linha.criado_em, linha.atualizado_em,
-     linha.atualizado_por]);
+     linha.atualizado_por, linha.lembrete_confirmado_em || null]);
   return r.rows[0] || linha;
 }
 function nomeClienteVisita(tel, nomePedido) {
@@ -19709,16 +20026,18 @@ function nomeClienteVisita(tel, nomePedido) {
 // pro cliente. Visita muito velha (servidor dormiu) nao acorda ninguem:
 // marca como avisada sem push.
 async function verificarLembretesVisita(agora) {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   const ts = agora || Date.now();
   return comTravaEstado('visitas-lembrete', async () => {
     let pendentes = [];
     if (!banco) {
       pendentes = [...visitasMemoria.values()].filter(v =>
-        v.status === 'agendada' && !v.lembrete_enviado_em &&
+        v.status === 'agendada' && !v.lembrete_confirmado_em &&
+        (!v.lembrete_enviado_em || Number(v.lembrete_enviado_em) < ts - 5 * 60000) &&
         v.lembrete_em && Number(v.lembrete_em) <= ts);
     } else {
       await garantirTabelasMelhorias();
-      const r = await banco.query("SELECT * FROM visitas_agendadas WHERE status = 'agendada' AND lembrete_enviado_em IS NULL AND lembrete_em IS NOT NULL AND lembrete_em <= $1 ORDER BY quando ASC LIMIT 20", [ts]);
+      const r = await banco.query("SELECT * FROM visitas_agendadas WHERE status = 'agendada' AND lembrete_confirmado_em IS NULL AND (lembrete_enviado_em IS NULL OR lembrete_enviado_em < $2) AND lembrete_em IS NOT NULL AND lembrete_em <= $1 ORDER BY quando ASC LIMIT 20", [ts, ts - 5 * 60000]);
       pendentes = r.rows;
     }
     let avisadas = 0;
@@ -19729,14 +20048,20 @@ async function verificarLembretesVisita(agora) {
       if (banco) {
         const claimVis = await banco.query(
           'UPDATE visitas_agendadas SET lembrete_enviado_em=$2, atualizado_em=$2 ' +
-          'WHERE id=$1 AND lembrete_enviado_em IS NULL RETURNING id',
-          [linha.id, ts]);
+          'WHERE id=$1 AND lembrete_confirmado_em IS NULL AND (lembrete_enviado_em IS NULL OR lembrete_enviado_em < $3) RETURNING id',
+          [linha.id, ts, ts - 5 * 60000]);
         if (!claimVis.rows.length) continue;
       }
       linha.lembrete_enviado_em = ts;
       linha.atualizado_em = ts;
       if (!banco) await gravarVisita(linha);
-      if (velha) continue;
+      if (velha) {
+        linha.lembrete_confirmado_em = ts;
+        if (banco) await banco.query(
+          'UPDATE visitas_agendadas SET lembrete_confirmado_em=$2 WHERE id=$1',
+          [linha.id, ts]).catch(() => {});
+        continue;
+      }
       const nome = linha.nome || linha.telefone;
       const hora = new Date(quando).toLocaleString('pt-BR', {
         timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
@@ -19753,7 +20078,14 @@ async function verificarLembretesVisita(agora) {
         }, 'Guaraci Mariano');
         enviadosPush = (rPush && rPush.enviados) || 0;
       } catch (e) { console.log('visita: erro no push do lembrete', e.message); }
-      if (enviadosPush > 0) avisadas++;
+      if (enviadosPush > 0) {
+        avisadas++;
+        linha.lembrete_confirmado_em = Date.now();
+        if (banco) await banco.query(
+          'UPDATE visitas_agendadas SET lembrete_confirmado_em=$2 WHERE id=$1 AND lembrete_enviado_em=$3',
+          [linha.id, linha.lembrete_confirmado_em, ts]).catch(() => {});
+        else await gravarVisita(linha).catch(() => {});
+      }
       else {
         // M12: push nao saiu (sem inscricao/falha): limpa o claim pra
         // tentar no proximo ciclo, ate a visita ficar velha (2h).
@@ -19835,6 +20167,10 @@ app.post('/api/visitas', async (req, res) => {
         Number(anterior.quando) === Math.round(quando) &&
         Number(anterior.lembrete_min || 0) === lembreteMin)
         ? (anterior.lembrete_enviado_em || null) : null,
+      lembrete_confirmado_em: (anterior &&
+        Number(anterior.quando) === Math.round(quando) &&
+        Number(anterior.lembrete_min || 0) === lembreteMin)
+        ? (anterior.lembrete_confirmado_em || null) : null,
       status: 'agendada',
       anotacoes: String(corpo.anotacoes === undefined
         ? (anterior && anterior.anotacoes) || '' : corpo.anotacoes)
@@ -19865,8 +20201,10 @@ app.post('/api/visitas/status', async (req, res) => {
     const linha = Object.assign({}, anterior, {
       status: status, atualizado_em: Date.now(), atualizado_por: operador });
     // Reabrir visita futura volta a poder lembrar; feita/cancelada nao.
-    if (status === 'agendada' && Number(linha.quando) > Date.now())
+    if (status === 'agendada' && Number(linha.quando) > Date.now()) {
       linha.lembrete_enviado_em = null;
+      linha.lembrete_confirmado_em = null;
+    }
     const salva = await gravarVisita(linha);
     res.json({ ok: true, semBanco: !banco, visita: visitaPublica(salva),
       visitas: await listarVisitasTelefone(String(anterior.telefone)) });
@@ -19972,7 +20310,8 @@ async function janela24hBanco235(tel, agora) {
   } catch (e) { console.log('janela24h: erro consultando banco', e.message); }
   return memoria;
 }
-function nomeCliente235(tel) {
+function nomeCliente235(telBruto) {
+  const tel = resolverAliasPacote(String(telBruto || '').replace(/[^0-9]/g, '')) || telBruto; // M7 principal
   const ficha = fichasContatos.get(String(tel));
   if (ficha && ficha.nome) return String(ficha.nome).slice(0, 120);
   const salvo = cacheNomesSalvos.get(String(tel));
@@ -20022,11 +20361,15 @@ async function listarVisitasAgenda235(desdeTs, ateTs) {
   const [rAtras, rPeriodo] = await Promise.all([
     banco.query(
       "SELECT * FROM visitas_agendadas WHERE quando >= $1 AND quando < $2 AND status='agendada' " +
-      'ORDER BY quando DESC LIMIT 100', [desdeTs, corte]),
+      'ORDER BY quando DESC LIMIT 101', [desdeTs, corte]),
     banco.query(
       'SELECT * FROM visitas_agendadas WHERE quando >= $1 AND quando < $2 ' +
-      'ORDER BY quando ASC LIMIT 500', [corte, ateTs])]);
-  return [...rAtras.rows.reverse(), ...rPeriodo.rows].map(visitaPublica);
+      'ORDER BY quando ASC LIMIT 501', [corte, ateTs])]);
+  const listaAgenda = [...rAtras.rows.slice(0, 100).reverse(),
+    ...rPeriodo.rows.slice(0, 500)].map(visitaPublica);
+  // B5 servidor: flag por consulta que bateu o teto (101/501 = tem mais).
+  listaAgenda.truncadoAgenda = rAtras.rows.length > 100 || rPeriodo.rows.length > 500;
+  return listaAgenda;
 }
 async function montarAgenda235(diasPedido, agora) {
   const ts = agora || Date.now();
@@ -20055,8 +20398,8 @@ async function montarAgenda235(diasPedido, agora) {
   }
   return { ok: true, semBanco: !banco, hoje: hoje, amanha: amanha,
     dias: dias, geradoEm: ts, grupos: grupos,
-    truncado: visitas.length >= 500,
-    avisoTruncado: visitas.length >= 500
+    truncado: !!visitas.truncadoAgenda,
+    avisoTruncado: visitas.truncadoAgenda
       ? 'Agenda muito cheia: pode ter visita fora da lista (teto de 500 no período + 100 atrasadas).'
       : '',
     totais: { atrasadas: grupos.atrasadas.length,
@@ -20191,6 +20534,17 @@ app.post('/api/mensagens-agendadas', async (req, res) => {
   const janela = await janela24hBanco235(tel, agora);
   if (!janela.aberta)
     return res.status(400).json({ erro: 'A janela de 24h desse cliente já fechou, então mensagem comum agendada não sairia. Pra ele, usa um modelo aprovado.' });
+  // M7: valida o texto FINAL (nome + assinatura) ja ao agendar, pra
+  // nao nascer agendada inviavel que so falha na hora marcada.
+  try {
+    if (!assinaturaCarregada)
+      await Promise.race([garantirAssinatura(),
+        new Promise(r => setTimeout(r, 5000))]);
+    const textoFinalAg = aplicarAssinatura(
+      preencherNomeRobo(texto.trim(), nomeCliente235(tel)));
+    if (textoFinalAg.length > 4096)
+      return res.status(400).json({ erro: 'Mensagem longa demais com o nome e a assinatura (' + textoFinalAg.length + ' letras, máximo 4096). Encurta um pouco e agenda de novo.' });
+  } catch (eValAg) { /* assinatura indisponivel: envio confere de novo */ }
   try {
     const pendentes = (await listarAgendadasTelefone235(tel)).pendentes;
     // G8: chave do cliente -> id deterministico; sem chave, duplicata
@@ -20365,6 +20719,7 @@ async function enviarAgendada235(linha, agora) {
   }
 }
 async function processarMensagensAgendadas235(agoraPedido) {
+  if (exclusivaAtivaPacote()) return; // auditoria total G3: adia pra depois da exclusiva
   const agora = agoraPedido || Date.now();
   if (typeof restaurandoBackup !== 'undefined' &&
       (restaurandoBackup || restauracaoRecargaPendente))
@@ -21680,9 +22035,9 @@ const SCRIPT_MELHORIAS_234 = `<script>
           } catch (e) {}
           return;
         }
-        if (d.erro && String(d.erro).indexOf('chave de envio') !== -1)
-          envioSequenciaRR.chave = 'rrseq-' + Date.now().toString(36) +
-            '-' + Math.random().toString(36).slice(2, 12);
+        // Auditoria total G5: NUNCA gerar chave nova aqui — reenviaria
+        // os blocos que ja chegaram. A chave original fica; o aviso
+        // manda desfazer a edicao antes de retomar.
         fb.textContent = '⚠️ ' + (d.erro ||
           'Não consegui enviar a sequência. Tenta de novo.');
         fb.className = 'fichaFeedback erro';
@@ -22508,6 +22863,7 @@ const SCRIPT_MELHORIAS_235 = `<script>
     'padding:5px 11px;font-weight:700;font-size:12.5px;cursor:pointer;' +
     'font-family:inherit}' +
     '@media(max-width:768px){#faixaVisitasHoje.temVisita235{display:flex}}' +
+    'body.celular-paisagem #faixaVisitasHoje.temVisita235{display:flex}' +
     '#faixaAgendadas{display:none;padding:7px 12px;background:#eff6ff;' +
     'border-bottom:1px solid #bfdbfe;font-size:13px;color:#1e3a5f}' +
     '#faixaAgendadas .itemAgendada235{display:flex;gap:8px;' +
@@ -22627,16 +22983,21 @@ const SCRIPT_MELHORIAS_235 = `<script>
       if ((g.atrasadas || []).length)
         html += grupoAgenda235('⚠️ Atrasadas (passou e ninguém marcou)',
           g.atrasadas, '');
-      html += grupoAgenda235('Hoje', g.hoje || [],
+      var totAgenda = d.totais || {};
+      html += grupoAgenda235('Hoje (' + (totAgenda.hojeAgendadas || 0) +
+        ' agendada(s) · ' + (totAgenda.hojeFeitas || 0) + ' feita(s) · ' +
+        (totAgenda.hojeCanceladas || 0) + ' cancelada(s))', g.hoje || [],
         'Nenhuma visita hoje.');
       html += grupoAgenda235('Amanhã', g.amanha || [],
         'Nenhuma visita amanhã.');
       html += grupoAgenda235('Próximos dias (até 7 dias)',
         g.proximos || [], 'Nenhuma visita nos próximos dias.');
       caixa.innerHTML = html;
-      if (fb) fb.textContent = d.semBanco
-        ? '⚠️ Sem banco agora: mostrando só o que está na memória do servidor.'
-        : '';
+      if (fb) fb.textContent = d.avisoTruncado
+        ? '⚠️ ' + d.avisoTruncado
+        : d.semBanco
+          ? '⚠️ Sem banco agora: mostrando só o que está na memória do servidor.'
+          : '';
       desenharFaixaVisitasHoje235();
     } catch (e) {
       caixa.innerHTML = '<p>Não consegui carregar a agenda: ' +
@@ -22682,26 +23043,58 @@ const SCRIPT_MELHORIAS_235 = `<script>
   if (coluna235 && lista235 && lista235.parentNode === coluna235)
     coluna235.insertBefore(faixaHoje, lista235);
   function desenharFaixaVisitasHoje235() {
-    var hoje = agendaDados235 && agendaDados235.grupos
-      ? (agendaDados235.grupos.hoje || [])
-          .filter(function(v) { return v.status === 'agendada'; })
-      : [];
-    if (!hoje.length) {
+    var gruposFaixa = agendaDados235 && agendaDados235.grupos
+      ? agendaDados235.grupos : {};
+    var atrasadasFaixa = (gruposFaixa.atrasadas || [])
+      .filter(function(v) { return v.status === 'agendada'; });
+    var hoje = (gruposFaixa.hoje || [])
+      .filter(function(v) { return v.status === 'agendada'; });
+    var todasFaixa = atrasadasFaixa.map(function(v) {
+        return Object.assign({}, v, { atrasadaFaixa: true }); })
+      .concat(hoje);
+    if (!todasFaixa.length) {
       faixaHoje.className = '';
       faixaHoje.innerHTML = '';
       return;
     }
     faixaHoje.className = 'temVisita235';
-    faixaHoje.innerHTML = '<span class="rotFaixa235">📅 Hoje:</span>' +
-      hoje.map(function(v) {
-        return '<button type="button" data-telefone="' +
-          esc235(v.telefone) + '">' +
+    faixaHoje.innerHTML = '<span class="rotFaixa235">📅 Visitas:</span>' +
+      todasFaixa.map(function(v) {
+        var nomeFaixa = v.nome || telFmt235(v.telefone);
+        return '<span style="display:inline-flex;gap:2px;align-items:center">' +
+          '<button type="button" data-telefone="' + esc235(v.telefone) +
+          '" title="' + esc235(nomeFaixa + ' ' + v.telefone) + '">' +
+          (v.atrasadaFaixa ? '⚠️ atrasada ' : '') +
           esc235(v.hora || hora235(v.quando)) + ' ' +
-          esc235((v.nome || telFmt235(v.telefone)).split(' ')[0]) +
-          '</button>';
+          esc235(nomeFaixa.split(' ').slice(0, 2).join(' ')) + '</button>' +
+          '<button type="button" data-visita-feita="' + esc235(v.id) +
+          '" title="Marcar visita de ' + esc235(nomeFaixa) + ' como feita" ' +
+          'aria-label="Marcar visita como feita" style="min-width:40px;min-height:40px">✓</button>' +
+          '<button type="button" data-visita-cancelar="' + esc235(v.id) +
+          '" title="Cancelar visita de ' + esc235(nomeFaixa) + '" ' +
+          'aria-label="Cancelar visita" style="min-width:40px;min-height:40px">✕</button></span>';
       }).join('');
   }
-  faixaHoje.addEventListener('click', function(e) {
+  faixaHoje.addEventListener('click', async function(e) {
+    var btnFeita = e.target.closest('[data-visita-feita]');
+    var btnCancelar = e.target.closest('[data-visita-cancelar]');
+    if (btnFeita || btnCancelar) {
+      var idFaixa = (btnFeita || btnCancelar).getAttribute(
+        btnFeita ? 'data-visita-feita' : 'data-visita-cancelar');
+      var statusFaixa = btnFeita ? 'feita' : 'cancelada';
+      if (statusFaixa === 'cancelada' && !confirm('Cancelar essa visita?')) return;
+      (btnFeita || btnCancelar).disabled = true;
+      try {
+        await post235('/api/visitas/status', { id: idFaixa, status: statusFaixa });
+        avisar235(statusFaixa === 'feita' ? '✅ Visita marcada como feita.'
+          : '🚫 Visita cancelada.');
+        await carregarAgenda235();
+      } catch (errFaixa) {
+        (btnFeita || btnCancelar).disabled = false;
+        avisar235('⚠️ ' + errFaixa.message);
+      }
+      return;
+    }
     var alvo = e.target.closest('[data-telefone]');
     if (alvo) abrirConversa235(alvo.getAttribute('data-telefone'));
   });
@@ -22739,11 +23132,19 @@ const SCRIPT_MELHORIAS_235 = `<script>
           d.primeiraRespostaHoje.medianaMs != null
           ? (d.primeiraRespostaHoje.medianaMs < 60000
             ? Math.max(1, Math.round(d.primeiraRespostaHoje.medianaMs / 1000)) + 's'
-            : Math.round(d.primeiraRespostaHoje.medianaMs / 60000) + 'min')
+            : d.primeiraRespostaHoje.medianaMs < 3600000
+              ? Math.round(d.primeiraRespostaHoje.medianaMs / 60000) + 'min'
+              : Math.floor(d.primeiraRespostaHoje.medianaMs / 3600000) + 'h' +
+                String(Math.round((d.primeiraRespostaHoje.medianaMs % 3600000) / 60000)).padStart(2, '0') + 'min')
           : '—',
-          'tempo de primeira resposta hoje (mediana' +
+          'primeira resposta hoje (mediana da 1ª msg do cliente no dia, resposta humana' +
           (d.primeiraRespostaHoje && d.primeiraRespostaHoje.conversas
-            ? ', ' + d.primeiraRespostaHoje.conversas + ' conversa(s)' : '') + ')') +
+            ? ', ' + d.primeiraRespostaHoje.conversas + ' conversa(s)' : '') +
+          (d.primeiraRespostaHoje && d.primeiraRespostaHoje.pendentes
+            ? '; +' + d.primeiraRespostaHoje.pendentes + ' esperando' +
+              (d.primeiraRespostaHoje.maiorEsperaPendenteMs
+                ? ', maior espera ' + Math.round(d.primeiraRespostaHoje.maiorEsperaPendenteMs / 60000) + 'min' : '')
+            : '') + ')') +
         '</div>';
       var dd = d.definicoes || {};
       defs.innerHTML = '<b>Como conto:</b><br>' +
@@ -22753,9 +23154,11 @@ const SCRIPT_MELHORIAS_235 = `<script>
         (d.pastasSemBanco
           ? '<br>⚠️ Pastas sem banco agora: os números de pasta podem ' +
             'estar incompletos.' : '');
-      if (fb) fb.textContent = d.semBanco
-        ? '⚠️ Sem banco agora: números só do que está na memória do servidor.'
-        : '';
+      if (fb) fb.textContent = d.parcial
+        ? '⚠️ Números parciais agora: alguma leitura do banco falhou, confere de novo daqui a pouco.'
+        : d.semBanco
+          ? '⚠️ Sem banco agora: números só do que está na memória do servidor.'
+          : '';
     } catch (e) {
       grade.innerHTML = '<p>Não consegui montar o resumo: ' +
         esc235(e.message) + '</p>';
@@ -22900,10 +23303,27 @@ const SCRIPT_MELHORIAS_235 = `<script>
     '<button type="button" class="botaoTela secundario" ' +
     'id="btnFecharAgendar235">Voltar sem agendar</button></div>';
   document.body.appendChild(modalAgendar);
+  var rascunhosAgendar235 = {}; // telefone -> {texto, quando}
+  function guardarRascunhoAgendar235() {
+    var tel = (typeof agendarDestino235 !== 'undefined' && agendarDestino235) ? agendarDestino235.telefone : '';
+    if (!tel) return;
+    rascunhosAgendar235[tel] = {
+      texto: document.getElementById('agendarTexto235').value,
+      quando: document.getElementById('agendarQuando235').value };
+  }
   modalAgendar.addEventListener('click', function(e) {
-    if (e.target === modalAgendar) fecharAgendar235();
+    if (e.target !== modalAgendar) return;
+    // Auditoria total G3 (celular): fundo nao perde texto/hora calado.
+    var textoAtual = document.getElementById('agendarTexto235').value;
+    if (textoAtual.trim() &&
+        !confirm('Fechar sem agendar? O texto fica guardado como rascunho desta conversa pra quando reabrir.')) return;
+    guardarRascunhoAgendar235();
+    fecharAgendar235();
   });
-  function fecharAgendar235() { modalAgendar.style.display = 'none'; }
+  function fecharAgendar235() {
+    guardarRascunhoAgendar235();
+    modalAgendar.style.display = 'none';
+  }
   function valorDatetimeLocal235(quando) {
     var d = new Date(quando);
     function p(n) { return String(n).padStart(2, '0'); }
@@ -22972,10 +23392,16 @@ const SCRIPT_MELHORIAS_235 = `<script>
     document.getElementById('btnConfirmarAgendar235').textContent =
       '🕐 Agendar pra ' + (agendarDestino235.nome || atual);
     var campo = document.getElementById('texto');
+    var rascunhoAg = rascunhosAgendar235[atual];
+    // Reabrir NAO sobrescreve: rascunho desta conversa vence o composer.
     document.getElementById('agendarTexto235').value =
-      campo ? campo.value : '';
+      (rascunhoAg && rascunhoAg.texto) ? rascunhoAg.texto
+        : (campo ? campo.value : '');
     document.getElementById('agendarQuando235').value =
-      valorDatetimeLocal235(Date.now() + 3600000);
+      (rascunhoAg && rascunhoAg.quando &&
+        new Date(rascunhoAg.quando).getTime() > Date.now())
+        ? rascunhoAg.quando
+        : valorDatetimeLocal235(Date.now() + 3600000);
     document.getElementById('agendarFeedback235').textContent = '';
     avisoJanelaAgendar235();
     atualizarPreviaAgendada235();
@@ -23022,6 +23448,8 @@ const SCRIPT_MELHORIAS_235 = `<script>
           { telefone: tel, texto: texto, quando: quando,
             chaveIdempotencia: btn.dataset.chaveAgendada });
         btn.dataset.chaveAgendada = ''; btn.dataset.chaveConteudo = '';
+        delete rascunhosAgendar235[tel];
+        document.getElementById('agendarTexto235').value = '';
         agendadasAtual235 = { pendentes: d.pendentes || [],
           recentes: d.recentes || [] };
         telAgendadas235 = tel;
@@ -23220,7 +23648,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #filtroEtiqueta button{width:100%;box-sizing:border-box}
 #filtroBtn,#filtroSub10Btn{background:#f0f2f5;color:#111b21;border:1px solid transparent;font-weight:600;text-align:left;border-radius:10px;padding:11px 14px;font-size:14px}
 #filtroBtn:hover,#filtroSub10Btn:hover{background:#e9edef}
-#listaFiltro,#listaFiltroSub10{margin-top:6px}
+#listaFiltro,#listaFiltroSub10{margin-top:6px;max-height:min(50dvh,420px);overflow-y:auto}
+@media(max-width:768px){#direita .btnFecharFicha,#direita [onclick*="fecharFicha"]{position:sticky;top:0;z-index:5;background:#fff}}
 #busca{width:100%;box-sizing:border-box;margin-top:10px;background:#f0f2f5;border:1px solid transparent;border-radius:10px;padding:11px 14px;font-size:16px}
 #busca:focus{background:#fff;border-color:#dc2626;outline:none}
 #btnAguardando{width:100%;box-sizing:border-box;background:#f3f4f6;color:#4b5563;border:1px solid #d1d5db!important;border-radius:10px;padding:11px 14px;font-weight:700;font-size:14px;text-align:left;cursor:pointer;margin-bottom:10px}
@@ -23344,7 +23773,7 @@ input.campoInlineModelo::placeholder{color:#b91c1c;opacity:.65}
 .previaVariaveis:has(.previaWhatsFundo){background:transparent;padding:0}
 .previaModelo:has(.previaWhatsFundo),#previaModeloDisparo:has(.previaWhatsFundo),#previaModeloCampanha:has(.previaWhatsFundo),#previaTextoLote:has(.previaWhatsFundo){background:transparent;padding:0;white-space:normal}
 .caixaVariaveisModelo{max-height:62vh;max-height:62dvh}
-.modeloFbGrade{display:grid;grid-template-columns:1fr;grid-template-areas:"nome" "cab" "corpo" "previa" "rodape" "botoes" "acoes";gap:2px 18px;align-items:start}
+.modeloFbGrade{container-type:inline-size;display:grid;grid-template-columns:1fr;grid-template-areas:"nome" "cab" "corpo" "previa" "rodape" "botoes" "acoes";gap:2px 18px;align-items:start}
 .modeloFbSecNome{grid-area:nome}.modeloFbSecCab{grid-area:cab}.modeloFbSecCorpo{grid-area:corpo}.modeloFbSecPrevia{grid-area:previa}.modeloFbSecRodape{grid-area:rodape}.modeloFbSecBotoes{grid-area:botoes}.modeloFbSecAcoes{grid-area:acoes}
 @container (min-width:760px){.modeloFbGrade{grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"nome previa" "cab previa" "corpo previa" "rodape previa" "botoes previa" "acoes acoes"}.modeloFbSecPrevia{position:sticky;top:0}}
 input.campoInlineModelo{display:inline-block;width:auto;max-width:100%;box-sizing:border-box;padding:4px 8px;margin:2px 1px;border:1.5px solid #dc2626;border-radius:8px;background:#fff;color:#111b21;vertical-align:middle;font:inherit}
@@ -23430,7 +23859,7 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 #caixaModelo{flex:1 1 auto;min-width:0}
 #modeloBtn{width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .listaTopo,.listaModelosBox{max-width:calc(100vw - 24px)}
-.previaModelo{right:0;bottom:calc(100% + 8px);max-width:calc(100vw - 24px);max-height:min(42dvh,380px)}.previaModelo button{position:sticky;bottom:0}
+.listaModelosBox{max-height:34dvh}.previaModelo{right:0;bottom:calc(100% + 36dvh);max-width:calc(100vw - 24px);max-height:min(34dvh,320px)}.previaModelo button{position:sticky;bottom:0}
 .modal{padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom))}
 }
 /* ===== Composer estilo WhatsApp (digitar/enviar compacto) ===== */
@@ -23960,6 +24389,17 @@ body:not(.celular-paisagem) #lista .cronometroEspera{font-size:11.5px;line-heigh
 body:not(.celular-paisagem) #lista .etiqueta{font-size:10px;line-height:1.5;padding:0 6px;margin-top:1px}
 body:not(.celular-paisagem) #lista .naoLida{margin-top:2px}
 body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
+/* Auditoria total G1 (computador): minimo 7 visiveis sem mexer no
+   topo 28/24. Estrela estreita so no desktop (celular mantem 40px),
+   ultima mensagem em linha propria com reticencias, prazo+cronometro
+   dividindo linha. */
+body:not(.celular-paisagem) #lista .item{gap:7px}
+body:not(.celular-paisagem) #lista .btnFavoritaPacote{width:22px;height:36px;font-size:16px}
+body:not(.celular-paisagem) #lista .ultima{flex:1 1 100%}
+body:not(.celular-paisagem) #lista .textoItem>div{margin-top:0!important}
+}
+@media(min-width:769px) and (pointer:coarse){
+body:not(.celular-paisagem) #lista .btnFavoritaPacote{width:32px;height:40px}
 }
 /* ===== Chips do topo do mesmo tamanho (01/01): projeto e
    sub-etiqueta com a mesma largura (a do mais largo, com teto) e a
@@ -23975,6 +24415,11 @@ body:not(.celular-paisagem) #lista .pontoEspera{margin-top:6px}
    dropdown dos chips ancorado pela direita (nao corta) e fonte da
    busca 16px no toque (iPhone nao da zoom), altura 28px mantida. */
 @media(max-width:768px){#listaEtiquetasTopo,#listaSub10Topo{left:auto;right:0;width:min(248px,calc(100vw - 24px))}}
+body.celular-paisagem #coluna{padding-left:env(safe-area-inset-left)}
+body.celular-paisagem #direita{padding-right:env(safe-area-inset-right)}
+#modalRespostasRapidas,#modalAgendar235,#modalLote{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right);padding-bottom:env(safe-area-inset-bottom);box-sizing:border-box}
+#modalRespostasRapidas .caixaRR>#btnFecharRR,#modalAgendar235 .caixa235 .acoesAgendar235{position:sticky;bottom:0;background:#fff;z-index:3}
+.rrPreviaBotoes{position:sticky;bottom:0;background:#fff;padding:8px 0}
 body.celular-paisagem #listaEtiquetasTopo,body.celular-paisagem #listaSub10Topo{left:auto;right:0;width:min(248px,calc(100vw - 24px))}
 @media(pointer:coarse){#coluna #busca{font-size:16px!important}#coluna #busca::placeholder{font-size:12px}}
 </style></head><body data-tela="atendimento" class="sem-conversa direita-fechada">
@@ -24008,7 +24453,7 @@ body.celular-paisagem #listaEtiquetasTopo,body.celular-paisagem #listaSub10Topo{
 <div id="painelEmojis" aria-label="Seletor de emojis"><div id="abasEmojis"></div><div id="gradeEmojis"></div></div>
 <div id="linhaComposer">
 <button id="btnAnexar" onclick="document.getElementById('arquivoAnexo').click()" aria-label="Anexar arquivo" title="Anexar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-<input type="file" id="arquivoAnexo" style="display:none" onchange="enviarArquivo(this)">
+<input type="file" id="arquivoAnexo" style="display:none" multiple accept="image/jpeg,image/png,image/heic,image/heif,video/mp4,video/3gpp,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt" onchange="enviarArquivo(this)">
 <div id="caixaTextoComposer"><button id="btnEmoji" onclick="alternarEmojis(event)" aria-label="Emojis" title="Emojis"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c.8 1.2 2 1.9 3.5 1.9s2.7-.7 3.5-1.9"/><circle cx="9" cy="9.5" r=".6" fill="currentColor"/><circle cx="15" cy="9.5" r=".6" fill="currentColor"/></svg></button><textarea id="texto" placeholder="Mensagem" rows="1" aria-label="Mensagem"></textarea></div>
 <button type="button" id="btnCancelarGravacao" onclick="cancelarGravacao()" aria-label="Cancelar gravação" title="Cancelar gravação" style="display:none">✕ Cancelar</button><button id="btnGravar" onclick="acaoComposer()" aria-label="Gravar áudio" title="Gravar áudio"><span id="iconeComposer"></span><span id="tempoGravacao"></span></button>
 </div>
@@ -24317,7 +24762,7 @@ function horasParada(c){return Math.max(1,Math.floor((Date.now()-c.ultimaCliente
    reagir na hora, antes da proxima atualizacao da lista. */
 let vistasLocais={};
 function vistoAteConversa(c){return Math.max(Number(c&&c.vistoAteTs)||0,vistasLocais[c.telefone]||0)}
-function conversaAguardando(c){if(!c||!c.ultimaClienteTs)return false;if(c.ultima&&['system','unsupported','unknown','reaction','request_welcome'].indexOf(c.ultima.tipo)!==-1&&c.ultima.ts>=c.ultimaClienteTs&&c.ultima.de==='cliente')return false;if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))return false;if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;if(vistoAteConversa(c)>=c.ultimaClienteTs)return false;if(typeof c.ultimoAtendimentoTs!=='undefined')return !c.ultimoAtendimentoTs||c.ultimoAtendimentoTs<c.ultimaClienteTs;return !!(c.ultima&&c.ultima.de==='cliente')}
+function conversaAguardando(c){if(!c||!c.ultimaClienteTs)return false;/* M2: mesmo segundo vale seq, igual servidor */if(c.ultimaClienteSeq&&c.vistoAteSeq&&c.vistoAteTs===c.ultimaClienteTs&&c.ultimaClienteSeq>c.vistoAteSeq){if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))return false;if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;if(!c.ultimoAtendimentoTs)return true;if(c.ultimoAtendimentoTs!==c.ultimaClienteTs)return c.ultimoAtendimentoTs<c.ultimaClienteTs;return !(c.ultimoAtendimentoSeq&&c.ultimoAtendimentoSeq>c.ultimaClienteSeq)}if(c.ultimoAtendimentoTs&&c.ultimoAtendimentoTs===c.ultimaClienteTs&&c.ultimoAtendimentoSeq&&c.ultimaClienteSeq&&c.ultimoAtendimentoSeq>c.ultimaClienteSeq)return false;if(c.ultima&&['system','unsupported','unknown','reaction','request_welcome'].indexOf(c.ultima.tipo)!==-1&&c.ultima.ts>=c.ultimaClienteTs&&c.ultima.de==='cliente')return false;if(c.arquivada||(typeof cacheArquivadas!=='undefined'&&cacheArquivadas[c.telefone]))return false;if(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada)return false;if(vistoAteConversa(c)>=c.ultimaClienteTs)return false;if(typeof c.ultimoAtendimentoTs!=='undefined')return !c.ultimoAtendimentoTs||c.ultimoAtendimentoTs<c.ultimaClienteTs;return !!(c.ultima&&c.ultima.de==='cliente')}
 function marcarConversaVista(tel,tsCliente){if(!tel||!tsCliente)return false;const item=listaAtual.find(function(c){return c.telefone===tel});const jaVisto=Math.max(vistasLocais[tel]||0,item?Number(item.vistoAteTs)||0:0);if(jaVisto>=tsCliente)return false;vistasLocais[tel]=tsCliente;if(item)item.vistoAteTs=tsCliente;fetch('/api/conversa-vista',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({telefone:tel,vistoAteTs:tsCliente})}).catch(function(){});try{assinaturaLista=''}catch(e){}desenharLista(listaAtual);atualizarBadgeMenu();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();return true}
 /* Conversas que ele ja tinha aberto neste aparelho antes desta versao
    (registro local de lidas) sobem pro servidor uma vez, pra numeracao
@@ -24541,7 +24986,7 @@ function redesenharPreservandoFoco(container, html) {
 let cacheNomes=lerLocal('nomesEtiquetas','[]'),cacheNomesSub=lerLocal('nomesSub10','[]'),cacheMapa=lerLocal('etiquetasConversas','{}'),cacheSub=lerLocal('sub10Conversas','{}'),cacheSub11=lerLocal('sub11Conversas','{}'),cacheSubs=lerLocal('subsEtiquetas','{}'),cacheCores=lerLocal('coresEtiquetas','[]');
 function nomesEtiquetas(){const total=Math.max(2,cacheNomes.length);const nomes=[];for(let i=0;i<total;i++)nomes.push(cacheNomes[i]||(i===0?'1 - Mario Lopes':i===1?'2 - Rua da Mooca':(i+1)+' - Nova etiqueta'));return nomes}
 function sincronizarCoresEtiquetas(){const total=nomesEtiquetas().length;CORES_ETIQUETAS=[];for(let i=0;i<total;i++){const c=cacheCores[i];CORES_ETIQUETAS.push(c&&c.charAt(0)==='#'&&c.length===7?c:PALETA_ETIQUETAS[i%PALETA_ETIQUETAS.length])}}
-function subEtiquetaDe(tel,idx){if(idx===undefined)idx=cacheMapa[tel];if(idx===undefined)return undefined;const subs=cacheSubs[tel]||{};if(subs[idx]!==undefined)return subs[idx];return idx===0?cacheSub[tel]:idx===1?cacheSub11[tel]:undefined}
+function subEtiquetaDe(tel,idx){if(idx===undefined)idx=cacheMapa[tel];if(idx===undefined||idx>=nomesEtiquetas().length)return undefined;const subs=cacheSubs[tel]||{};const subBruta=subs[idx]!==undefined?subs[idx]:(idx===0?cacheSub[tel]:idx===1?cacheSub11[tel]:undefined);return (Number.isInteger(subBruta)&&subBruta>=0&&subBruta<10)?subBruta:undefined}
 function definirSubLocal(tel,idx,v){if(!cacheSubs[tel])cacheSubs[tel]={};if(v===undefined||v===null)delete cacheSubs[tel][idx];else cacheSubs[tel][idx]=v;if(idx===0){if(v===undefined||v===null)delete cacheSub[tel];else cacheSub[tel]=v}if(idx===1){if(v===undefined||v===null)delete cacheSub11[tel];else cacheSub11[tel]=v}}
 (function migrarEtiquetasLocais(){try{if(localStorage.getItem('etiquetasSistemaVersao')==='2'){sincronizarCoresEtiquetas();return}
 const antigo=cacheNomes.length>=9||cacheNomes[9]||cacheNomes[10]||Object.values(cacheMapa).some(function(v){return Number(v)===9||Number(v)===10});
@@ -26161,7 +26606,7 @@ const localTem=Object.keys(cacheMapa).length||Object.keys(cacheSub).length||Obje
 let jaImportouLocal=false;try{jaImportouLocal=localStorage.getItem('etiquetasImportadasBanco')==='1'}catch(e){}
 if(vazio&&localTem&&!jaImportouLocal){const ri=await fetch('/api/etiquetas/importar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapa:cacheMapa,sub:cacheSub,sub11:cacheSub11,subs:cacheSubs,nomes:cacheNomes,cores:cacheCores,nomesSub:cacheNomesSub})});
 if(ri.ok){try{localStorage.setItem('etiquetasImportadasBanco','1')}catch(e){}}}
-else if(!vazio){cacheMapa=d.mapa||{};cacheSub=d.sub||{};cacheSub11=d.sub11||{};cacheSubs=d.subs||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.cores||[]).length)cacheCores=d.cores;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;sincronizarCoresEtiquetas();backupEtiquetasLocal()}
+else if(!vazio){cacheMapa={};const totalEtqCarga=(d.nomes||[]).length||nomesEtiquetas().length;for(const telCarga in (d.mapa||{})){const idxCarga=d.mapa[telCarga];if(Number.isInteger(idxCarga)&&idxCarga>=0&&idxCarga<totalEtqCarga)cacheMapa[telCarga]=idxCarga}/* M1: indice orfao vira sem etiqueta na tela, banco intacto */cacheSub=d.sub||{};cacheSub11=d.sub11||{};cacheSubs=d.subs||{};if((d.nomes||[]).length)cacheNomes=d.nomes;if((d.cores||[]).length)cacheCores=d.cores;if((d.nomesSub||[]).length)cacheNomesSub=d.nomesSub;sincronizarCoresEtiquetas();backupEtiquetasLocal()}
 montarFiltro();montarSelectConversa();carregarLista()}catch(e){}}
 function atualizarBtnArquivar(){const b=document.getElementById('btnArquivar');b.style.display=atual?'':'none';b.textContent=arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar';const bf=document.getElementById('btnArquivarFicha');if(bf){bf.textContent=atual&&arquivadasConversas()[atual]?'🗄️ Desarquivar':'🗄️ Arquivar'}const sv2=document.getElementById('fichaSituacaoValor');if(sv2&&atual)sv2.textContent=((cacheFechadas[atual]&&cacheFechadas[atual].fechada)?'Conversa fechada':'Conversa aberta')+(arquivadasConversas()[atual]?' · arquivada':'');if(typeof atualizarAcoesConversaMobile==='function')atualizarAcoesConversaMobile()}
 let ultimoToqueArquivar=0;
@@ -26232,14 +26677,14 @@ function invalidarContagensFiltro(){versaoContagensFiltro++;cacheContagensFiltro
 function contagensFiltro(){
 const campoBusca=document.getElementById('busca');
 const busca=campoBusca?semAcento(campoBusca.value.trim()):'',buscaNum=busca.replace(/[^0-9]/g,'');
-const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,filtroBotaoLista,filtroAguardando,filtroValor,filtroSubValor].join('|');
+const chave=[versaoContagensFiltro,listaAtual.length,busca,verArquivadas,filtroBotaoLista,filtroAguardando,filtroParadas,filtroValor,filtroSubValor].join('|');
 if(cacheContagensFiltro&&chave===chaveContagensFiltro)return cacheContagensFiltro;
 const arq=arquivadasConversas();
 const totalEtq=nomesEtiquetas().length;const cont={todas:0,sem:0,com:0,etiquetas:new Array(totalEtq).fill(0),subsPorEtiqueta:Array.from({length:totalEtq},function(){return{todas:0,sem:0,subs:[0,0,0,0,0,0,0,0,0,0]}}),aguardando:0,abertas:0,fechadas:0,botaoAbertas:0,botaoFechadas:0,botaoSem:0,botaoCom:0};
 for(const c of listaAtual){
 const buscaOk=!busca||semAcento(c.nome).indexOf(busca)!==-1||(buscaNum&&c.telefone.indexOf(buscaNum)!==-1);
 if(!buscaOk)continue;
-const idx=cacheMapa[c.telefone],subAtualTel=subEtiquetaDe(c.telefone,idx);
+const idxBruto=cacheMapa[c.telefone];const idx=(Number.isInteger(idxBruto)&&idxBruto>=0&&idxBruto<totalEtq)?idxBruto:undefined;const subAtualTel=subEtiquetaDe(c.telefone,idx);
 const fechada=!!(cacheFechadas[c.telefone]&&cacheFechadas[c.telefone].fechada);
 const etiquetaOk=filtroValor==='sem'?idx===undefined:filtroValor==='com'?idx!==undefined:filtroValor!=='todas'?idx===Number(filtroValor):true;
 const filtroNumerico=filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com';
@@ -26250,13 +26695,13 @@ if(fechada){cont.fechadas++;cont.botaoFechadas++}else{cont.abertas++;cont.botaoA
 if(idx===undefined)cont.botaoSem++;else cont.botaoCom++}
 // Aguardando: previsao do clique, com o botao/etiqueta atuais por baixo
 const botaoOk=filtroBotaoLista==='abertas'?!fechada:filtroBotaoLista==='fechadas'?fechada:filtroBotaoLista==='sem'?idx===undefined:filtroBotaoLista==='com'?idx!==undefined:true;
-if(etiquetaOk&&subOk&&botaoOk&&conversaAguardando(c))cont.aguardando++;
+if(etiquetaOk&&subOk&&botaoOk&&(!filtroParadas||conversaParada(c))&&conversaAguardando(c))cont.aguardando++;
 // Opcoes de etiqueta: previsao do clique (apaga o botao dos 4), com busca+aguardando/arquivadas atuais
 if(filtroAguardando){if(arq[c.telefone]||!conversaAguardando(c))continue}
 else if(!!arq[c.telefone]!==verArquivadas)continue;
 cont.todas++;
-if(idx===undefined||idx>=totalEtq)cont.sem++;else{cont.com++;cont.etiquetas[idx]++;
-const porSub=cont.subsPorEtiqueta[idx];porSub.todas++;if(subAtualTel===undefined)porSub.sem++;else if(subAtualTel>=0&&subAtualTel<10)porSub.subs[subAtualTel]++}
+if(idx===undefined)cont.sem++;else{cont.com++;cont.etiquetas[idx]++;
+const porSub=cont.subsPorEtiqueta[idx];porSub.todas++;if(subAtualTel===undefined)porSub.sem++;else porSub.subs[subAtualTel]++}
 }
 cacheContagensFiltro=cont;chaveContagensFiltro=chave;return cont}
 function contagemFiltroEtiqueta(v,subV){
@@ -26352,6 +26797,7 @@ fecharEtiquetas();montarFiltro();montarSelectConversa();carregarLista();
 if(typeof avisoEmbaixo==='function')avisoEmbaixo('Etiquetas salvas!');else alert('Etiquetas salvas!')}
 let limiteLista=120,totalFiltrada=0,assinaturaLista='',chaveFiltroLista='';
 function mostrarMaisLista(){limiteLista+=120;assinaturaLista='';desenharLista(listaAtual)}
+function limparFiltrosLista(){filtroValor='todas';filtroSubValor='todas';filtroBotaoLista='';filtroAguardando=false;filtroParadas=false;verArquivadas=false;verFechadas=false;const campoBuscaLimpar=document.getElementById('busca');if(campoBuscaLimpar)campoBuscaLimpar.value='';assinaturaLista='';montarFiltro();desenharLista(listaAtual);atualizarBotoesFechadas();if(window.atualizarBotaoAguardando)window.atualizarBotaoAguardando();carregarLista()}
 let timerBuscaConversas=null;
 function buscarConversasDigitou(){assinaturaLista='';desenharLista(listaAtual);
 if(timerBuscaConversas)clearTimeout(timerBuscaConversas);
@@ -26444,7 +26890,7 @@ if(it.offsetTop+it.offsetHeight>rolagemLista){ancoraTelLista=it.getAttribute('da
 const nomeFiltroEtiqueta=filtroValor==='sem'?'Sem etiqueta':filtroValor==='com'?'Com etiqueta':filtroValor!=='todas'?nomes[Number(filtroValor)]:'';
 const nomeFiltroSub=filtroValor!=='todas'&&filtroValor!=='sem'&&filtroValor!=='com'&&filtroSubValor!=='todas'?(filtroSubValor==='sem'?'sem marcação dentro da '+(Number(filtroValor)+1):'↳ '+nomesSub10()[Number(filtroSubValor)]):'';
 const textoResumoFiltro=filtrada.length+(filtrada.length===1?' cliente':' clientes')+(filtroValor==='sem'?' sem etiqueta':filtroValor==='com'?' com etiqueta':nomeFiltroEtiqueta?' com a etiqueta '+esc(nomeFiltroEtiqueta):'')+(nomeFiltroSub?' ('+esc(nomeFiltroSub)+')':'')+(filtroAguardando?' aguardando resposta':'')+(filtroParadas?' paradas sem retorno':'');
-const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando||filtroParadas)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div>'+(filtroValor!=='todas'?'<button type="button" onclick="escolherFiltro(\\'todas\\')" style="flex-shrink:0">Limpar etiqueta</button>':'')+'</div>':'';
+const resumoFiltroEtiqueta=(filtroValor!=='todas'||filtroAguardando||filtroParadas)?'<div class="item" style="cursor:default;background:#f0f2f5"><div style="flex:1;min-width:0"><div class="nome">'+textoResumoFiltro+'</div></div><button type="button" onclick="limparFiltrosLista()" style="flex-shrink:0;min-height:40px">Limpar filtro</button></div>':'';
 redesenharPreservandoFoco(elLista,resumoFiltroEtiqueta+(filtrandoEtiqueta?'':'<div class="item" onclick="alternarVerArquivadas()"><div class="iconeArquivadas">'+(verArquivadas?'⬅️':'🗄️')+'</div><div style="flex:1;min-width:0"><div class="nome">'+(verArquivadas?'Voltar pras conversas':'Arquivadas'+(qtdArq?' ('+qtdArq+')':''))+'</div></div></div>')+(itens||(filtroParadas?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa parada 🎉</div></div></div>':filtroAguardando?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Nenhuma conversa aguardando resposta 🎉</div></div></div>':filtroValor!=='todas'?'<div class="item"><div style="flex:1;min-width:0;text-align:center"><div class="nome">'+(filtroValor==='sem'?'Nenhum cliente sem etiqueta aqui':filtroValor==='com'?'Nenhum cliente com etiqueta aqui':'Nenhum cliente com a etiqueta '+esc(nomeFiltroEtiqueta)+' aqui')+'</div></div></div>':'<div class="item">'+(verArquivadas?'Nenhuma conversa arquivada':'Nenhuma conversa aqui')+'</div>'))+(filtrada.length>limiteLista?'<div class="item" onclick="mostrarMaisLista()"><div style="flex:1;min-width:0;text-align:center"><div class="nome">Mostrar mais ('+(filtrada.length-limiteLista)+' restantes)</div></div></div>':''));
 if(ancoraTelLista){const alvoLista=elLista.querySelector('.item[data-telefone="'+ancoraTelLista+'"]');
 elLista.scrollTop=alvoLista?Math.max(0,alvoLista.offsetTop+ancoraDeltaLista):rolagemLista}
@@ -26699,6 +27145,13 @@ window.__escapeModalEm=0}
 if(alvoEsc&&(alvoEsc.tagName==='TEXTAREA'||alvoEsc.tagName==='INPUT'||alvoEsc.tagName==='SELECT')&&alvoEsc.id==='texto'){fecharEmojis();return}
 /* Uma camada por Esc (foto/encaminhar/seletor ja tratados antes):
    modal > listas/emojis/menu > ficha > banner. Nada fecha tudo junto. */
+const modalDinamicoEsc=[['modalRespostasRapidas',function(){if(typeof fecharModalRespostas==='function')fecharModalRespostas()}],
+['modalAgendar235',function(){const m=document.getElementById('modalAgendar235');if(m)m.style.display='none'}],
+['modalLote',function(){const m=document.getElementById('modalLote');if(m)m.remove()}],
+['modalPastaIdeias',function(){if(typeof fecharPastaIdeias==='function')fecharPastaIdeias()}],
+['modalAtalhosIdeias',function(){if(typeof fecharAtalhosIdeias==='function')fecharAtalhosIdeias()}]]
+  .find(function(par){const m=document.getElementById(par[0]);return m&&(m.style.display==='flex'||par[0]==='modalLote')});
+if(modalDinamicoEsc){modalDinamicoEsc[1]();return}
 const modalAbertoEsc=[...document.querySelectorAll('.modal')].find(function(m){return m.style.display==='flex'});
 if(modalAbertoEsc){modalAbertoEsc.style.display='none';return}
 const modalChatEsc=document.getElementById('modalChat');
@@ -27071,7 +27524,9 @@ const lista=document.getElementById('listaModelos');if(lista)lista.classList.rem
 try{esconderPrevia()}catch(e){}
 const caixa=document.getElementById('caixaVariaveisModelo');
 if(caixa){caixa.style.display='none';caixa.innerHTML=''}}
-async function enviarArquivo(input){const arq=input.files[0];input.value='';if(!arq)return;
+async function enviarArquivo(input){const arquivosAnexo=[...input.files];input.value='';if(!arquivosAnexo.length)return;
+for(const arqBrutoAnexo of arquivosAnexo){await enviarUmArquivoAnexo(arqBrutoAnexo)}}
+async function enviarUmArquivoAnexo(arq){
 const btn=document.getElementById('btnAnexar');
 if(btn&&(btn.disabled||btn.dataset.enviandoAnexo))return;
 if(typeof conversaCarregando!=='undefined'&&conversaCarregando)return avisoEmbaixo('Espera a conversa carregar pra anexar.');
@@ -27082,11 +27537,27 @@ const telefone=document.getElementById('telefone').value.trim();if(!telefone)ret
    16, documento 100 MB). Antes subia tudo pra ser recusado depois. */
 const limiteAnexoMb=(arq.type==='image/jpeg'||arq.type==='image/png')?5:/^(video|audio)\\//.test(arq.type||'')?16:100;
 if(arq.size>limiteAnexoMb*1024*1024)return avisoEmbaixo('Arquivo grande demais: '+(arq.size/1048576).toFixed(1)+' MB. O limite do WhatsApp pra esse tipo é '+limiteAnexoMb+' MB. Escolhe um menor.');
+/* HEIC/HEIF: converte no aparelho (Safari decodifica); sem
+   conversao, recusa claro em vez de subir e falhar na Meta. */
+if(/heic|heif/i.test(arq.type||'')||/\\.(heic|heif)$/i.test(arq.name||'')){
+  try{
+    const bmpHeic=await createImageBitmap(arq);
+    const cvHeic=document.createElement('canvas');
+    cvHeic.width=bmpHeic.width;cvHeic.height=bmpHeic.height;
+    cvHeic.getContext('2d').drawImage(bmpHeic,0,0);
+    const blobHeic=await new Promise(function(r){cvHeic.toBlob(r,'image/jpeg',0.9)});
+    if(!blobHeic)throw new Error('sem conversao');
+    arq=new File([blobHeic],arq.name.replace(/\\.(heic|heif)$/i,'.jpg'),{type:'image/jpeg'});
+  }catch(eHeic){
+    return avisoEmbaixo('Foto HEIC não converteu neste aparelho e o WhatsApp não aceita HEIC. Salva como JPG (ou manda pela galeria em formato compatível) e tenta de novo.');
+  }
+}
 const legenda=document.getElementById('texto').value.trim();
 if(legenda.length>1024)return avisoEmbaixo('Legenda longa demais (máximo 1024 letras). Encurta a legenda ou manda o texto separado.');
 const itemArquivo=listaAtual.find(function(x){return x.telefone===telefone});
 const nomeArquivoDestino=(itemArquivo&&itemArquivo.nome)||document.getElementById('titulo').textContent||telefone;
-if(!confirm('Enviar "'+arq.name+'" pra '+nomeArquivoDestino+' ('+telefone+')?'+(legenda?'\\nLegenda: '+legenda:'')))return;
+const previaAnexo=(arq.type||'').startsWith('image/')?'\\nÉ uma foto — confere se é a certa.':(arq.type||'').startsWith('video/')?'\\nÉ um vídeo.':(arq.type||'').startsWith('audio/')?'\\nÉ um áudio.':'';
+if(!confirm('Enviar "'+arq.name+'" ('+(arq.size/1048576).toFixed(2)+' MB) pra '+nomeArquivoDestino+' ('+telefone+')?'+previaAnexo+(legenda?'\\nLegenda: '+legenda:'')))return;
 btn.dataset.enviandoAnexo='1';btn.disabled=true;btn.classList.add('enviando');btn.title='Enviando anexo...';btn.setAttribute('aria-label','Enviando anexo');
 const chaveMidia=telefone+'|arquivo|'+arq.name+'|'+arq.size+'|'+(arq.lastModified||0)+'|'+legenda;
 window.__idLocalMidiaPendente=window.__idLocalMidiaPendente||{};
@@ -27138,7 +27609,18 @@ if(cancelandoGravacao){cancelandoGravacao=false;idLocalGravacaoAtual='';encerran
 if(!blob.size){idLocalGravacaoAtual='';encerrandoGravacao=false;atualizarComposer();return alert('Áudio vazio, tenta gravar de novo')}
 const itemAudio=listaAtual.find(function(x){return x.telefone===telefone});
 const nomeAudioDestino=(itemAudio&&itemAudio.nome)||document.getElementById('titulo').textContent||telefone;
-if(!confirm('Enviar esse áudio pra '+nomeAudioDestino+' ('+telefone+')?')){idLocalGravacaoAtual='';encerrandoGravacao=false;document.getElementById('tempoGravacao').textContent='';atualizarComposer();return}
+const ouviuAudio=await new Promise(function(resolverAudio){
+  const fundoAudio=document.createElement('div');
+  fundoAudio.style.cssText='position:fixed;inset:0;z-index:100010;background:rgba(11,20,26,.55);display:flex;align-items:flex-end;justify-content:center;padding:12px;box-sizing:border-box';
+  const urlAudioPrevia=URL.createObjectURL(blob);
+  fundoAudio.innerHTML='<div role="dialog" aria-modal="true" aria-label="Ouvir áudio antes de enviar" style="background:#fff;border-radius:18px;padding:18px;width:100%;max-width:440px;box-sizing:border-box"><h2 style="margin:0 0 6px;font-size:17px">🎙️ Ouvir antes de enviar</h2><p style="margin:0 0 12px;color:#54656f;font-size:13.5px">Pra '+nomeAudioDestino.replace(/[<>&"]/g,'')+' ('+telefone+'). Nada foi enviado ainda.</p><audio controls src="'+urlAudioPrevia+'" style="width:100%"></audio><div style="display:flex;gap:8px;margin-top:14px"><button type="button" data-audio-descartar style="flex:1;min-height:48px;border-radius:12px;border:1px solid #d1d7db;background:#fff;font-weight:700;cursor:pointer">Descartar</button><button type="button" data-audio-enviar style="flex:1;min-height:48px;border-radius:12px;border:0;background:#00a884;color:#fff;font-weight:800;cursor:pointer">Enviar áudio</button></div></div>';
+  document.body.appendChild(fundoAudio);
+  const fecharAudio=function(valor){URL.revokeObjectURL(urlAudioPrevia);fundoAudio.remove();resolverAudio(valor)};
+  fundoAudio.querySelector('[data-audio-enviar]').onclick=function(){fecharAudio(true)};
+  fundoAudio.querySelector('[data-audio-descartar]').onclick=function(){fecharAudio(false)};
+  fundoAudio.addEventListener('click',function(e){if(e.target===fundoAudio)fecharAudio(false)});
+});
+if(!ouviuAudio){idLocalGravacaoAtual='';encerrandoGravacao=false;document.getElementById('tempoGravacao').textContent='';atualizarComposer();avisoEmbaixo('Áudio descartado. Nada foi enviado.');return}
 btn.dataset.enviandoAudio='1';btn.disabled=true;btn.classList.add('enviandoAudio');pintarComposer('enviandoAudio');document.getElementById('tempoGravacao').textContent='Enviando';
 const idLocalAudio=idLocalGravacaoAtual||('aud'+Date.now().toString(36)+Math.random().toString(36).slice(2,10));
 const ctrlAudio=('AbortController' in window)?new AbortController():null;
@@ -27206,7 +27688,7 @@ function carregarFotoOperador(){const s=localStorage.getItem('fotoOperador_'+OPE
 function trocarFotoOperador(input){const arq=input.files[0];input.value='';if(!arq)return;if(arq.size>10*1024*1024){alert('Foto grande demais ('+(arq.size/1048576).toFixed(1)+' MB). Escolhe uma foto de até 10 MB.');return}const leitor=new FileReader();leitor.onload=function(){const img=new Image();img.onload=function(){const tela=document.createElement('canvas');tela.width=200;tela.height=200;const lado=Math.min(img.width,img.height);tela.getContext('2d').drawImage(img,(img.width-lado)/2,(img.height-lado)/2,lado,lado,0,0,200,200);localStorage.setItem('fotoOperador_'+OPERADOR,tela.toDataURL('image/jpeg',0.85));carregarFotoOperador()};img.src=leitor.result};leitor.readAsDataURL(arq)}
 let focoAntesModalEstatico=null;
 document.addEventListener('focusin',function(e){
-  if(e.target&&e.target.closest&&!e.target.closest('.modal,#modalChat,#modalEncaminhar,#fotoAmpliada,#seletorReacao'))
+  if(e.target&&e.target.closest&&!e.target.closest('.modal,#modalChat,#modalEncaminhar,#fotoAmpliada,#seletorReacao,#modalRespostasRapidas,#modalAgendar235,#modalLote,#modalPastaIdeias,#modalAtalhosIdeias'))
     focoAntesModalEstatico=e.target;
 });
 /* Modal estatico fechou (Esc, cancelar, salvar, dois toques): foco volta
@@ -27228,7 +27710,7 @@ try{
 document.addEventListener('keydown',function(e){
 if(e.key!=='Tab')return;
 const modalAberto=document.getElementById('fotoAmpliada')||document.getElementById('modalEncaminhar')||
-  [...document.querySelectorAll('.modal')].find(function(m){return m.style.display==='flex'})||
+  [...document.querySelectorAll('.modal,#modalRespostasRapidas,#modalAgendar235,#modalLote,#modalPastaIdeias,#modalAtalhosIdeias')].find(function(m){return m.style.display==='flex'||m.id==='modalLote'})||
   (function(){const mc=document.getElementById('modalChat');return mc&&mc.style.display==='flex'?mc:null})();
 if(!modalAberto)return;
 const focaveis=[...modalAberto.querySelectorAll('button,input,textarea,select,a[href],[tabindex]')].filter(function(el){return !el.disabled&&el.tabIndex>=0&&el.offsetParent!==null});
@@ -27241,7 +27723,7 @@ document.addEventListener('click',function(){
 const btn=document.getElementById(par[0]),lista=document.getElementById(par[1]);
 if(btn&&lista){btn.setAttribute('aria-haspopup','true');btn.setAttribute('aria-expanded',lista.classList.contains('aberta')?'true':'false')}})});
 montarFiltro();iniciarComposer();carregarEtiquetasBanco();carregarModelos();carregarLista();carregarQualidade();carregarFotoOperador();carregarFechadasBanco();carregarArquivadasBanco();
-setInterval(function(){if(!document.hidden)carregarQualidade()},5*60*1000);
+/* qualidade: um timer so (o do script de qualidade) */
 if(new URLSearchParams(window.location.search).get('disparo')==='1'&&typeof mostrarTela==='function')setTimeout(function(){mostrarTela('campanhas')},0);
 const telUrl=new URLSearchParams(window.location.search).get('tel');
 let telPushPendente='';
@@ -27270,11 +27752,38 @@ try{const vv=window.visualViewport;const altura=vv?vv.height:window.innerHeight;
 document.documentElement.style.setProperty('--altura-visivel',Math.round(altura)+'px');
 document.body.style.height=Math.round(altura)+'px';
 const msgsTeclado=document.getElementById('msgs');
-if(msgsTeclado&&document.activeElement&&document.activeElement.id==='texto')msgsTeclado.scrollTop=msgsTeclado.scrollHeight}catch(e){}}
+if(msgsTeclado&&document.activeElement&&document.activeElement.id==='texto'){
+  const pertoFimTeclado=msgsTeclado.scrollHeight-msgsTeclado.scrollTop-msgsTeclado.clientHeight<240;
+  if(pertoFimTeclado)msgsTeclado.scrollTop=msgsTeclado.scrollHeight}
+/* Modais de baixo (respostas/agendar/lote) acompanham o teclado:
+   caixa limitada a altura visivel, botoes finais grudados. */
+document.querySelectorAll('#modalRespostasRapidas .caixaRR,#modalAgendar235 .caixa235,.fundoModalLote .caixaModalLote').forEach(function(caixaModalTeclado){
+  caixaModalTeclado.style.maxHeight=Math.max(220,Math.round(altura)-12)+'px';
+});
+document.querySelectorAll('#modalRespostasRapidas,#modalAgendar235,.fundoModalLote').forEach(function(fundoModalTeclado){
+  fundoModalTeclado.style.paddingBottom=vv?Math.max(0,Math.round(window.innerHeight-vv.height-vv.offsetTop))+'px':'';
+})}catch(e){}}
 if(window.visualViewport){window.visualViewport.addEventListener('resize',ajustarAlturaVisivelPainel);window.visualViewport.addEventListener('scroll',ajustarAlturaVisivelPainel)}
 window.addEventListener('orientationchange',function(){setTimeout(ajustarAlturaVisivelPainel,80)});
 ajustarAlturaVisivelPainel();
 window.addEventListener('offline',function(){avisoEmbaixo('Sem internet agora. A conversa continua aberta aqui — quando voltar, atualiza sozinha.')});
+/* Exportar CSV via fetch: erro (login/banco) nao baixa como .csv. */
+document.addEventListener('click',async function(e){
+  const linkCsv=e.target&&e.target.closest?e.target.closest('a[href^="/api/contatos/exportar.csv"],a[href^="/api/relatorios/exportar.csv"]'):null;
+  if(!linkCsv)return;
+  e.preventDefault();
+  try{
+    const rCsv=await fetch(linkCsv.getAttribute('href'),{cache:'no-store'});
+    const tipoCsv=rCsv.headers.get('content-type')||'';
+    if(!rCsv.ok||tipoCsv.indexOf('text/csv')===-1)throw new Error('O servidor não devolveu o CSV agora (pode ser login vencido ou banco fora). Recarrega a página e tenta de novo.');
+    const blobCsv=await rCsv.blob();
+    const urlCsv=URL.createObjectURL(blobCsv);
+    const aCsv=document.createElement('a');aCsv.href=urlCsv;
+    aCsv.download=linkCsv.getAttribute('download')||'exportacao.csv';
+    document.body.appendChild(aCsv);aCsv.click();aCsv.remove();
+    setTimeout(function(){URL.revokeObjectURL(urlCsv)},4000);
+  }catch(errCsv){avisoEmbaixo('⚠️ '+errCsv.message)}
+});
 /* Pagina velha no PWA: avisa e so atualiza se ele tocar (sem recarga automatica). */
 const VERSAO_TELA_PAINEL='${VERSAO_PAINEL}';
 let avisoVersaoMostrado=false;
@@ -29004,7 +29513,7 @@ async function baixarArquivoBackup(url, nomePadrao) {
 }
 let previaLimpezaAtual=null;
 function atualizarBotaoLimpeza(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');if(btn)btn.disabled=!(previaLimpezaAtual&&previaLimpezaAtual.saem>0&&campo&&campo.value.trim()==='EXCLUIR')}
-async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};const dt=c.detalhe||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.compromisso||0)+' com compromisso (visita/agendada/modelo novo), '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.<br>Detalhe: '+(dt.manual||0)+' com texto manual seu, '+(dt.disparoRepetido||0)+' só com disparo repetido, '+(dt.nomeSalvoIgnorado||0)+' com nome salvo (não segura mais).';atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
+async function previaLimpezaConversas(){const caixa=document.getElementById('limpezaPrevia');const f=document.getElementById('limpezaFeedback');if(caixa)caixa.textContent='Calculando...';try{const r=await fetch('/api/limpeza-conversas/previa');const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui calcular');previaLimpezaAtual=d;const c=d.criterios||{};const dt=c.detalhe||{};if(caixa)caixa.innerHTML='<b>'+d.ficam+' ficam</b> ('+(c.interesse||0)+' tenho interesse, '+(c.bloquear||0)+' bloquear, '+(c.respondeu||0)+' responderam, '+(c.etiqueta||0)+' com etiqueta, '+(c.pasta||0)+' com pasta, '+(c.ficha||0)+' com ficha, '+(c.compromisso||0)+' com compromisso (visita/agendada/modelo novo), '+(c.atendido||0)+' já atendidos, '+(c.duvida||0)+' sem prova de disparo ficam por segurança) e <b>'+d.saem+' saem</b>, de '+d.total+' conversas.<br>Detalhe: '+(dt.manual||0)+' com texto manual seu, '+(dt.disparoRepetido||0)+' só com disparo repetido, '+(dt.nomeSalvoIgnorado||0)+' com nome salvo (não segura mais).'+(d.impacto&&d.impacto.aviso?'<br>⚠️ '+esc(d.impacto.aviso):'');atualizarBotaoLimpeza()}catch(e){previaLimpezaAtual=null;if(caixa)caixa.textContent='';if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function executarLimpezaConversas(){const campo=document.getElementById('confirmacaoLimpeza');const btn=document.getElementById('btnLimparConversas');const f=document.getElementById('limpezaFeedback');if(!campo||campo.value.trim()!=='EXCLUIR')return;if(btn)btn.disabled=true;if(f){f.textContent='Fazendo backup completo e limpando... não fecha a tela.';f.className='fichaFeedback'}try{const r=await fetch('/api/limpeza-conversas/executar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmacao:'EXCLUIR'})});const d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'não consegui limpar');campo.value='';previaLimpezaAtual=null;if(f){f.textContent='✅ '+(d.backup?'Backup feito e conferido. ':'')+d.apagadas+' conversas apagadas, '+d.mantidas+' mantidas.'+(d.aviso?' '+d.aviso:'');f.className='fichaFeedback ok'}if(typeof carregarLista==='function')carregarLista();if(typeof carregarEtiquetasBanco==='function')carregarEtiquetasBanco();if(typeof carregarBackups==='function')carregarBackups()}catch(e){if(f){f.textContent='⚠️ '+e.message;f.className='fichaFeedback erro'}atualizarBotaoLimpeza()}}
 async function baixarBackupAgora() {
   const btn = document.getElementById('btnBaixarBackup');
@@ -29361,7 +29870,7 @@ function atualizarContagemCampanha() {
       if (ex.invalidos) fora.push(ex.invalidos + ' com número inválido');
       if (ex.repetidos) fora.push(ex.repetidos + ' repetido(s)');
       if (ex.cabecalhoIgnorado) fora.push(ex.cabecalhoIgnorado + ' cabeçalho de planilha');
-      if (ex.cortadas) fora.push(ex.cortadas + ' linha(s) além do limite de 2.000');
+      if (ex.cortadas) fora.push(ex.cortadas + ' pessoa(s) fora do teto de 2.000 (entram as primeiras 2.000 da lista; divide a campanha pra alcançar o resto)');
       caixa.innerHTML = '<b>' + d.total + '</b> destinatário(s) — ' + esc(d.descricao) +
         (d.aviso ? '<br><span style="color:#8a5a00;font-size:13.5px">⚠️ ' + esc(d.aviso) + '</span>' : '') +
         (fora.length ? '<br><span style="color:#667781;font-size:13.5px">Fora da campanha: ' + esc(fora.join(', ')) + '.</span>' : '') +
@@ -29440,11 +29949,23 @@ async function criarCampanha() {
   const quando = agendar ? document.getElementById('campanhaQuandoData').value : '';
   if (agendar && !quando) return mostrarErro('Escolhe a data e a hora do agendamento.');
   const ex = campanhaExcluidosPublico || {};
-  const foraTotal = (ex.optout || 0) + (ex.listaNegra || 0) + (ex.invalidos || 0) + (ex.repetidos || 0);
+  const foraPartes = [];
+  if (ex.optout) foraPartes.push(ex.optout + ' descadastrado(s)');
+  if (ex.listaNegra) foraPartes.push(ex.listaNegra + ' na lista negra');
+  if (ex.invalidos) foraPartes.push(ex.invalidos + ' número inválido');
+  if (ex.repetidos) foraPartes.push(ex.repetidos + ' repetido(s)');
+  if (ex.cabecalhoIgnorado) foraPartes.push(ex.cabecalhoIgnorado + ' cabeçalho de planilha ignorado');
+  if (ex.cortadas) foraPartes.push(ex.cortadas + ' fora do teto de 2.000 (primeiras 2.000 entram)');
+  const nomePadraoConf = document.getElementById('campanhaNomePadrao').value.trim();
+  const varsConf = Object.entries(valores || {})
+    .filter(function(par) { return String(par[1] || '').trim(); })
+    .map(function(par) { return par[0] + ': ' + par[1]; }).join(' · ');
   const confirmado = confirm(
     'Criar a campanha com o modelo "' + modeloCampanhaEscolhido + '" para ' +
     campanhaTotalPublico + ' destinatário(s)?\\n\\nPúblico: ' + campanhaDescricaoPublico +
-    (foraTotal ? '\\nFora: ' + foraTotal + ' (descadastrados, lista negra ou número inválido)' : '') +
+    (foraPartes.length ? '\\nFora: ' + foraPartes.join(', ') : '') +
+    (varsConf ? '\\nVariáveis: ' + varsConf : '') +
+    '\\nNome padrão (quem não tem nome): ' + (nomePadraoConf || '(nenhum — confere se o modelo usa {{nome}})') +
     (campanhaAssumiramDDD11 ? '\\n⚠️ ' + campanhaAssumiramDDD11 + ' número(s) sem DDD assumiram 11 (São Paulo). Confere se são de SP.' : '') +
     '\\nQuando: ' + (agendar ? 'agendada para ' + quando.replace('T', ' às ') + ' (horário de Brasília)' : 'enviar agora, em lotes com pausa entre as mensagens') +
     '\\n\\nQuem responder SAIR sai das próximas campanhas.');
@@ -29646,6 +30167,7 @@ async function acaoCampanha(id, acao) {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 20000, 'fazer a ação na campanha');
     const d = await r.json();
     if (!r.ok || d.erro) throw new Error(d.erro || 'erro');
+    if (d.aviso) alert(d.aviso);
   } catch (e) { alert('Não consegui ' + acao + ' a campanha: ' + e.message); }
   finally {
     acoesCampanhaEmAndamento.delete(id);
@@ -30174,7 +30696,7 @@ function gastoPublico(l) {
 async function listarGastosIdeias() {
   if (!banco) return gastosMemoria.map(gastoPublico);
   await garantirTabelasIdeias();
-  const r = await banco.query('SELECT * FROM anuncios_gastos ORDER BY periodo_inicio DESC, id DESC');
+  const r = await banco.query('SELECT * FROM anuncios_gastos ORDER BY periodo_inicio DESC, id DESC LIMIT 1000');
   return r.rows.map(gastoPublico);
 }
 app.get('/api/anuncios/gastos', async (req, res) => {
@@ -30198,24 +30720,48 @@ app.post('/api/anuncios/gastos', async (req, res) => {
     return res.status(400).json({ erro: 'Valor inválido. Escreve o gasto, ex.: 150,00.' });
   const descricao = String(corpo.descricao || '').trim().slice(0, 200);
   try {
-    const gastosRecentes = await listarGastosIdeias();
-    const duplicadoGasto = gastosRecentes.find(g => g.periodoInicio === inicio &&
-      g.periodoFim === fim && Math.abs(g.valor - valor) < 0.005 &&
-      g.descricao === descricao && g.criadoEm && Date.now() - g.criadoEm < 60000);
-    if (duplicadoGasto)
-      return res.json({ ok: true, semBanco: !banco, gasto: duplicadoGasto, duplicado: true });
-    let linha;
+    // M13: conferir duplicado + inserir na mesma transacao travada
+    // (corrida entre instancias nao duplica; igual legitimo apos 60s entra).
+    let linha = null, duplicadoGasto = null;
     if (!banco) {
-      linha = { id: proximoGastoMemoria++, periodo_inicio: inicio,
-        periodo_fim: fim, valor: valor, descricao: descricao,
-        criado_em: Date.now(), criado_por: operador };
-      gastosMemoria.unshift(linha);
+      duplicadoGasto = gastosMemoria.map(gastoPublico).find(g =>
+        g.periodoInicio === inicio && g.periodoFim === fim &&
+        Math.abs(g.valor - valor) < 0.005 && g.descricao === descricao &&
+        g.criadoEm && Date.now() - g.criadoEm < 60000) || null;
+      if (!duplicadoGasto) {
+        linha = { id: proximoGastoMemoria++, periodo_inicio: inicio,
+          periodo_fim: fim, valor: valor, descricao: descricao,
+          criado_em: Date.now(), criado_por: operador };
+        gastosMemoria.unshift(linha);
+      }
     } else {
       await garantirTabelasIdeias();
-      const r = await banco.query('INSERT INTO anuncios_gastos (periodo_inicio,periodo_fim,valor,descricao,criado_em,criado_por) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-        [inicio, fim, valor, descricao, Date.now(), operador]);
-      linha = r.rows[0];
+      const clienteGasto = banco.connect ? await banco.connect() : null;
+      const qGasto = clienteGasto || banco;
+      try {
+        if (clienteGasto) {
+          await qGasto.query('BEGIN');
+          await qGasto.query('SELECT pg_advisory_xact_lock(177403)');
+        }
+        const rDup = await qGasto.query(
+          'SELECT * FROM anuncios_gastos WHERE periodo_inicio=$1 AND periodo_fim=$2 AND descricao=$3 AND criado_em > $4 ORDER BY id DESC LIMIT 5',
+          [inicio, fim, descricao, Date.now() - 60000]);
+        const achadoDup = rDup.rows.map(gastoPublico)
+          .find(g => Math.abs(g.valor - valor) < 0.005);
+        if (achadoDup) duplicadoGasto = achadoDup;
+        else {
+          const r = await qGasto.query('INSERT INTO anuncios_gastos (periodo_inicio,periodo_fim,valor,descricao,criado_em,criado_por) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+            [inicio, fim, valor, descricao, Date.now(), operador]);
+          linha = r.rows[0];
+        }
+        if (clienteGasto) await qGasto.query('COMMIT');
+      } catch (eGasto) {
+        if (clienteGasto) { try { await qGasto.query('ROLLBACK'); } catch (e2) {} }
+        throw eGasto;
+      } finally { if (clienteGasto) { try { clienteGasto.release(); } catch (e) {} } }
     }
+    if (duplicadoGasto)
+      return res.json({ ok: true, semBanco: !banco, gasto: duplicadoGasto, duplicado: true });
     res.json({ ok: true, semBanco: !banco, gasto: gastoPublico(linha) });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui registrar o gasto.') }); }
 });
@@ -30277,8 +30823,20 @@ app.post('/api/atalhos', async (req, res) => {
     if (!banco) atalhosMemoria = atalhos;
     else {
       await garantirTabelasIdeias();
-      await banco.query("INSERT INTO config (chave, valor) VALUES ('atalhosExternos',$1) ON CONFLICT (chave) DO UPDATE SET valor = $1",
-        [JSON.stringify(atalhos)]);
+      // M13: CAS pelo valor lido — salvar em outra instancia no meio
+      // nao e sobrescrito calado.
+      const rAntesAt = await banco.query(
+        "SELECT valor FROM config WHERE chave = 'atalhosExternos'");
+      const valorAntesAt = rAntesAt.rows.length ? rAntesAt.rows[0].valor : null;
+      const rSalvarAt = await banco.query(
+        "INSERT INTO config (chave, valor) VALUES ('atalhosExternos',$1) " +
+        'ON CONFLICT (chave) DO UPDATE SET valor = $1 ' +
+        'WHERE config.valor = $2 OR config.valor = $1 RETURNING chave',
+        [JSON.stringify(atalhos), valorAntesAt]);
+      if (!rSalvarAt.rows.length)
+        return res.status(409).json({ ok: false, conflito: true,
+          erro: 'Os atalhos foram alterados em outro aparelho/instância enquanto você editava. Não sobrescrevi nada: recarrega e confere os links atuais.',
+          atalhos: await lerAtalhosIdeias() });
     }
     res.json({ ok: true, semBanco: !banco, atalhos: atalhos });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar os atalhos.') }); }
@@ -30789,9 +31347,11 @@ async function excluirLote(telefones, corpo, pulados) {
     optout: telefones.filter(tel => optoutMem.has(tel)).length
   };
   if (!saem.length) return { feitos: [], backup: null, preservados: preservados };
+  const liberarExclusivaLote = await iniciarOperacaoExclusivaPacoteAsync('exclusao-lote');
+  if (!liberarExclusivaLote)
+    throw new Error('Já tem uma operação de limpeza/junção em andamento. Espera terminar e tenta de novo; nada foi apagado.');
   limpezaConversasEmAndamento = true;
   gerandoBackup = true;
-  const liberarExclusivaLote = iniciarOperacaoExclusivaPacote('exclusao-lote');
   try {
     // 1) Backup completo ANTES, guardado e relido (igual a limpeza).
     const backup = await gerarBackup('pre-exclusao-lote');
@@ -31032,7 +31592,9 @@ function telPacote(bruto) {
   const ddd = resto.slice(0, 2), assinante = resto.slice(2);
   if (!/^[1-9][0-9]$/.test(ddd) || ddd[1] === '0') return null;
   if (assinante.length === 9 && assinante[0] !== '9') return null;
-  if (assinante.length === 8 && !/^[2-5]/.test(assinante)) return null;
+  // Auditoria total G1: assinante de 8 digitos comecando 6-9 e
+  // celular antigo sem o nono (valido); 2-5 e fixo. So 0/1 recusa.
+  if (assinante.length === 8 && !/^[2-9]/.test(assinante)) return null;
   return d;
 }
 async function listarFavoritasPacote() {
@@ -31090,12 +31652,22 @@ app.get('/api/pacote/busca-mensagens', async (req, res) => {
   const resultados = [];
   const inicioBusca = Date.now();
   let parcialBusca = false, varridasBusca = 0;
+  let arquivadasBusca = {}, fechadasBusca = {};
+  try {
+    arquivadasBusca = await lerItensEstadoConfig('arquivadasConversas', 'arquivadas');
+    fechadasBusca = await lerItensEstadoConfig('fechadasConversas', 'fechadas');
+  } catch (eBusca) { parcialBusca = true; }
+  const qBrutaBusca = String(req.query.q || '').trim();
+  const qCortadaBusca = qBrutaBusca.length > 80;
   for (const c of conversas.values()) {
     if ((++varridasBusca % 200) === 0 && Date.now() - inicioBusca > 4000) {
       parcialBusca = true; break;
     }
     let achados = 0, ultimo = null;
     for (const m of c.mensagens || []) {
+      if ((varridasBusca % 1) === 0 && achados >= 0 &&
+          (c.mensagens || []).length > 5000 &&
+          Date.now() - inicioBusca > 4000) { parcialBusca = true; break; }
       if (!m || typeof m.texto !== 'string') continue;
       if (semAcentoPacote(m.texto).includes(q)) {
         achados++;
@@ -31107,6 +31679,10 @@ app.get('/api/pacote/busca-mensagens', async (req, res) => {
       const posTermo = semAcentoPacote(textoUltimo).indexOf(q);
       const iniTrecho = Math.max(0, posTermo - 60);
       resultados.push({ telefone: c.telefone, nome: c.nome || c.telefone,
+        arquivada: !!arquivadasBusca[c.telefone],
+        fechada: !!(fechadasBusca[c.telefone] && fechadasBusca[c.telefone].fechada),
+        listaNegra: telefonesAliasPacote(c.telefone).some(t =>
+          cacheListaNegra.conjunto.has(t)),
         achados: achados,
         trecho: (iniTrecho ? '…' : '') +
           textoUltimo.slice(iniTrecho, iniTrecho + 180),
@@ -31115,22 +31691,31 @@ app.get('/api/pacote/busca-mensagens', async (req, res) => {
     }
   }
   resultados.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  res.json({ ok: true, total: resultados.length,
+  res.json({ ok: true, total: resultados.length, qCortada: qCortadaBusca,
     parcial: parcialBusca || (typeof cargaBancoOk !== 'undefined' && !cargaBancoOk),
     semBanco: !banco,
     resultados: resultados.slice(0, 50) });
 });
 // 14) Tempo de primeira resposta: por conversa, primeira mensagem do
 // cliente no periodo e primeira resposta HUMANA depois dela.
+const cachePrimeiraRespostaPacote = new Map();
 function temposPrimeiraRespostaPacote(inicioTs, fimTs) {
+  const chaveCachePR = inicioTs + '|' + Math.floor(fimTs / 60000);
+  const emCachePR = cachePrimeiraRespostaPacote.get(chaveCachePR);
+  if (emCachePR && Date.now() - emCachePR.ts < 30000) return emCachePR.valor;
   const tempos = [];
   let pendentes = 0, maiorEsperaPendenteMs = null;
   for (const c of conversas.values()) {
-    const msgs = [...(c.mensagens || [])]
-      .filter(m => m && !TIPOS_NAO_CONVERSACIONAIS.has(m.tipo))
+    const brutas = (c.mensagens || [])
+      .filter(m => m && !TIPOS_NAO_CONVERSACIONAIS.has(m.tipo));
+    let ordenadaPR = true;
+    for (let i = 1; i < brutas.length; i++)
+      if ((Number(brutas[i].ts) || 0) < (Number(brutas[i - 1].ts) || 0)) { ordenadaPR = false; break; }
+    const msgs = ordenadaPR ? brutas : brutas.slice()
       .sort((a, b) => ((Number(a.ts) || 0) - (Number(b.ts) || 0)) ||
         ((Number(a.seq) || 0) - (Number(b.seq) || 0)));
     let primeiraCliente = null;
+    let respondeuAlgumPR = false;
     for (const m of msgs) {
       const ts = Number(m.ts) || 0;
       if (primeiraCliente === null) {
@@ -31138,6 +31723,7 @@ function temposPrimeiraRespostaPacote(inicioTs, fimTs) {
           primeiraCliente = ts;
         continue;
       }
+      if (m.de === 'eu' && Number(m.ts) >= primeiraCliente) respondeuAlgumPR = true;
       if (m.de === 'eu' && ehRespostaAtendimento(m) &&
           categoriaOperadorRelatorio(m.operador) !== 'Robô' &&
           String(m.operador || '') !== 'App' && m.tipo !== 'template' &&
@@ -31147,23 +31733,30 @@ function temposPrimeiraRespostaPacote(inicioTs, fimTs) {
         break;
       }
     }
-    if (primeiraCliente !== null && primeiraCliente >= 0) {
+    if (primeiraCliente !== null && primeiraCliente >= 0 && !respondeuAlgumPR) {
       pendentes++;
       const espera = Date.now() - primeiraCliente;
       if (maiorEsperaPendenteMs === null || espera > maiorEsperaPendenteMs)
         maiorEsperaPendenteMs = espera;
     }
   }
-  if (!tempos.length)
-    return { conversas: 0, medianaMs: null, mediaMs: null,
+  if (!tempos.length) {
+    const vazioPR = { conversas: 0, medianaMs: null, mediaMs: null,
       pendentes: pendentes, maiorEsperaPendenteMs: maiorEsperaPendenteMs };
+    cachePrimeiraRespostaPacote.set(chaveCachePR, { ts: Date.now(), valor: vazioPR });
+    if (cachePrimeiraRespostaPacote.size > 8) cachePrimeiraRespostaPacote.clear();
+    return vazioPR;
+  }
   tempos.sort((a, b) => a - b);
   const meio = Math.floor(tempos.length / 2);
   const mediana = tempos.length % 2 ? tempos[meio]
     : Math.round((tempos[meio - 1] + tempos[meio]) / 2);
-  return { conversas: tempos.length, medianaMs: mediana,
+  const valorPR = { conversas: tempos.length, medianaMs: mediana,
     mediaMs: Math.round(tempos.reduce((s, t) => s + t, 0) / tempos.length),
     pendentes: pendentes, maiorEsperaPendenteMs: maiorEsperaPendenteMs };
+  cachePrimeiraRespostaPacote.set(chaveCachePR, { ts: Date.now(), valor: valorPR });
+  if (cachePrimeiraRespostaPacote.size > 8) cachePrimeiraRespostaPacote.clear();
+  return valorPR;
 }
 const fmtHoraSPPacote = (() => {
   try {
@@ -31222,14 +31815,15 @@ app.get('/api/pacote/estatisticas', async (req, res) => {
       for (const camp of campanhasMem.values()) {
         if (!camp || !Array.isArray(camp.destinatarios)) continue;
         campanhasContadas++;
-        const chave = String(camp.modelo || '(sem modelo)');
+        const chave = String(camp.modelo || '(sem modelo)') + (camp.idioma ? ' (' + camp.idioma + ')' : '');
         if (!porModelo.has(chave))
           porModelo.set(chave, { modelo: chave, campanhas: 0, enviados: 0, respondidos: 0 });
         const g = porModelo.get(chave);
         g.campanhas++;
         let campanhaRecente = false;
         for (const d of camp.destinatarios) {
-          if (d && d.enviadoEm && d.enviadoEm >= inicioTs && d.enviadoEm <= agora) {
+          if (d && d.enviadoEm && d.enviadoEm >= inicioTs && d.enviadoEm <= agora &&
+              ['enviado', 'entregue', 'lido'].includes(String(d.status || ''))) {
             g.enviados++;
             if (agora - d.enviadoEm < 7 * 24 * 3600 * 1000) campanhaRecente = true;
             if (d.respondidoEm && d.respondidoEm >= d.enviadoEm &&
@@ -31273,7 +31867,8 @@ app.get('/api/pacote/estatisticas', async (req, res) => {
         const conv = conversas.get(resolverAliasPacote(o.telefone));
         // Respondeu DEPOIS do anuncio (a mensagem do referral nao conta).
         if (conv && (conv.mensagens || []).some(m => m &&
-            m.de === 'cliente' && Number(m.ts) > Number(o.ts) + 1000))
+            m.de === 'cliente' && Number(m.ts) > Number(o.ts) + 1000 &&
+            !fraseOptoutClara(m.texto || '')))
           g.responderam++;
       }
       const tituloAnuncio = o.anuncioTitulo || (o.anuncioId ? 'Anúncio ' + o.anuncioId : '');
@@ -31405,8 +32000,21 @@ async function processarReferralPacote(req) {
           if (clienteTx) { try { await qTx.query('ROLLBACK'); } catch (e2) {} }
           throw eTx;
         } finally { if (clienteTx && clienteTx.release) clienteTx.release(); }
+        // Auditoria total 105: quem ja e Mario e ja avancou (visita
+        // etc.) NAO volta pra Cliente Novo. Sub so se ainda nao tem.
         let subOk = true;
-        await salvarSubEtiquetaServidorInterno(a.telefone, idxProjeto, idxSub)
+        let jaTemSub = false;
+        try {
+          const rSubAntes = await banco.query(
+            'SELECT subs, sub10 FROM etiquetas_conversas WHERE telefone = $1',
+            [a.telefone]);
+          if (rSubAntes.rows.length) {
+            const subsAntes = parseSubsEtiquetas(rSubAntes.rows[0].subs);
+            jaTemSub = subsAntes[idxProjeto] !== undefined ||
+              (idxProjeto === 0 && indiceSubValido(rSubAntes.rows[0].sub10) !== null);
+          }
+        } catch (eSub) { jaTemSub = antes === idxProjeto; }
+        if (!jaTemSub) await salvarSubEtiquetaServidorInterno(a.telefone, idxProjeto, idxSub)
           .catch(e => { subOk = false;
             console.log('lead facebook: sub-etiqueta nao salvou', e.message); });
         if (subOk) {
@@ -31420,6 +32028,29 @@ async function processarReferralPacote(req) {
     }
   } catch (e) { console.log('lead facebook: erro processando referral', e.message); }
 }
+// Auditoria total M3 (servidor): referral pendente (etiquetado=false)
+// reprocessa sozinho, sem esperar o cliente clicar de novo no anuncio.
+async function reprocessarReferralsPendentesPacote() {
+  if (!banco || exclusivaAtivaPacote()) return;
+  try {
+    await garantirTabelasPacote();
+    const r = await banco.query(
+      "SELECT telefone, anuncio_id, anuncio_titulo, detalhe, ts FROM origens_lead WHERE etiquetado = false AND origem = 'facebook' ORDER BY ts ASC LIMIT 20");
+    for (const l of r.rows) {
+      const msgRef = { from: l.telefone,
+        timestamp: Math.floor((Number(l.ts) || Date.now()) / 1000),
+        referral: { source_type: 'ad', source_id: l.anuncio_id || '',
+          headline: l.anuncio_titulo || '', source_url: l.detalhe || '' } };
+      await processarReferralPacote({ body: { entry: [
+        { changes: [{ value: { messages: [msgRef] } }] }] } });
+    }
+    if (r.rows.length)
+      console.log('referral pendente: reprocessei', r.rows.length, 'lead(s) de anuncio');
+  } catch (e) { console.log('referral pendente: erro reprocessando', e.message); }
+}
+setTimeout(() => reprocessarReferralsPendentesPacote().catch(() => {}), 60000).unref?.();
+setInterval(() => reprocessarReferralsPendentesPacote().catch(() => {}),
+  10 * 60 * 1000).unref?.();
 // 54) Modo plantao (computador): aguardando + paradas + visitas hoje.
 app.get('/api/pacote/plantao', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
@@ -31476,6 +32107,33 @@ app.get('/api/pacote/duplicados', async (req, res) => {
   if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
   try {
     const conhecidos = await telefonesConhecidosPacote();
+    let avisoDuplicados = '';
+    if (banco) {
+      try {
+        const rMsgsDup = await banco.query(
+          'SELECT telefone, COUNT(*)::int AS total FROM mensagens GROUP BY telefone LIMIT 20000');
+        for (const l of rMsgsDup.rows) {
+          const telDup = String(l.telefone || '');
+          if (!telDup) continue;
+          const atualDup = conhecidos.get(telDup);
+          if (atualDup) atualDup.mensagens = Math.max(atualDup.mensagens || 0, Number(l.total) || 0);
+          else conhecidos.set(telDup, { telefone: telDup, nome: '', mensagens: Number(l.total) || 0 });
+        }
+        // Sinais pra propor principal e detectar par por etiqueta/favorita/visita.
+        const sinaisDup = await Promise.all([
+          banco.query('SELECT telefone FROM etiquetas_conversas WHERE etiqueta IS NOT NULL').catch(() => ({ rows: [] })),
+          banco.query('SELECT telefone FROM conversas_favoritas').catch(() => ({ rows: [] })),
+          banco.query("SELECT DISTINCT telefone FROM visitas_agendadas WHERE status='agendada'").catch(() => ({ rows: [] }))
+        ]);
+        const rotulosSinais = ['etiqueta', 'favorita', 'visita'];
+        sinaisDup.forEach((rSinal, iSinal) => {
+          for (const l of rSinal.rows) {
+            const itemSinal = conhecidos.get(String(l.telefone || ''));
+            if (itemSinal) itemSinal[rotulosSinais[iSinal]] = true;
+          }
+        });
+      } catch (e) { avisoDuplicados = 'Não consegui conferir todos os telefones no banco; a lista pode estar incompleta.'; }
+    }
     const grupos = new Map();
     for (const item of conhecidos.values()) {
       const chave = chaveTelefonePacote(item.telefone);
@@ -31485,7 +32143,7 @@ app.get('/api/pacote/duplicados', async (req, res) => {
     const pares = [];
     for (const lista of grupos.values()) {
       if (lista.length < 2) continue;
-      lista.sort((a, b) => b.mensagens - a.mensagens);
+      lista.sort((a, b) => ((b.etiqueta?2:0)+(b.favorita?1:0)+(b.visita?1:0)) - ((a.etiqueta?2:0)+(a.favorita?1:0)+(a.visita?1:0)) || b.mensagens - a.mensagens);
       for (let i = 1; i < lista.length; i++)
         pares.push({ principal: lista[0], secundario: lista[i],
           motivo: 'Mesmo número com/sem 55 ou com/sem o nono dígito' });
@@ -31518,8 +32176,8 @@ app.get('/api/pacote/duplicados', async (req, res) => {
               motivo: 'Mesmo CPF nas pastas de crédito' });
         }
       }
-    } catch (e) {}
-    res.json({ ok: true, semBanco: !banco, total: pares.length, pares: pares.slice(0, 100) });
+    } catch (e) { avisoDuplicados = (avisoDuplicados ? avisoDuplicados + ' ' : '') + 'Não consegui conferir as pastas por CPF; pode faltar par.'; }
+    res.json({ ok: true, semBanco: !banco, total: pares.length, pares: pares.slice(0, 100), aviso: avisoDuplicados });
   } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui procurar duplicados.') }); }
 });
 // Juntar duplicado: backup antes (com banco), transacao, historico
@@ -31557,7 +32215,9 @@ app.post('/api/pacote/duplicados/juntar', async (req, res) => {
   if (!conversas.has(principal) && !conversas.has(secundario) &&
       !fichasContatos.has(principal) && !fichasContatos.has(secundario))
     return res.status(400).json({ erro: 'Nenhum dos dois números existe no painel. Não criei contato fantasma.' });
-  const liberarExclusivaJuntar = iniciarOperacaoExclusivaPacote('juntar-duplicado');
+  const liberarExclusivaJuntar = await iniciarOperacaoExclusivaPacoteAsync('juntar-duplicado');
+  if (!liberarExclusivaJuntar)
+    return res.status(409).json({ erro: 'Já tem uma operação de limpeza/junção em andamento (talvez na outra instância do deploy). Espera terminar e tenta de novo; nada foi juntado.' });
   try {
     let backupId = null;
     if (banco) {
@@ -31924,8 +32584,11 @@ async function carregarAliasesPacote() {
 }
 globalThis.__tentativasAliasPacote = 0;
 function agendarRetryAliasesPacote() {
+  if (globalThis.__retryAliasPacotePendente) return;
+  globalThis.__retryAliasPacotePendente = true;
   const espera = Math.min(60000, 5000 * Math.pow(2, globalThis.__tentativasAliasPacote++));
   const timer = setTimeout(() => {
+    globalThis.__retryAliasPacotePendente = false;
     carregarAliasesPacote()
       .then(() => { globalThis.__tentativasAliasPacote = 0; })
       .catch(e => {
@@ -32092,15 +32755,15 @@ function paginaCorrespondentePacote(erro) {
   'function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/\'/g,"&#39;")}' +
   'var STATUS={iniciada:"Iniciada",em_analise:"Em análise",aprovada:"Aprovada",reprovada:"Reprovada"};' +
   'var MOTIVOS={restricao_geral:"Restrição geral",restricao_interna:"Restrição interna",comprometimento_renda:"Comprometimento de renda"};' +
-  'async function api(url,op){var r=await fetch(url,Object.assign({cache:"no-store"},op||{}));var d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||"erro");return d}' +
+  'async function api(url,op){var r=await fetch(url,Object.assign({cache:"no-store"},op||{}));var d=await r.json().catch(function(){return{}});if(!r.ok||d.erro){var e=new Error(d.erro||"erro");e.status=r.status;throw e}return d}' +
   'async function carregar(){try{var d=await api("/api/correspondente/pastas");' +
   'window.__pastasCorr=d.pastas||[];' +
   'document.getElementById("quem").innerHTML=esc(d.nome||"")+" <button class=\\"sec\\" onclick=\\"sair()\\">Sair</button>";' +
   'var c=document.getElementById("conteudo");' +
   'if(!d.pastas.length){c.innerHTML="<div class=\\"pasta\\">Nenhuma pasta cadastrada ainda.</div>";return}' +
-  'c.innerHTML="<div class=\\"pasta\\"><label for=\\"buscaCorr\\">Buscar pasta</label><input id=\\"buscaCorr\\" type=\\"search\\" placeholder=\\"Nome, telefone ou CPF\\" oninput=\\"filtrarCorr(this.value)\\"></div>"+d.pastas.map(function(p,i){' +
+  'c.innerHTML="<div class=\\"pasta\\"><label for=\\"buscaCorr\\">Buscar pasta</label><input id=\\"buscaCorr\\" type=\\"search\\" placeholder=\\"Nome, telefone ou CPF\\" oninput=\\"filtrarCorr(this.value)\\"><p class=\\"meta\\" id=\\"contaBuscaCorr\\"></p></div>"+d.pastas.map(function(p,i){' +
   'var docs=(p.documentos||[]).map(function(doc,j){return "<label class=\\"doc\\"><input type=\\"checkbox\\" id=\\"doc-"+i+"-"+j+"\\" data-nome=\\""+esc(doc.nome)+"\\""+(doc.recebido?" checked":"")+"> "+esc(doc.nome)+"</label>"}).join("");' +
-  'return "<section class=\\"pasta\\" data-tel=\\""+esc(p.telefone)+"\\" data-base=\\""+(p.atualizadoEm||"")+"\\">"+' +
+  'return "<section class=\\"pasta\\" data-tel=\\""+esc(p.telefone)+"\\" data-base=\\""+(p.atualizadoEm||"")+"\\" data-busca=\\""+esc(((p.nome||"")+" "+(p.telefone||"")+" "+(p.cpf||"")).toLowerCase())+"\\">"+' +
   '"<h3>"+esc(p.nome||p.telefone)+" <span class=\\"selo\\">"+esc(STATUS[p.status]||p.status)+"</span></h3>"+' +
   '"<div class=\\"meta\\">WhatsApp "+esc(p.telefone)+(p.cpf?" · CPF "+esc(p.cpf):"")+(p.renda!=null?" · Renda R$ "+Number(p.renda).toLocaleString("pt-BR"):"")+(p.valorImovel!=null?" · Imóvel R$ "+Number(p.valorImovel).toLocaleString("pt-BR"):"")+"</div>"+' +
   '"<div class=\\"grade\\"><div><label>Status</label><select id=\\"status-"+i+"\\">"+Object.keys(STATUS).map(function(s){return "<option value=\\""+s+"\\""+(p.status===s?" selected":"")+">"+STATUS[s]+"</option>"}).join("")+"</select></div>"+' +
@@ -32108,8 +32771,9 @@ function paginaCorrespondentePacote(erro) {
   '"<label>Documentos</label>"+docs+' +
   '"<label>Anotações</label><textarea id=\\"anot-"+i+"\\" rows=\\"3\\" maxlength=\\"5000\\">"+esc(p.anotacoes||"")+"</textarea>"+' +
   '"<p><button onclick=\\"salvar("+i+")\\">Salvar pasta</button> <span id=\\"fb-"+i+"\\"></span></p></section>"}).join("");' +
-  '}catch(e){if(String(e.message||"").indexOf("401")!==-1||String(e.message||"").toLowerCase().indexOf("sess")!==-1){/* sem sessao: fica a tela de entrar */}else{document.getElementById("conteudo").innerHTML="<div class=\\"caixa\\"><p>⚠️ Não consegui carregar as pastas agora.</p><p><button onclick=\\"carregar()\\">Tentar de novo</button></p></div>"}}}' +
-  'function filtrarCorr(q){q=String(q||"").toLowerCase();document.querySelectorAll(".pasta[data-tel]").forEach(function(sec){sec.style.display=(!q||sec.textContent.toLowerCase().indexOf(q)!==-1)?"":"none"})}' +
+  '}catch(e){if(e.status===401){/* sem sessao: fica a tela de entrar (auditoria total G1) */}else{document.getElementById("conteudo").innerHTML="<div class=\\"caixa\\"><p>⚠️ Não consegui carregar as pastas agora.</p><p><button onclick=\\"carregar()\\">Tentar de novo</button></p></div>"}}}' +
+  'function semAcentoCorr(t){return String(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()}' +
+  'function filtrarCorr(q){var bruto=String(q||"");var texto=semAcentoCorr(bruto).trim();var digitos=bruto.replace(/[^0-9]/g,"");var visiveis=0;document.querySelectorAll(".pasta[data-tel]").forEach(function(sec){var alvo=semAcentoCorr(sec.dataset.busca||"");var alvoDigitos=alvo.replace(/[^0-9]/g,"");var mostra=!texto||alvo.indexOf(texto)!==-1||(digitos.length>=3&&alvoDigitos.indexOf(digitos)!==-1);sec.style.display=mostra?"":"none";if(mostra)visiveis++});var cont=document.getElementById("contaBuscaCorr");if(cont)cont.textContent=texto?visiveis+" pasta(s) encontrada(s)":""}' +
   'async function salvar(i){var sec=document.querySelectorAll(".pasta[data-tel]")[i];var fb=document.getElementById("fb-"+i);var btn=sec.querySelector("button");' +
   'if(btn.disabled)return;btn.disabled=true;fb.textContent="Salvando...";' +
   'var docs=[].map.call(sec.querySelectorAll("input[type=checkbox]"),function(el){return{nome:el.dataset.nome,recebido:el.checked}});' +
@@ -32207,10 +32871,15 @@ app.post('/api/correspondente/pastas', async (req, res) => {
         ? corpo.documentos.slice(0, 30) : anterior.documentos;
       const nomesDocsConhecidos = new Set((anterior.documentos || [])
         .map(d => String((d && d.nome) || '')));
-      documentos = documentos.map(d => ({
-        nome: String((d && d.nome) || '').slice(0, 80),
-        recebido: !!(d && d.recebido) }))
-        .filter(d => d.nome && nomesDocsConhecidos.has(d.nome));
+      const docsPorNome = new Map();
+      for (const d of documentos) {
+        const nomeDoc = String((d && d.nome) || '').slice(0, 80);
+        if (!nomeDoc || !nomesDocsConhecidos.has(nomeDoc)) continue;
+        const atualDoc = docsPorNome.get(nomeDoc);
+        docsPorNome.set(nomeDoc, { nome: nomeDoc,
+          recebido: !!(d && d.recebido) || !!(atualDoc && atualDoc.recebido) });
+      }
+      documentos = [...docsPorNome.values()];
       // Checklist nao some por omissao: documento conhecido que nao
       // veio continua na pasta com o estado anterior.
       for (const docAnterior of (anterior.documentos || []))
@@ -32273,7 +32942,7 @@ estilo.textContent=
 '.linhaPlantao{display:flex;justify-content:space-between;gap:10px;align-items:center;border-bottom:1px solid #e9edef;padding:10px 2px;font-size:15px}'+
 '.linhaPlantao button{border:0;border-radius:999px;background:#dc2626;color:#fff;padding:8px 14px;font-weight:700;cursor:pointer;font-family:inherit}'+
 '.numPlantao{font-size:34px;font-weight:800;color:#4a0d10}'+
-'@media(max-width:768px){#menuPlantao{display:none!important}}';
+'@media(max-width:768px){#menuPlantao{display:none!important}#telaPlantao{display:none!important}}'+'body.celular-paisagem #telaPlantao{display:none!important}';
 document.head.appendChild(estilo);
 
 /* 16) Favoritas */
@@ -32295,7 +32964,17 @@ window.alternarFavoritaPacote=async function(tel){
   var nova=!window.__favoritasPacote[tel];
   if(nova)window.__favoritasPacote[tel]=1;else delete window.__favoritasPacote[tel];
   try{assinaturaLista=''}catch(e){}
-  if(typeof desenharLista==='function'&&typeof listaAtual!=='undefined')desenharLista(listaAtual);
+  if(typeof desenharLista==='function'&&typeof listaAtual!=='undefined'){
+    var listaElFav=document.getElementById('lista');
+    var itemFavAntes=listaElFav?listaElFav.querySelector('.item[data-telefone="'+tel+'"]'):null;
+    var topoFavAntes=itemFavAntes?itemFavAntes.offsetTop-(listaElFav?listaElFav.scrollTop:0):null;
+    desenharLista(listaAtual);
+    // Item vai pro topo sem pular sob o dedo: ancora a rolagem nele.
+    if(listaElFav&&topoFavAntes!==null){
+      var itemFavDepois=listaElFav.querySelector('.item[data-telefone="'+tel+'"]');
+      if(itemFavDepois)listaElFav.scrollTop=Math.max(0,itemFavDepois.offsetTop-topoFavAntes);
+    }
+  }
   try{await postP('/api/pacote/favorita',{telefone:tel,favorita:nova});
     avisarP(nova?'⭐ Favoritada: fica no topo da lista.':'☆ Saiu das favoritas.');
   }catch(e){
@@ -32339,16 +33018,19 @@ if(campoBusca)campoBusca.addEventListener('input',function(){
         caixaBuscaP.innerHTML='<div class="itemBuscaPacote">Nenhuma mensagem com “'+escP(q)+'”.</div>';
         return;
       }
-      caixaBuscaP.innerHTML='<div class="itemBuscaPacote" style="cursor:default;background:#f0f2f5"><b>🔎 Nas mensagens (mostrando '+d.resultados.length+' de '+d.total+')</b>'+
-        (d.parcial||d.semBanco?'<span>⚠️ Busca parcial: pode faltar conversa antiga.</span>':'')+'</div>'+
+      caixaBuscaP.innerHTML='<div class="itemBuscaPacote" style="cursor:default;background:#f0f2f5"><b>🔎 Nas mensagens (mostrando '+d.resultados.length+' de '+d.total+')</b> <button type="button" data-fechar-busca-pacote="1" aria-label="Fechar busca nas mensagens" style="float:right;min-width:40px;min-height:40px;border:0;background:transparent;font-size:16px;cursor:pointer">✕</button>'+
+        (d.parcial||d.semBanco?'<span>⚠️ Busca parcial: pode faltar conversa antiga.</span>':'')+
+        (d.qCortada?'<span>Busca cortada em 80 letras.</span>':'')+'</div>'+
         d.resultados.map(function(r){
           var dataR=r.ts?new Date(r.ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-          return '<button type="button" class="itemBuscaPacote" data-tel="'+escP(r.telefone)+'"><b>'+escP(r.nome)+'</b> · '+r.achados+'x'+(dataR?' · '+dataR:'')+'<span>'+(r.de==='cliente'?'Cliente: ':'Você: ')+escP(r.trecho)+'</span></button>';
+          var selosBusca=(r.arquivada?' 🗄️ arquivada':'')+(r.fechada?' 🔒 fechada':'')+(r.listaNegra?' 🚫 lista negra':'');
+          return '<button type="button" class="itemBuscaPacote" data-tel="'+escP(r.telefone)+'"><b>'+escP(r.nome)+'</b> · '+r.achados+'x'+(dataR?' · '+dataR:'')+escP(selosBusca)+'<span>'+(r.de==='cliente'?'Cliente: ':'Você: ')+escP(r.trecho)+'</span></button>';
         }).join('');
     }catch(e){if(minha===seqBuscaP)caixaBuscaP.innerHTML='<div class="itemBuscaPacote">⚠️ Não consegui buscar nas mensagens agora. Tenta de novo.</div>'}
   },450);
 });
 caixaBuscaP.addEventListener('click',function(e){
+  if(e.target.closest('[data-fechar-busca-pacote]')){caixaBuscaP.innerHTML='';if(campoBusca)campoBusca.focus();return}
   var alvo=e.target.closest('[data-tel]');
   if(alvo&&typeof abrir==='function'){
     caixaBuscaP.innerHTML='';
@@ -32357,16 +33039,23 @@ caixaBuscaP.addEventListener('click',function(e){
   }
 });
 
+document.addEventListener('click',function(e){
+  if(caixaBuscaP.innerHTML&&!caixaBuscaP.contains(e.target)&&e.target!==campoBusca)caixaBuscaP.innerHTML='';
+});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&caixaBuscaP.innerHTML){caixaBuscaP.innerHTML='';if(campoBusca)campoBusca.focus()}
+});
 /* 114) Lead novo: som diferente, respeitando a chavinha de alertas */
 var telefonesConhecidosP=null;
 function somLeadNovoP(){
   try{
     if(typeof alertasLigados==='function'&&!alertasLigados())return;
+    try{if(localStorage.getItem('notificacaoPC')==='0')return}catch(e){}
     var AC=window.AudioContext||window.webkitAudioContext;
     if(!AC)return;
     if(!window.__audioPacote)window.__audioPacote=new AC();
     var ctx=window.__audioPacote;
-    if(ctx.state==='suspended'){ctx.resume().catch(function(){});return}
+    if(ctx.state==='suspended'){ctx.resume().then(function(){somLeadNovoP()}).catch(function(){});return}
     [880,1318].forEach(function(freq,i){
       var osc=ctx.createOscillator(),ganho=ctx.createGain();
       osc.type='sine';osc.frequency.value=freq;
@@ -32407,7 +33096,11 @@ if(typeof desenharLista==='function'){
             agoraLead-c.ultimaClienteTs<10*60*1000;
         });
         telefonesConhecidosP=atuais;
-        if(novos.length){
+        if(novos.length>5){
+          // Anti-avalanche: recarga/repovoamento nao e lead novo.
+          if(typeof alertasLigados!=='function'||alertasLigados())
+            avisarP('🆕 '+novos.length+' conversas novas apareceram (recarga da lista, sem som de lead).');
+        }else if(novos.length){
           somLeadNovoP();
           if(typeof alertasLigados!=='function'||alertasLigados()){
             var nomesNovos=novos.slice(0,3).map(function(c){return c.nome}).join(', ');
@@ -32440,17 +33133,20 @@ if(menuP&&menuConfigP)menuP.insertBefore(btnPlantao,menuConfigP);
 var telaPlantao=document.createElement('section');
 telaPlantao.className='telaPlataforma';telaPlantao.id='telaPlantao';
 telaPlantao.innerHTML='<div class="telaCabecalho"><h1>🖥️ Modo plantão</h1><p>Tela grande pra deixar aberta no computador: quem aguarda, quem parou e as visitas de hoje.</p></div>'+
-'<div class="gradePlantao">'+
+'<div class="gradePlantao" aria-live="polite">'+
 '<div class="cartaoTela"><div class="numPlantao" id="plantaoAguardandoNum">–</div><h2>Aguardando resposta</h2><div id="plantaoAguardando"></div></div>'+
 '<div class="cartaoTela"><div class="numPlantao" id="plantaoParadasNum">–</div><h2>Paradas sem retorno</h2><div id="plantaoParadas"></div></div>'+
-'<div class="cartaoTela"><div class="numPlantao" id="plantaoVisitasNum">–</div><h2>Visitas de hoje</h2><div id="plantaoVisitas"></div></div>'+
+'<div class="cartaoTela"><div class="numPlantao" id="plantaoVisitasNum">–</div><h2>Visitas de hoje (agendadas)</h2><div id="plantaoVisitas"></div></div>'+
 '</div><p><button class="botaoTela secundario" onclick="carregarPlantaoPacote()">↻ Atualizar plantão</button></p>';
 document.body.appendChild(telaPlantao);
 function linhaPlantaoP(c,extra){
-  return '<div class="linhaPlantao"><span><b>'+escP(c.nome||c.telefone)+'</b><br><small>'+escP(c.telefone)+(extra?' · '+escP(extra):'')+'</small></span>'+
+  var favP=window.__favoritasPacote&&window.__favoritasPacote[c.telefone]?' ⭐ favorita':'';
+  return '<div class="linhaPlantao"><span><b>'+escP(c.nome||c.telefone)+'</b>'+favP+'<br><small>'+escP(c.telefone)+(extra?' · '+escP(extra):'')+'</small></span>'+
   '<button type="button" data-abrir-plantao="'+escP(c.telefone)+'">Abrir</button></div>';
 }
 window.carregarPlantaoPacote=async function(){
+  var focoPlantao=document.activeElement&&document.activeElement.dataset
+    ?document.activeElement.dataset.abrirPlantao:null;
   var lista=(typeof listaAtual!=='undefined'?listaAtual:[])||[];
   var aguardando=lista.filter(function(c){
     return typeof conversaAguardando==='function'&&conversaAguardando(c);
@@ -32474,6 +33170,7 @@ window.carregarPlantaoPacote=async function(){
     var d=await apiP('/api/pacote/plantao');
     var visitas=d.visitasHoje||[];
     document.getElementById('plantaoVisitasNum').textContent=visitas.length;
+    if(d.geradoEm)document.getElementById('plantaoVisitas').setAttribute('aria-label','Visitas atualizadas às '+new Date(d.geradoEm).toLocaleTimeString('pt-BR'));
     var atrasadasP=d.visitasAtrasadas||[];
     document.getElementById('plantaoVisitas').innerHTML=
       (d.aviso?'<p>⚠️ '+escP(d.aviso)+'</p>':'')+
@@ -32489,6 +33186,10 @@ window.carregarPlantaoPacote=async function(){
       : '<p>Nenhuma visita hoje.</p>');
   }catch(e){
     document.getElementById('plantaoVisitas').innerHTML='<p>⚠️ '+escP(e.message)+'</p>';
+  }
+  if(focoPlantao&&document.activeElement===document.body){
+    var btnFocoP=telaPlantao.querySelector('[data-abrir-plantao="'+focoPlantao+'"]');
+    if(btnFocoP)btnFocoP.focus({preventScroll:true});
   }
 };
 telaPlantao.addEventListener('click',function(e){
@@ -32575,11 +33276,15 @@ window.carregarDuplicadosPacote=async function(){
   try{
     var d=await apiP('/api/pacote/duplicados');
     paresDuplicadosP=d.pares||[];
+    paresDuplicadosP.forEach(function(par){
+      try{var salvoDup=localStorage.getItem('dupPrincipal:'+[par.principal.telefone,par.secundario.telefone].sort().join('|'));
+      if(salvoDup&&salvoDup===par.secundario.telefone){var tmpDup=par.principal;par.principal=par.secundario;par.secundario=tmpDup}}catch(e){}
+    });
     if(!paresDuplicadosP.length){
       caixa.innerHTML='<p>Nenhum duplicado encontrado 🎉</p>';return;
     }
     caixa.innerHTML='<p>'+(d.total||paresDuplicadosP.length)+' par(es) encontrado(s)'+
-      ((d.total||0)>paresDuplicadosP.length?', mostrando '+paresDuplicadosP.length:'')+'.</p>'+
+      ((d.total||0)>paresDuplicadosP.length?', mostrando '+paresDuplicadosP.length:'')+'.</p>'+(d.aviso?'<p>⚠️ '+escP(d.aviso)+'</p>':'')+
       paresDuplicadosP.map(function(par,i){
       return '<div class="linhaPlantao"><span><b>'+escP(par.principal.nome||par.principal.telefone)+'</b> '+escP(par.principal.telefone)+' ('+par.principal.mensagens+' msg)<br>'+
       'com <b>'+escP(par.secundario.nome||par.secundario.telefone)+'</b> '+escP(par.secundario.telefone)+' ('+par.secundario.mensagens+' msg)<br><small>'+escP(par.motivo)+'</small></span>'+
@@ -32591,6 +33296,7 @@ window.carregarDuplicadosPacote=async function(){
 window.inverterDuplicadoPacote=function(i){
   var par=paresDuplicadosP[i];if(!par)return;
   var tmp=par.principal;par.principal=par.secundario;par.secundario=tmp;
+  try{localStorage.setItem('dupPrincipal:'+[par.principal.telefone,par.secundario.telefone].sort().join('|'),par.principal.telefone)}catch(e){}
   carregarDuplicadosPacote.__manter=paresDuplicadosP;
   var caixa=document.getElementById('listaDuplicadosP');
   caixa.querySelectorAll('.linhaPlantao')[i].outerHTML=
@@ -32605,7 +33311,8 @@ window.juntarDuplicadoPacote=async function(i){
   var par=paresDuplicadosP[i];if(!par)return;
   var texto='Juntar os dois contatos?\\n\\nFica: '+(par.principal.nome||'')+' '+par.principal.telefone+
     '\\nEntra nele: '+(par.secundario.nome||'')+' '+par.secundario.telefone+
-    '\\n\\nHistórico, ficha, etiqueta, pasta e visitas vão pro principal. Backup é feito antes. Mensagem futura pro número antigo cai no principal.';
+    '\\n\\nHistórico, ficha, etiqueta, pasta e visitas vão pro principal. Backup é feito antes. Mensagem futura pro número antigo cai no principal.'+
+    '\\n\\nO que pode se perder: se os dois tiverem etiqueta/ficha/pasta diferentes, fica a do principal (campo vazio dele herda do outro). Nome do secundário só fica se o principal não tiver nome.';
   if(!confirm(texto))return;
   if(!confirm('Confirma mesmo? Essa junção não desfaz sozinha (só restaurando o backup).'))return;
   juntandoDupP=true;
@@ -32674,7 +33381,7 @@ secao.innerHTML=
 '<div class="cartaoPacoteF"><h2>🏆 Ranking de origem</h2><p class="subF">De onde o lead veio e se respondeu. Origem só entra quando o anúncio do Facebook é registrado pelo WhatsApp; sem registro, fica sem dados.</p><div id="rankOrigemF"><p class="graficoAviso">Carregando...</p></div></div>'+
 '<div class="cartaoPacoteF"><h2>🕐 Horário em que o cliente mais fala</h2><p class="subF">Clientes distintos e mensagens por hora do dia (São Paulo), últimos 90 dias. É quando eles falam, não prova de melhor hora pra você responder.</p><div id="horarioF"><p class="graficoAviso">Carregando...</p></div></div>'+
 '<div class="cartaoPacoteF"><h2>🆎 Teste A/B de modelo</h2><p class="subF">Qual modelo responde mais, pelas campanhas já enviadas. Comparação só leitura: nada é enviado daqui.</p><div id="abModeloF"><p class="graficoAviso">Carregando...</p></div></div>'+
-'<div class="cartaoPacoteF"><h2>📁 Kanban de pastas</h2><p class="subF">Arrasta a pasta pra outra coluna ou troca no seletor. Reprovada pede motivo na ficha da conversa.</p><div id="kanbanPastasF"><p class="graficoAviso">Carregando pastas...</p></div></div>';
+'<div class="cartaoPacoteF"><h2>📁 Kanban de pastas</h2><p class="subF">Arrasta a pasta pra outra coluna ou troca no seletor. Reprovada pede o motivo da lista (1, 2 ou 3) aqui mesmo.</p><div id="kanbanPastasF"><p class="graficoAviso">Carregando pastas...</p></div></div>';
 document.body.appendChild(secao);
 function barrasRankF(itens,rotulo,valor,extra){
   if(!itens.length)return '<p class="graficoAviso">Sem dados registrados ainda.</p>';
@@ -32699,26 +33406,26 @@ async function carregarEstatisticasF(){
     if(d.avisoOrigens)htmlOrigem+='<p class="graficoAviso">⚠️ '+escF(d.avisoOrigens)+'</p>';
     if((d.anunciosTotal||0)>(d.anuncios||[]).length)
       htmlOrigem+='<p class="graficoAviso">Mostrando 20 de '+d.anunciosTotal+' anúncios.</p>';
-    htmlOrigem+='<p class="graficoAviso">Respondeu = mandou outra mensagem depois do clique no anúncio.</p>';
+    htmlOrigem+='<p class="graficoAviso">Respondeu = mandou outra mensagem depois do clique no anúncio (SAIR/PARAR não conta). Ranking só de anúncio Meta (Facebook/Instagram) registrado; o mesmo lead pode contar em mais de um anúncio, então a soma dos anúncios pode passar o total de leads.</p>';
     document.getElementById('rankOrigemF').innerHTML=htmlOrigem;
     var porHora=(d.horarioCliente&&d.horarioCliente.porHora)||[];
     var totalH=(d.horarioCliente&&d.horarioCliente.total)||0;
     if(!totalH){
       document.getElementById('horarioF').innerHTML='<p class="graficoAviso">Sem mensagens de cliente no período.</p>';
     }else{
-      var maxH=Math.max.apply(null,porHora.map(function(h){return h.mensagens}).concat([1]));
+      var maxH=Math.max.apply(null,porHora.map(function(h){return h.clientes||0}).concat([1]));
       var melhor=porHora.slice().sort(function(a,b){return (b.clientes||0)-(a.clientes||0)})[0];
       document.getElementById('horarioF').innerHTML=
         '<p class="graficoAviso">Pico às <b>'+melhor.hora+'h</b> ('+(melhor.clientes||0)+' clientes, '+melhor.mensagens+' mensagens de '+totalH+').</p>'+
         '<div class="horasF">'+porHora.map(function(h){
-          return '<div class="colHoraF" title="'+h.hora+'h: '+(h.clientes||0)+' clientes, '+h.mensagens+' mensagens"><div class="barraHoraF" style="height:'+Math.max(2,Math.round(100*h.mensagens/maxH))+'%"></div><small>'+h.hora+'</small></div>';
+          return '<div class="colHoraF" title="'+h.hora+'h: '+(h.clientes||0)+' clientes, '+h.mensagens+' mensagens"><div class="barraHoraF" style="height:'+Math.max(2,Math.round(100*(h.clientes||0)/maxH))+'%"></div><small>'+h.hora+'</small></div>';
         }).join('')+'</div>';
     }
     var modelos=d.modelos||[];
     document.getElementById('abModeloF').innerHTML=modelos.length
       ? barrasRankF(modelos,function(m){return m.modelo},
           function(m){return m.taxa||0},
-          function(m){return (m.taxa==null?'—':String(m.taxa).replace('.',',')+'%')+' ('+m.respondidos+'/'+m.enviados+')'})
+          function(m){return (m.taxa==null?'—':String(m.taxa).replace('.',',')+'%')+' ('+m.respondidos+'/'+m.enviados+')'+(m.amostraPequena?' ⚠️ amostra pequena':'')})
         +'<p class="graficoAviso">Taxa = responderam em até 7 dias ÷ enviados (descadastro não conta como resposta). Modelo com menos de 30 envios vai pro fim: amostra pequena engana.'+
         (d.campanhasRecentes?' '+d.campanhasRecentes+' campanha(s) recente(s) ainda maturando (menos de 7 dias).':'')+'</p>'+
         (d.avisoModelos?'<p class="graficoAviso">⚠️ '+escF(d.avisoModelos)+'</p>':'')
@@ -32752,6 +33459,7 @@ async function carregarKanbanPastasF(){
         return '<article class="cartaoPastaF" draggable="true" data-tel="'+escF(p.telefone)+'">'+
         '<div class="nome">'+escF(p.nome||p.telefone)+'</div>'+
         '<div class="numero">'+escF(p.telefone)+'</div>'+
+        (p.status==='reprovada'&&p.motivo?'<div class="ultima">Motivo: '+escF({restricao_geral:'Restrição geral',restricao_interna:'Restrição interna',comprometimento_renda:'Comprometimento de renda'}[p.motivo]||p.motivo)+'</div>':'')+
         '<div class="ultima">Documentos '+recebidos+'/'+docs.length+
         (p.valorImovel!=null?' · Imóvel R$ '+Number(p.valorImovel).toLocaleString('pt-BR'):'')+'</div>'+
         '<select aria-label="Mover pasta de '+escF(p.nome||p.telefone)+' pra outra coluna" data-mover-pasta="'+escF(p.telefone)+'">'+STATUS_F.map(function(s){
@@ -32778,7 +33486,9 @@ async function carregarKanbanPastasF(){
     });
   }catch(e){caixa.innerHTML='<p class="graficoAviso">⚠️ '+escF(e.message)+'</p>'}
 }
+var movendoPastaF={};
 async function moverPastaF(tel,novoStatus){
+  if(movendoPastaF[tel])return; // trava clique duplo (computador M9)
   var pasta=pastasF.find(function(p){return p.telefone===tel});
   if(!pasta||pasta.status===novoStatus)return;
   var motivoNovo=pasta.motivo||'';
@@ -32786,14 +33496,18 @@ async function moverPastaF(tel,novoStatus){
     carregarKanbanPastasF();return;
   }
   if(novoStatus==='reprovada'){
+    // Auditoria total: motivo e CODIGO da lista fechada (texto livre
+    // sempre levava 400 do servidor e nao entrava no grafico).
     var digitado=prompt('Motivo da reprovação de '+(pasta.nome||tel)+
-      ' (obrigatório; não reaproveito motivo antigo):','');
-    if(digitado===null||!digitado.trim()){
-      alert('Sem motivo novo, não reprovei. Abre a ficha pra escolher o motivo da lista.');
+      ' — digita o número:\\n1 = Restrição geral\\n2 = Restrição interna\\n3 = Comprometimento de renda','');
+    var codigosMotivo={'1':'restricao_geral','2':'restricao_interna','3':'comprometimento_renda'};
+    if(digitado===null||!codigosMotivo[String(digitado).trim()]){
+      alert('Sem motivo da lista (1, 2 ou 3), não reprovei nada.');
       carregarKanbanPastasF();return;
     }
-    motivoNovo=digitado.trim().slice(0,200);
+    motivoNovo=codigosMotivo[String(digitado).trim()];
   }
+  movendoPastaF[tel]=true;
   try{
     await apiF('/api/pastas',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({telefone:pasta.telefone,baseAtualizadoEm:pasta.atualizadoEm||null,
@@ -32802,6 +33516,7 @@ async function moverPastaF(tel,novoStatus){
         documentos:pasta.documentos,anotacoes:pasta.anotacoes})});
     carregarKanbanPastasF();
   }catch(e){alert('Não consegui mover a pasta: '+e.message);carregarKanbanPastasF()}
+  finally{delete movendoPastaF[tel]}
 }
 document.getElementById('kanbanPastasF').addEventListener('change',function(e){
   var sel=e.target.closest('[data-mover-pasta]');
@@ -32816,6 +33531,7 @@ setInterval(function(){
   if(caixaK&&(caixaK.contains(document.activeElement)||
       caixaK.querySelector('.arrastando')))return;
   carregarKanbanPastasF();
+  carregarEstatisticasF(); // M10 comp: estatisticas nao envelhecem
 },30000);
 })();
 </script>`;
