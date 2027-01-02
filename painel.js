@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
 // toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
-const VERSAO_PAINEL = '2027-01-02-aviso-app-painel-246-1';
+const VERSAO_PAINEL = '2027-01-02-aviso-risco-247-1';
 // ===== Auditoria 0201b: alias (34) conhecido desde a subida =====
 // Mapa/resolvedor nascem no topo: carga inicial, webhook, envio e
 // rotas usam o MESMO resolvedor (antes o mapa so nascia na linha do
@@ -4696,6 +4696,78 @@ app.post('/webhook', async (req, res, next) => {
   }
   next();
 });
+
+// ===== AVISOS DE RISCO DE RESTRICAO: registro curto =====
+// Detecta atividade de risco no momento da tentativa (painel, via
+// POST, e eco do app, aqui no servidor) e guarda registro curto em
+// Configuracoes: data, atividade e risco. Sem nome, sem telefone,
+// sem texto de mensagem. Teto de 50, mais novo primeiro.
+let avisosRiscoMemoria = [];
+let avisosRiscoCarregado = false;
+let promessaAvisosRisco = null;
+function sanitizarAvisoRisco(a) {
+  if (!a || typeof a !== 'object') return null;
+  const atividade = String(a.atividade || '').slice(0, 120).trim();
+  const risco = String(a.risco || '').slice(0, 240).trim();
+  if (!atividade || !risco) return null;
+  return { quando: Number(a.quando) || Date.now(), atividade: atividade,
+    risco: risco, origem: String(a.origem || 'painel').slice(0, 30),
+    decisao: String(a.decisao || '').slice(0, 30) };
+}
+async function garantirAvisosRisco() {
+  if (avisosRiscoCarregado) return;
+  if (!promessaAvisosRisco) promessaAvisosRisco = (async () => {
+    if (banco) {
+      try {
+        const r = await banco.query(
+          "SELECT valor FROM config WHERE chave = 'avisosRiscoRestricao'");
+        if (r.rows.length) {
+          const lista = JSON.parse(r.rows[0].valor);
+          if (Array.isArray(lista))
+            avisosRiscoMemoria = lista.map(sanitizarAvisoRisco)
+              .filter(Boolean).slice(0, 50);
+        }
+      } catch (e) { console.log('avisos risco: erro lendo registro', e.message); }
+    }
+    avisosRiscoCarregado = true;
+  })().finally(() => { promessaAvisosRisco = null; });
+  return promessaAvisosRisco;
+}
+async function registrarAvisoRiscoServidor(atividade, risco, origem, decisao) {
+  const aviso = sanitizarAvisoRisco({ quando: Date.now(),
+    atividade: atividade, risco: risco, origem: origem, decisao: decisao });
+  if (!aviso) return null;
+  await garantirAvisosRisco();
+  // Mesmo aviso repetido em 10 min nao inunda o registro.
+  const ultimo = avisosRiscoMemoria[0];
+  if (ultimo && ultimo.atividade === aviso.atividade &&
+      ultimo.risco === aviso.risco && ultimo.origem === aviso.origem &&
+      aviso.quando - ultimo.quando < 10 * 60 * 1000) return ultimo;
+  avisosRiscoMemoria = [aviso, ...avisosRiscoMemoria].slice(0, 50);
+  if (banco) {
+    try {
+      await banco.query(
+        "INSERT INTO config (chave, valor) VALUES ('avisosRiscoRestricao',$1) " +
+        "ON CONFLICT (chave) DO UPDATE SET valor=$1",
+        [JSON.stringify(avisosRiscoMemoria)]);
+    } catch (e) { console.log('avisos risco: erro gravando registro', e.message); }
+  }
+  return aviso;
+}
+app.get('/api/avisos-risco', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  await garantirAvisosRisco();
+  res.json({ ok: true, avisos: avisosRiscoMemoria.slice(0, 50) });
+});
+app.post('/api/avisos-risco', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const aviso = await registrarAvisoRiscoServidor(
+    corpo.atividade, corpo.risco, 'painel', corpo.decisao);
+  if (!aviso) return res.status(400).json({ erro: 'Aviso incompleto.' });
+  res.json({ ok: true });
+});
+
 // G3: consulta leve de bloqueio (lista negra + descadastro) pro
 // botao Chamar pelo app avisar antes de abrir o wa.me.
 app.get('/api/bloqueio-contato', async (req, res) => {
@@ -5787,6 +5859,9 @@ const SCRIPT_LOTE = `<script>
       resumo.innerHTML = '<b>' + previaLote.total + '</b> vão receber de ' +
         previaLote.totalSelecionados + ' selecionado(s).' +
         (fora ? '<br>Fora automaticamente: ' + escLote(fora) + '.' : '') +
+        ((typeof textoRiscoPublico === 'function' && textoRiscoPublico(previaLote.total, previaLote.frios || 0))
+          ? '<br><span style="color:#b91c1c;font-weight:600">' +
+            escLote(textoRiscoPublico(previaLote.total, previaLote.frios || 0)) + '</span>' : '') +
         '<br><span style="color:#667781">Envio em lotes com pausa, igual campanha: ' +
         'dá pra pausar/cancelar e ver o relatório. O painel não sabe o preço ' +
         'por conversa da Meta, então não mostro custo estimado.</span>';
@@ -5884,7 +5959,21 @@ const SCRIPT_LOTE = `<script>
       previaLote.total + ' contato(s) selecionado(s)?' +
       (fora ? String.fromCharCode(10) + 'Fora automaticamente: ' + fora + '.' : '') +
       String.fromCharCode(10) + 'Vai em lotes com pausa, igual campanha. ' +
-      'Quem responder SAIR sai dos próximos envios.');
+      'Quem responder SAIR sai dos próximos envios.' +
+      ((typeof textoRiscoPublico === 'function' && textoRiscoPublico(previaLote.total, previaLote.frios || 0))
+        ? String.fromCharCode(10) + String.fromCharCode(10) +
+          '⚠️ RISCO DE RESTRIÇÃO: ' + textoRiscoPublico(previaLote.total, previaLote.frios || 0) +
+          String.fromCharCode(10) + 'Bloqueio e denúncia derrubam a qualidade e podem restringir o número (app e painel juntos).' : '') +
+      ((typeof textoRiscoQualidade === 'function' && textoRiscoQualidade())
+        ? String.fromCharCode(10) + String.fromCharCode(10) + '⚠️ ' + textoRiscoQualidade() : '') +
+      String.fromCharCode(10) + String.fromCharCode(10) + 'Confirma mesmo assim?');
+    if (typeof registrarAvisoRisco === 'function' &&
+        typeof textoRiscoPublico === 'function' &&
+        textoRiscoPublico(previaLote.total, previaLote.frios || 0))
+      registrarAvisoRisco('Modelo em lote pra ' + previaLote.total +
+        ' pessoa(s), ' + (previaLote.frios || 0) + ' fria(s)',
+        'bloqueio/denúncia derrubam a qualidade e podem restringir o número',
+        confirmado ? 'seguiu' : 'cancelou');
     if (!confirmado) return;
     // Chave de idempotencia amarrada ao conteudo: retry igual nao
     // duplica; mudou modelo/variaveis/selecao, chave nova.
@@ -10898,7 +10987,17 @@ async function resolverPublicoCampanha(tipo, valor, subValor) {
     excluidos.cabecalhoIgnorado = extrasManual.cabecalhoIgnorado || 0;
     excluidos.cortadas = (excluidos.cortadas || 0) + (extrasManual.cortadas || 0); // M14 soma, nao sobrescreve
   }
-  return { destinatarios: destinatarios, excluidos: excluidos,
+  // Frios = nunca mandaram mensagem conversacional (primeiro contato:
+  // risco maior de bloqueio/denuncia). Manual desconhecido conta frio.
+  let friosPublico = 0;
+  for (const d of destinatarios) {
+    const convFrio = conversas.get(d.telefone);
+    const respondeuFrio = !!(convFrio && convFrio.mensagens.some(m =>
+      m.de === 'cliente' &&
+      !['system','unsupported','unknown','reaction','request_welcome'].includes(m.tipo)));
+    if (!respondeuFrio) friosPublico++;
+  }
+  return { destinatarios: destinatarios, excluidos: excluidos, frios: friosPublico,
     totalBase: extrasManual ? extrasManual.totalLinhas : filtrados.length,
     descricao: descricao, aviso: avisoEtiquetas,
     semNome: destinatarios.filter(d => !d.nome).length,
@@ -11643,7 +11742,7 @@ function respostaPublicoCampanha(res, tipo, publico) {
     totalBase: publico.totalBase, excluidos: publico.excluidos,
     amostra: publico.destinatarios.slice(0, 10)
       .map(d => ({ telefone: d.telefone, nome: d.nome })),
-    semNome: publico.semNome || 0,
+    semNome: publico.semNome || 0, frios: publico.frios || 0,
     assumiramDDD11: publico.assumiramDDD11 || 0,
     conjuntoHash: publico.conjuntoHash || '',
     invalidosAmostra: publico.invalidosAmostra || [],
@@ -13456,6 +13555,64 @@ app.post('/webhook', async (req, res) => {
           mensagensPorWamid.set(eco.id,
             { telefone: conversaEco.telefone, mensagem: msgEco });
       }
+
+      // Aviso de risco no eco do app: chamou pelo app quem nunca
+      // respondeu, quem pediu pra parar, insistiu sem resposta ou
+      // com qualidade Media/Baixa. Nao desfaz o envio (ja saiu pelo
+      // app), mas registra e avisa por push na hora.
+      if (!duplicadoEco) {
+        try {
+          const msgsAntesEco = conversaEco.mensagens.slice(0, -1);
+          const clienteFalouEco = msgsAntesEco.some(m =>
+            m.de === 'cliente' &&
+            !['system','unsupported','unknown','reaction','request_welcome'].includes(m.tipo));
+          const ultimaClienteEco = msgsAntesEco.reduce((acc, m) =>
+            m.de === 'cliente' ? Math.max(acc, Number(m.ts) || 0) : acc, 0);
+          const semRespostaEco = msgsAntesEco.filter(m =>
+            m.de === 'eu' && (Number(m.ts) || 0) > ultimaClienteEco &&
+            (Number(m.ts) || 0) >= tsEco - 7 * 86400000 &&
+            m.status !== 'falha' && m.status !== 'failed').length + 1;
+          const telsEco = telefonesAliasPacote(telClienteEco);
+          const bloqueadoEco =
+            telsEco.some(t => cacheListaNegra.conjunto.has(t)) ||
+            (typeof optoutMem !== 'undefined' &&
+             telsEco.some(t => optoutMem.has(t)));
+          const qualidadeEco = (typeof qualidadeAviso !== 'undefined' &&
+            qualidadeAviso) ? qualidadeAviso.atual : null;
+          let riscoEco = '';
+          if (bloqueadoEco)
+            riscoEco = 'quem pediu pra parar pode bloquear e denunciar; ' +
+              'qualidade cai e o numero pode ser restrito';
+          else if (!clienteFalouEco)
+            riscoEco = 'cliente frio no app gera bloqueio e denuncia; ' +
+              'qualidade cai e o numero pode ser restrito';
+          else if (semRespostaEco >= 3)
+            riscoEco = 'insistir sem resposta vira bloqueio e denuncia; ' +
+              'qualidade cai e o numero pode ser restrito';
+          else if (qualidadeEco === 'YELLOW' || qualidadeEco === 'RED')
+            riscoEco = 'qualidade ' + (qualidadeEco === 'RED' ? 'Baixa' : 'Media') +
+              ': segurar chamadas pra nao restringir o numero';
+          if (riscoEco) {
+            const atividadeEco = bloqueadoEco
+              ? 'Chamou pelo app quem pediu pra parar'
+              : !clienteFalouEco
+                ? 'Chamou pelo app cliente que nunca respondeu'
+                : semRespostaEco >= 3
+                  ? 'Chamou pelo app de novo sem resposta (' +
+                    semRespostaEco + 'a vez em 7 dias)'
+                  : 'Chamou pelo app com qualidade ' +
+                    (qualidadeEco === 'RED' ? 'Baixa' : 'Media');
+            acompanharFundo((async () => {
+              await registrarAvisoRiscoServidor(atividadeEco, riscoEco,
+                'eco do app', 'ja enviado pelo app');
+              await enviarPushOperadores({
+                title: '⚠️ Risco de restrição',
+                body: atividadeEco + '. Risco: ' + riscoEco + '.',
+                tag: 'aviso-risco', url: '/' }, 'Guaraci Mariano');
+            })().catch(e => console.log('avisos risco eco:', e.message)));
+          }
+        } catch (e) { console.log('avisos risco eco:', e.message); }
+      }
       // Respondeu pelo app = assumiu a conversa: pausa o robo nela,
       // igual resposta manual pelo painel (eco nao DISPARA o robo).
       try { pausarRoboPorOperador(telClienteEco, 'App'); } catch (e) {}
@@ -13743,6 +13900,7 @@ app.get('/api/conversas', async (req, res) => {
         ((Number(b.ts) || 0) === (Number(a.ts) || 0) &&
          (Number(b.seq) || 0) >= (Number(a.seq) || 0));
       let ultimaEu = null;
+      let enviosSemResposta7d = 0;
       for (const m of c.mensagens) {
         if (maisRecente(ultima, m)) ultima = m;
         // Evento nao conversacional (sistema, nao suportado, reacao,
@@ -13784,6 +13942,13 @@ app.get('/api/conversas', async (req, res) => {
           }
         }
       }
+      for (const m of c.mensagens) {
+        if (m.de === 'eu' && !TIPOS_NAO_CONVERSACIONAIS.has(m.tipo) &&
+            (Number(m.ts) || 0) > (ultimaClienteTs || 0) &&
+            (Number(m.ts) || 0) >= agora - 7 * 86400000 &&
+            m.status !== 'falha' && m.status !== 'failed')
+          enviosSemResposta7d++;
+      }
       const fechada = !!(fechadasLista[c.telefone] && fechadasLista[c.telefone].fechada);
       const arquivada = !!arquivadasLista[c.telefone];
       const fichaLista = fichasContatos.get(c.telefone);
@@ -13813,6 +13978,7 @@ app.get('/api/conversas', async (req, res) => {
             ultimoAtendimentoSeq: ultimoHumanoSeq }),
         arquivada: arquivada,
         qtdCliente, qtdClienteNotificavel, naoLidas, operador, vistoAteTs,
+        enviosSemResposta7d,
         vistoAteTsReal: vistoAteTsReal, vistoAteSeq: vistoAteSeq };
     });
     lista.sort((a, b) => (b.ordenacaoTs || 0) - (a.ordenacaoTs || 0));
@@ -25913,9 +26079,12 @@ function criarEditorModeloFacebook(caixa, opcoes) {
     'Utilidade</button>' +
     '<button type="button" data-editor-modelo-cat="MARKETING">' +
     'Marketing</button></div>' +
-    '<div class="modeloFbDica">Utilidade é aviso de algo já ' +
-    'combinado; Marketing é divulgação/oferta. Quem aprova é a ' +
-    'Meta, e ela pode trocar a categoria na análise.</div></div>' +
+    '<div class="modeloFbDica">⚠️ Categoria certa evita restrição: ' +
+    'Utilidade é aviso de algo já combinado (visita marcada, ' +
+    'documento, andamento); Marketing é divulgação/oferta. ' +
+    'Marketing disfarçado de Utilidade pode ser recusado, ' +
+    'recategorizado e pesar na qualidade do número. Quem aprova ' +
+    'é a Meta, e ela pode trocar a categoria na análise.</div></div>' +
     '<div class="modeloFbSecCab">' +
     '<label class="modeloFbRotulo" for="editorModeloCabTipo">' +
     'Cabeçalho (opcional)</label>' +
@@ -29726,6 +29895,7 @@ let campanhaAssumiramDDD11 = 0;
 let campanhaOpcoesEtiquetas = [];
 let campanhaDescricaoPublico = '';
 let campanhaExcluidosPublico = null;
+let campanhaFriosPublico = 0;
 let campanhaContagemTimer = null;
 let campanhaContagemSeq = 0;
 let campanhaCriando = false;
@@ -29863,6 +30033,7 @@ function atualizarContagemCampanha() {
       campanhaAssumiramDDD11 = d.assumiramDDD11 || 0;
       campanhaDescricaoPublico = d.descricao;
       campanhaExcluidosPublico = d.excluidos;
+      campanhaFriosPublico = d.frios || 0;
       const ex = d.excluidos || {};
       const fora = [];
       if (ex.optout) fora.push(ex.optout + ' descadastrado(s)');
@@ -29874,6 +30045,9 @@ function atualizarContagemCampanha() {
       caixa.innerHTML = '<b>' + d.total + '</b> destinatário(s) — ' + esc(d.descricao) +
         (d.aviso ? '<br><span style="color:#8a5a00;font-size:13.5px">⚠️ ' + esc(d.aviso) + '</span>' : '') +
         (fora.length ? '<br><span style="color:#667781;font-size:13.5px">Fora da campanha: ' + esc(fora.join(', ')) + '.</span>' : '') +
+        ((typeof textoRiscoPublico === 'function' && textoRiscoPublico(d.total, d.frios || 0))
+          ? '<br><span style="color:#b91c1c;font-size:13.5px;font-weight:600">' +
+            esc(textoRiscoPublico(d.total, d.frios || 0)) + '</span>' : '') +
         (d.semNome ? '<br><span style="color:#667781;font-size:13.5px">' + d.semNome +
           ' sem nome: entra o nome padrão no {{nome}}.</span>' : '') +
         (d.amostra && d.amostra.length
@@ -29968,7 +30142,19 @@ async function criarCampanha() {
     '\\nNome padrão (quem não tem nome): ' + (nomePadraoConf || '(nenhum — confere se o modelo usa {{nome}})') +
     (campanhaAssumiramDDD11 ? '\\n⚠️ ' + campanhaAssumiramDDD11 + ' número(s) sem DDD assumiram 11 (São Paulo). Confere se são de SP.' : '') +
     '\\nQuando: ' + (agendar ? 'agendada para ' + quando.replace('T', ' às ') + ' (horário de Brasília)' : 'enviar agora, em lotes com pausa entre as mensagens') +
-    '\\n\\nQuem responder SAIR sai das próximas campanhas.');
+    ((typeof textoRiscoPublico === 'function' && textoRiscoPublico(campanhaTotalPublico, campanhaFriosPublico))
+      ? '\\n\\n⚠️ RISCO DE RESTRIÇÃO: ' + textoRiscoPublico(campanhaTotalPublico, campanhaFriosPublico) +
+        '\\nBloqueio e denúncia derrubam a qualidade e podem restringir o número (app e painel juntos).' : '') +
+    ((typeof textoRiscoQualidade === 'function' && textoRiscoQualidade())
+      ? '\\n\\n⚠️ ' + textoRiscoQualidade() : '') +
+    '\\n\\nQuem responder SAIR sai das próximas campanhas.\\n\\nConfirma mesmo assim?');
+  if (typeof registrarAvisoRisco === 'function' &&
+      typeof textoRiscoPublico === 'function' &&
+      textoRiscoPublico(campanhaTotalPublico, campanhaFriosPublico))
+    registrarAvisoRisco('Campanha pra ' + campanhaTotalPublico +
+      ' pessoa(s), ' + campanhaFriosPublico + ' fria(s)',
+      'bloqueio/denúncia derrubam a qualidade e podem restringir o número',
+      confirmado ? 'seguiu' : 'cancelou');
   if (!confirmado) return;
   if (!campanhaChaveIdempotencia)
     campanhaChaveIdempotencia = 'campanha-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
@@ -30537,6 +30723,7 @@ ${SCRIPT_MELHORIAS_234}
 ${SCRIPT_MELHORIAS_235}
 ${SCRIPT_PACOTE}
 ${SCRIPT_AVISO_APP_PAINEL}
+${SCRIPT_AVISO_RISCO}
 </body></html>`));
 
 // ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
@@ -31546,6 +31733,7 @@ app.post('/api/lote/modelo/previa', async (req, res) => {
     const excluidos = Object.assign({}, publico.excluidos);
     excluidos.invalidos = (excluidos.invalidos || 0) + validacao.invalidos.length;
     res.json({ ok: true, total: publico.destinatarios.length,
+      frios: publico.frios || 0,
       totalSelecionados: validacao.validos.length + validacao.invalidos.length,
       excluidos: excluidos, descricao: publico.descricao,
       amostra: publico.destinatarios.slice(0, 10),
@@ -33472,6 +33660,247 @@ function decidirAvisoAppPainel(d) {
     if (!document.hidden) atualizarAvisoAppPainel();
   }, 1000);
   atualizarAvisoAppPainel();
+})();
+</script>`;
+
+const SCRIPT_AVISO_RISCO = `<script>
+/* Avisos de risco de restricao: detecta a atividade no momento em
+   que ele tenta fazer (campanha/lote ja avisam na confirmacao;
+   aqui: chamar pelo app frio/insistencia, enviar modelo com
+   insistencia, faixa na conversa, card em Configuracoes com
+   registro). Avisa e registra, nao bloqueia alem das travas
+   existentes, nao envia nada sozinho. Qualidade Media/Baixa ja tem
+   faixa propria: aqui so entra nas confirmacoes, sem duplicar. */
+/*AVISO-RISCO-INICIO*/
+function textoRiscoPublico(total, frios) {
+  total = Number(total) || 0; frios = Number(frios) || 0;
+  if (!total) return '';
+  var pct = Math.round(100 * frios / total);
+  if (frios >= 10 || (total >= 20 && pct >= 30))
+    return frios + ' de ' + total + ' nunca responderam (' + pct +
+      '% frios). Primeiro contato em volume é o que mais gera ' +
+      'bloqueio e denúncia.';
+  if (total >= 50)
+    return 'Público grande (' + total + ' pessoas): mesmo com ' +
+      'modelo aprovado, bloqueio e denúncia em volume derrubam ' +
+      'a qualidade.';
+  return '';
+}
+function riscoInsistencia(enviosSemResposta7d) {
+  var n = Number(enviosSemResposta7d) || 0;
+  if (n >= 3)
+    return 'Já foram ' + n + ' mensagens sem resposta nos últimos ' +
+      '7 dias. Insistir de novo pode virar bloqueio e denúncia, ' +
+      'derrubar a qualidade e restringir o número.';
+  return '';
+}
+/*AVISO-RISCO-FIM*/
+(function() {
+  'use strict';
+  function qualidadeBaixaTexto() {
+    var textos = ['qualidadeMenu', 'qualidadeCelular', 'qualidadeNumero']
+      .map(function(id) {
+        var el = document.getElementById(id);
+        return el ? el.textContent : '';
+      }).join(' ');
+    if (/Baixa/.test(textos))
+      return 'Qualidade do número BAIXA: segura disparo e chamada ' +
+        'agora, senão o número pode ser restrito (app e painel juntos).';
+    if (/Média|Media/.test(textos))
+      return 'Qualidade do número MÉDIA: reduz disparo e chamada ' +
+        'pra não cair pra Baixa e restringir o número.';
+    return '';
+  }
+  window.textoRiscoQualidade = qualidadeBaixaTexto;
+  window.textoRiscoPublico = textoRiscoPublico;
+  window.registrarAvisoRisco = function(atividade, risco, decisao) {
+    try {
+      fetch('/api/avisos-risco', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ atividade: atividade, risco: risco,
+          decisao: decisao || '' }) }).catch(function() {});
+    } catch (e) {}
+  };
+  function conversaAtualRisco() {
+    var tel = typeof atual !== 'undefined' ? atual : '';
+    if (!tel || typeof listaAtual === 'undefined' || !listaAtual)
+      return null;
+    return listaAtual.find(function(x) { return x.telefone === tel; }) || null;
+  }
+  function riscosConversaAtual(acao) {
+    var c = conversaAtualRisco();
+    var riscos = [];
+    if (c && !(Number(c.qtdCliente) > 0) && !c.ultimaClienteTs)
+      riscos.push({ atividade: acao + ' cliente que nunca respondeu',
+        texto: 'Esse cliente nunca te respondeu. ' +
+          (acao.indexOf('app') >= 0
+            ? 'Chamar frio pelo app é o que mais gera bloqueio e denúncia. O caminho seguro é modelo aprovado aqui no painel.'
+            : 'Primeiro contato gera mais bloqueio e denúncia que cliente interessado.') });
+    var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+    if (ins) riscos.push({ atividade: acao + ' insistindo sem resposta (' +
+      (Number(c.enviosSemResposta7d) || 0) + ' em 7 dias)', texto: ins });
+    var q = qualidadeBaixaTexto();
+    if (q) riscos.push({ atividade: acao + ' com qualidade baixa/média',
+      texto: q });
+    return riscos;
+  }
+  function confirmarRiscos(acao) {
+    var riscos = riscosConversaAtual(acao);
+    if (!riscos.length) return true;
+    var seguiu = window.confirm('⚠️ RISCO DE RESTRIÇÃO\\n\\n' +
+      riscos.map(function(r) { return r.texto; }).join('\\n\\n') +
+      '\\n\\nBloqueio e denúncia derrubam a qualidade e podem ' +
+      'restringir o número (app e painel juntos).\\n\\nQuer continuar mesmo assim?');
+    riscos.forEach(function(r) {
+      window.registrarAvisoRisco(r.atividade,
+        'bloqueio/denúncia derrubam a qualidade e podem restringir o número',
+        seguiu ? 'seguiu' : 'cancelou');
+    });
+    return seguiu;
+  }
+  /* Chamar pelo app: aviso forte pra frio/insistencia/qualidade
+     antes de abrir (lista negra/opt-out ja confirma no original). */
+  if (typeof window.chamarPeloApp === 'function' &&
+      !window.chamarPeloApp.__avisoRisco) {
+    var chamarOriginal = window.chamarPeloApp;
+    var chamarComRisco = function() {
+      if (!confirmarRiscos('Chamou pelo app')) return;
+      chamarOriginal();
+    };
+    chamarComRisco.__avisoRisco = true;
+    window.chamarPeloApp = chamarComRisco;
+    var btnChamarRisco = document.getElementById('btnChamarPeloApp');
+    if (btnChamarRisco)
+      btnChamarRisco.onclick = function() { window.chamarPeloApp(); };
+  }
+  /* Enviar modelo na conversa: insistencia/qualidade antes de enviar.
+     Frio com modelo aprovado e o caminho certo, nao assusta. */
+  if (typeof enviarModelo === 'function' && !enviarModelo.__avisoRisco) {
+    var enviarModeloOriginal = enviarModelo;
+    var enviarModeloComRisco = function() {
+      var c = conversaAtualRisco();
+      var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+      var q = qualidadeBaixaTexto();
+      if (ins || q) {
+        var seguiu = window.confirm('⚠️ RISCO DE RESTRIÇÃO\\n\\n' +
+          [ins, q].filter(Boolean).join('\\n\\n') +
+          '\\n\\nQuer enviar o modelo mesmo assim?');
+        window.registrarAvisoRisco('Enviou modelo insistindo sem resposta',
+          'bloqueio/denúncia derrubam a qualidade e podem restringir o número',
+          seguiu ? 'seguiu' : 'cancelou');
+        if (!seguiu) return;
+      }
+      return enviarModeloOriginal.apply(this, arguments);
+    };
+    enviarModeloComRisco.__avisoRisco = true;
+    enviarModelo = enviarModeloComRisco;
+  }
+  /* Faixa de insistencia na conversa, acima do selo app/painel.
+     Registro 1x por conversa por dia, pra nao inundar. */
+  var rodapeRisco = document.getElementById('rodape');
+  if (rodapeRisco && !document.getElementById('avisoRiscoConversa')) {
+    var estiloRisco = document.createElement('style');
+    estiloRisco.textContent =
+      '#avisoRiscoConversa{display:none;margin:0;padding:5px 12px;' +
+      'font-size:12.5px;font-weight:600;line-height:1.35;' +
+      'border-top:1px solid #e9edef;text-align:center;' +
+      'background:#fee2e2;color:#991b1b}' +
+      '#avisoRiscoConversa.mostra{display:block}' +
+      'body.sem-conversa #avisoRiscoConversa{display:none!important}';
+    document.head.appendChild(estiloRisco);
+    var faixaRisco = document.createElement('div');
+    faixaRisco.id = 'avisoRiscoConversa';
+    faixaRisco.setAttribute('role', 'alert');
+    var seloApp = document.getElementById('avisoAppPainel');
+    rodapeRisco.parentNode.insertBefore(faixaRisco, seloApp || rodapeRisco);
+    var assinaturaRisco = '';
+    var registradosHoje = {};
+    setInterval(function() {
+      if (document.hidden) return;
+      var c = conversaAtualRisco();
+      var ins = c ? riscoInsistencia(c.enviosSemResposta7d) : '';
+      var texto = ins ? '⚠️ ' + ins + ' Considera parar por uns dias.' : '';
+      if (texto === assinaturaRisco) return;
+      assinaturaRisco = texto;
+      faixaRisco.textContent = texto;
+      faixaRisco.className = texto ? 'mostra' : '';
+      if (texto && c) {
+        var chave = c.telefone + '|' + new Date().toDateString();
+        if (!registradosHoje[chave]) {
+          registradosHoje[chave] = true;
+          window.registrarAvisoRisco(
+            'Conversa com insistência sem resposta (' +
+              (Number(c.enviosSemResposta7d) || 0) + ' em 7 dias)',
+            'insistir pode virar bloqueio/denúncia e restringir o número',
+            'aviso na conversa');
+        }
+      }
+    }, 1000);
+  }
+  /* Card em Configuracoes: comportamentos, escada e registro. */
+  var telaConfigRisco = document.getElementById('telaConfiguracoes');
+  if (telaConfigRisco && !document.getElementById('cartaoRiscoRestricao')) {
+    var cartao = document.createElement('div');
+    cartao.className = 'cartaoTela';
+    cartao.id = 'cartaoRiscoRestricao';
+    cartao.innerHTML =
+      '<h2>⚠️ Risco de restrição do número</h2>' +
+      '<p>O painel te avisa no momento em que você tenta uma ' +
+      'atividade de risco. O que mais restringe:</p>' +
+      '<ul style="line-height:1.6;margin:6px 0;padding-left:20px">' +
+      '<li>Chamar pelo app quem nunca te respondeu (frio)</li>' +
+      '<li>Campanha/lote pra muita gente ou muitos frios</li>' +
+      '<li>Insistir várias vezes sem a pessoa responder</li>' +
+      '<li>Chamar quem pediu SAIR / está na lista negra</li>' +
+      '<li>Disparar com qualidade Média ou Baixa</li>' +
+      '<li>Marketing disfarçado de modelo de Utilidade</li></ul>' +
+      '<p><b>Escada da Meta:</b> qualidade cai (Alta → Média → ' +
+      'Baixa), modelo pode ser pausado, restrição temporária de ' +
+      '1 a 30 dias e, repetindo, trava/banimento. Como é o mesmo ' +
+      'número, app e painel param juntos.</p>' +
+      '<h3 style="margin:12px 0 4px">Avisos emitidos</h3>' +
+      '<div id="registroAvisosRisco" style="font-size:13.5px;' +
+      'line-height:1.6;color:#3b4a54">Carregando...</div>';
+    telaConfigRisco.appendChild(cartao);
+    var carregarRegistro = function() {
+      fetch('/api/avisos-risco', { cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          var caixa = document.getElementById('registroAvisosRisco');
+          if (!caixa) return;
+          var avisos = (d && d.avisos) || [];
+          if (!avisos.length) {
+            caixa.textContent = 'Nenhum aviso emitido ainda.';
+            return;
+          }
+          caixa.textContent = '';
+          avisos.slice(0, 20).forEach(function(a) {
+            var linha = document.createElement('div');
+            var quando = '';
+            try {
+              quando = new Date(a.quando).toLocaleString('pt-BR',
+                { day: '2-digit', month: '2-digit', hour: '2-digit',
+                  minute: '2-digit' });
+            } catch (e) {}
+            linha.textContent = quando + ' — ' + a.atividade +
+              ' (' + a.origem + (a.decisao ? ', ' + a.decisao : '') +
+              '). Risco: ' + a.risco + '.';
+            caixa.appendChild(linha);
+          });
+        })
+        .catch(function() {
+          var caixa = document.getElementById('registroAvisosRisco');
+          if (caixa) caixa.textContent =
+            'Não consegui carregar o registro agora.';
+        });
+    };
+    carregarRegistro();
+    setInterval(function() {
+      if (!document.hidden &&
+          document.body.dataset.tela === 'configuracoes')
+        carregarRegistro();
+    }, 30000);
+  }
 })();
 </script>`;
 
