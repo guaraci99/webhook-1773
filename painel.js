@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-modelo-facebook-240-1';
+const VERSAO_PAINEL = '2027-01-02-botoes-iguais-241-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -22159,6 +22159,15 @@ body.chat-aberto #chat{transform:translateX(0);visibility:visible}
 #caixaModelo{flex:1;min-width:0}
 #modeloBtn{width:100%;padding:5px 11px!important;font-size:12px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;color:#54656f}
 #btnEnviarModelo{flex:0 0 auto;padding:5px 13px!important;font-size:12px!important;background:#b91c1c}
+/* Todos os botoes da linha do modelo com a altura/fonte do Enviar
+   modelo (26px no computador; 40px no toque, como o Enviar ja era).
+   O redondo de atualizar mantem o formato, com diametro igual. */
+#linhaModelo{flex-wrap:wrap}
+#caixaModelo{flex:1 1 140px}
+#modeloBtn,#btnEnviarModelo,#btnModeloNovo,#btnRespostasRapidas,#btnAgendar235,#btnChamarPeloApp{height:26px!important;min-height:26px!important;max-height:26px!important;padding:0 13px!important;font-size:12px!important;line-height:14px!important;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+#modeloBtn{justify-content:flex-start;padding:0 11px!important}
+#btnAtualizarModelos{flex:0 0 auto;width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;padding:0!important;font-size:14px!important;line-height:14px!important;border-radius:50%!important;display:inline-flex;align-items:center;justify-content:center}
+@media(pointer:coarse){#modeloBtn,#btnEnviarModelo,#btnModeloNovo,#btnRespostasRapidas,#btnAgendar235,#btnChamarPeloApp{height:40px!important;min-height:40px!important;max-height:40px!important}#btnAtualizarModelos{width:40px!important;height:40px!important;min-width:40px!important;min-height:40px!important;max-width:40px!important;max-height:40px!important;flex-basis:40px!important}}
 #painelEmojis{display:none;background:#fff;border:1px solid #e9edef;border-radius:14px;box-shadow:0 4px 18px rgba(11,20,26,.16);overflow:hidden}
 #painelEmojis.aberto{display:block}
 #abasEmojis{display:flex;gap:2px;padding:6px 8px;border-bottom:1px solid #f0f2f5;overflow-x:auto;-webkit-overflow-scrolling:touch}
