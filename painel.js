@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e recarrega sozinho se estiver com a pagina antiga (PWA/iOS
 // segura o HTML em memoria/cache e os pontinhos/horario nao apareciam).
-const VERSAO_PAINEL = '2027-01-02-chamar-app-238-1';
+const VERSAO_PAINEL = '2027-01-02-qualidade-aviso-239-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -4932,60 +4932,154 @@ app.use((req, res, next) => {
 
 
 // ===== ALERTA QUALIDADE =====
+// Aviso de qualidade do numero: o ESTADO mora no servidor (tabela
+// config, chave qualidadeAvisoNumero) e vem junto de /api/qualidade
+// (campo avisoQualidade). Aqui so desenha a faixa no Atendimento
+// (computador e celular, sem travar nada e sem mexer no topo da
+// lista), o historico em Configuracoes e o aviso do navegador no PC
+// (1 vez por mudanca, respeitando a chavinha de notificacao no PC).
+// Push pro celular quem manda e o servidor, na mudanca/lembrete.
+// Sem sirene: faixa discreta + Entendi silencia por 6h (o selo de
+// qualidade continua aparecendo normalmente).
 const SCRIPT_QUALIDADE = `<script>
 (function() {
-  var nota = { GREEN: 3, YELLOW: 2, RED: 1 };
-  var nome = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
-  function sirene() {
-    if (typeof tocarSirene === 'function') { tocarSirene(); return; }
+  var nomeQ = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+  function fmtQuandoQ(ts) {
     try {
-      if (typeof audioCtx !== 'undefined' && audioCtx && audioCtx.state === 'running') {
-        var t0 = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
-        o.type = 'sine'; g.gain.value = 0.25; o.connect(g); g.connect(audioCtx.destination);
-        for (var i = 0; i < 6; i++) o.frequency.setValueAtTime(i % 2 ? 700 : 1200, t0 + i * 0.5);
-        o.start(t0); o.stop(t0 + 3);
-      }
-    } catch (e) {}
+      return new Date(ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit',
+        year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return ''; }
   }
-  function avisar(antes, agora) {
-    var el = document.getElementById('qualidadeNumero');
-    if (el) {
-      el.style.background = '#e53935';
-      el.style.color = '#fff';
-      el.animate([{ opacity: 1 }, { opacity: 0.2 }, { opacity: 1 }], { duration: 600, iterations: 10 });
-      setTimeout(function() { el.style.background = ''; el.style.color = ''; }, 6000);
+  function desenharHistoricoQ(aviso) {
+    var caixa = document.getElementById('historicoQualidade');
+    if (!caixa || !aviso) return;
+    caixa.textContent = '';
+    var titulo = document.createElement('div');
+    titulo.style.cssText = 'font-weight:700;margin:10px 0 4px';
+    titulo.textContent = 'Histórico da qualidade do número';
+    caixa.appendChild(titulo);
+    var atual = document.createElement('div');
+    atual.textContent = aviso.atual
+      ? 'Agora: ' + (nomeQ[aviso.atual] || aviso.atual) +
+        (aviso.desde ? ' (desde ' + fmtQuandoQ(aviso.desde) + ')' : '')
+      : 'Ainda sem qualidade confirmada pela Meta.';
+    caixa.appendChild(atual);
+    var hist = Array.isArray(aviso.historico) ? aviso.historico : [];
+    if (!hist.length) {
+      var vazio = document.createElement('div');
+      vazio.style.color = '#667781';
+      vazio.textContent = 'Nenhuma mudança registrada ainda. Se cair pra Média ou Baixa, o painel avisa aqui e na faixa do Atendimento.';
+      caixa.appendChild(vazio);
+      return;
     }
-    sirene();
-    setTimeout(sirene, 3500);
-    setTimeout(sirene, 7000);
-    var notifPcLigadaQ = true;
-    try { notifPcLigadaQ = localStorage.getItem('notificacaoPC') !== '0'; } catch (eQ) {}
-    if (notifPcLigadaQ && window.Notification && Notification.permission === 'granted')
-      new Notification('🚨 Qualidade do número caiu!', { body: 'Era ' + nome[antes] + ', agora é ' + nome[agora] });
-    if (typeof avisoEmbaixo === 'function')
-      avisoEmbaixo('🚨 Qualidade do número caiu: era ' + nome[antes] + ', agora é ' + nome[agora] + '. Cuidado com os disparos!');
-    else {
-      var faixaQ = document.createElement('div');
-      faixaQ.setAttribute('role', 'alert');
-      faixaQ.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(64px + env(safe-area-inset-top));z-index:99999;background:#c62828;color:#fff;font-weight:700;padding:12px 14px;border-radius:12px;box-shadow:0 8px 28px rgba(11,20,26,.3)';
-      faixaQ.textContent = '🚨 Qualidade do número caiu: era ' + nome[antes] + ', agora é ' + nome[agora] + '. Cuidado com os disparos!';
-      document.body.appendChild(faixaQ);
-      setTimeout(function() { faixaQ.remove(); }, 10000);
+    hist.slice(0, 10).forEach(function(h) {
+      var linha = document.createElement('div');
+      linha.textContent = fmtQuandoQ(h.quando) + ' — ' +
+        (nomeQ[h.de] || h.de) + ' → ' + (nomeQ[h.para] || h.para) +
+        (h.tipo === 'queda' ? ' (caiu)' : ' (subiu)');
+      caixa.appendChild(linha);
+    });
+  }
+  function avisarPcQ(aviso) {
+    var m = aviso && aviso.ultimaMudanca;
+    if (!m || !m.quando) return;
+    if (Date.now() - m.quando > 12 * 60 * 60 * 1000) return;
+    try {
+      if (localStorage.getItem('qualidadeAvisoNotificadoEm') === String(m.quando)) return;
+      localStorage.setItem('qualidadeAvisoNotificadoEm', String(m.quando));
+      if (localStorage.getItem('notificacaoPC') === '0') return;
+    } catch (e) { return; }
+    if (window.Notification && Notification.permission === 'granted') {
+      try {
+        new Notification(m.tipo === 'queda'
+          ? '⚠️ Qualidade do número caiu pra ' + (nomeQ[m.para] || m.para)
+          : '✅ Qualidade do número subiu pra ' + (nomeQ[m.para] || m.para), {
+          body: 'Era ' + (nomeQ[m.de] || m.de) + ', agora é ' + (nomeQ[m.para] || m.para) +
+            (m.para === 'GREEN' ? '. Pode voltar ao ritmo normal, com calma.'
+              : '. Segura o ritmo de disparos e chamadas.'),
+          tag: 'qualidade-numero'
+        });
+      } catch (e) {}
     }
   }
-  async function verificar() {
+  function desenharFaixaQ(aviso) {
+    var faixa = document.getElementById('faixaQualidadeAviso');
+    if (!aviso || (!aviso.alerta && !aviso.recuperacao)) {
+      if (faixa) faixa.remove();
+      return;
+    }
+    if (!faixa) {
+      faixa = document.createElement('div');
+      faixa.id = 'faixaQualidadeAviso';
+      faixa.setAttribute('role', 'alert');
+      faixa.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);' +
+        'top:calc(10px + env(safe-area-inset-top));z-index:100000;' +
+        'max-width:min(640px,calc(100vw - 24px));box-sizing:border-box;' +
+        'display:flex;gap:10px;align-items:center;padding:10px 12px;' +
+        'border-radius:12px;border:1px solid;font-size:13.5px;font-weight:600;' +
+        'line-height:1.4;box-shadow:0 8px 28px rgba(11,20,26,.25)';
+      var texto = document.createElement('span');
+      texto.id = 'faixaQualidadeTexto';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Entendi';
+      btn.style.cssText = 'flex-shrink:0;border:0;border-radius:999px;padding:7px 14px;' +
+        'font-weight:700;cursor:pointer;background:rgba(0,0,0,.18);color:inherit';
+      btn.onclick = function() {
+        btn.disabled = true;
+        fetch('/api/qualidade/entendi', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: '{}' })
+          .then(function(r) { return r.json(); })
+          .then(function(d) { aplicarQ(d && d.avisoQualidade); })
+          .catch(function() { btn.disabled = false; });
+      };
+      faixa.appendChild(texto);
+      faixa.appendChild(btn);
+      document.body.appendChild(faixa);
+    }
+    var cores = aviso.recuperacao
+      ? ['#dcfce7', '#166534', '#86efac']
+      : aviso.atual === 'RED' ? ['#fee2e2', '#991b1b', '#fca5a5']
+      : ['#fef3c7', '#92400e', '#fcd34d'];
+    faixa.style.background = cores[0];
+    faixa.style.color = cores[1];
+    faixa.style.borderColor = cores[2];
+    var m = aviso.ultimaMudanca;
+    var msg;
+    if (aviso.recuperacao) {
+      msg = '✅ Qualidade do número voltou pra ' + nomeQ.GREEN +
+        (m && m.de ? ' (era ' + (nomeQ[m.de] || m.de) + ')' : '') +
+        '. Pode voltar ao ritmo normal, com calma.';
+    } else if (m && m.para === aviso.atual && m.tipo === 'subida') {
+      msg = 'Qualidade do número subiu pra ' + (nomeQ[aviso.atual] || aviso.atual) +
+        ' (era ' + (nomeQ[m.de] || m.de) + '), mas ainda segura o ritmo de disparos e chamadas.';
+    } else if (m && m.para === aviso.atual && m.tipo === 'queda') {
+      msg = '⚠️ Qualidade do número caiu pra ' + (nomeQ[aviso.atual] || aviso.atual) +
+        ' (era ' + (nomeQ[m.de] || m.de) + '). Segura o ritmo de disparos e chamadas.';
+    } else {
+      msg = '⚠️ Qualidade do número está ' + (nomeQ[aviso.atual] || aviso.atual) +
+        '. Segura o ritmo de disparos e chamadas.';
+    }
+    document.getElementById('faixaQualidadeTexto').textContent = msg;
+  }
+  function aplicarQ(aviso) {
+    if (!aviso) return;
+    desenharFaixaQ(aviso);
+    desenharHistoricoQ(aviso);
+    avisarPcQ(aviso);
+  }
+  async function verificarQ() {
     if (document.hidden) return;
     try {
       var d = await (await fetch('/api/qualidade')).json();
-      var agora = d.qualidade;
-      if (!nota[agora]) return;
-      var antes = localStorage.getItem('qualidadeAnterior');
-      if (antes && nota[antes] && nota[agora] < nota[antes]) avisar(antes, agora);
-      localStorage.setItem('qualidadeAnterior', agora);
+      aplicarQ(d && d.avisoQualidade);
     } catch (e) {}
   }
-  verificar();
-  setInterval(verificar, 5 * 60000);
+  verificarQ();
+  setInterval(verificarQ, 5 * 60000);
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) verificarQ();
+  });
 })();
 <\/script>`;
 app.use((req, res, next) => {
@@ -11060,6 +11154,232 @@ app.get('/api/relatorios', async (req, res) => {
     res.json(relatorio);
   } catch (e) { res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui montar o relatório.') }); }
 });
+// ===== AVISO DE QUALIDADE DO NUMERO =====
+// Acompanha a qualidade que o painel ja consulta (cache de 30 min,
+// pausa 80008 e backoff valendo: NENHUMA chamada nova a Meta).
+// Estado persistente na tabela config que ja existe (chave
+// qualidadeAvisoNumero): sem tabela/coluna nova, sem migracao, e o
+// backup ja carrega a linha de config (a chave nao e segredo, nao e
+// mascarada). Backup antigo sem a chave restaura normal: o estado
+// nasce vazio e e semeado em silencio da qualidade guardada, sem
+// alerta falso. Erro da Meta / qualidade desconhecida (UNKNOWN) nao
+// apaga o ultimo estado conhecido nem dispara aviso.
+// Regras: caiu (Alta->Media/Baixa, Media->Baixa) avisa 1 vez na
+// mudanca (faixa no Atendimento + push); subiu (inclusive voltar pra
+// Alta) avisa e limpa o alerta; sem mudanca nao repete. Enquanto
+// estiver Media/Baixa, lembrete no maximo a cada 4h; o botao Entendi
+// silencia faixa/lembrete por 6h, sem esconder o selo de qualidade.
+// Historico curto (ultimas 20 mudancas) visivel em Configuracoes.
+const QUALIDADE_NOTA = { GREEN: 3, YELLOW: 2, RED: 1 };
+const QUALIDADE_NOME = { GREEN: '🟢 Alta', YELLOW: '🟡 Média', RED: '🔴 Baixa' };
+const QUALIDADE_LEMBRETE_MS = 4 * 60 * 60 * 1000;
+const QUALIDADE_SILENCIO_MS = 6 * 60 * 60 * 1000;
+let qualidadeAviso = { atual: null, desde: 0, historico: [],
+  ultimoAvisoEm: 0, silenciadoAte: 0, ultimaMudanca: null,
+  mudancaReconhecidaEm: 0 };
+let promessaQualidadeAviso = null;
+let qualidadeAvisoCarregado = false;
+let filaQualidadeAviso = Promise.resolve();
+function comTravaQualidadeAviso(fn) {
+  const resultado = filaQualidadeAviso.then(fn, fn);
+  filaQualidadeAviso = resultado.catch(() => {});
+  return resultado;
+}
+function sanitizarQualidadeAviso(bruto) {
+  const agora = Date.now();
+  const limpo = { atual: null, desde: 0, historico: [], ultimoAvisoEm: 0,
+    silenciadoAte: 0, ultimaMudanca: null, mudancaReconhecidaEm: 0 };
+  if (!bruto || typeof bruto !== 'object') return limpo;
+  if (QUALIDADE_NOTA[bruto.atual]) limpo.atual = bruto.atual;
+  limpo.desde = Math.min(Number(bruto.desde) || 0, agora);
+  limpo.ultimoAvisoEm = Math.min(Number(bruto.ultimoAvisoEm) || 0, agora);
+  limpo.silenciadoAte = Math.min(Number(bruto.silenciadoAte) || 0,
+    agora + 24 * 60 * 60 * 1000);
+  limpo.mudancaReconhecidaEm = Number(bruto.mudancaReconhecidaEm) || 0;
+  const mudancaOk = m => m && QUALIDADE_NOTA[m.de] && QUALIDADE_NOTA[m.para] &&
+    m.de !== m.para && Number(m.quando) > 0;
+  const limparMudanca = m => ({ de: m.de, para: m.para,
+    quando: Math.min(Number(m.quando), agora),
+    tipo: QUALIDADE_NOTA[m.para] < QUALIDADE_NOTA[m.de] ? 'queda' : 'subida' });
+  if (mudancaOk(bruto.ultimaMudanca))
+    limpo.ultimaMudanca = limparMudanca(bruto.ultimaMudanca);
+  if (Array.isArray(bruto.historico))
+    limpo.historico = bruto.historico.filter(mudancaOk).map(limparMudanca)
+      .sort((a, b) => b.quando - a.quando).slice(0, 20);
+  return limpo;
+}
+function garantirQualidadeAviso() {
+  if (qualidadeAvisoCarregado) return Promise.resolve(true);
+  if (promessaQualidadeAviso) return promessaQualidadeAviso;
+  promessaQualidadeAviso = (async () => {
+    const db = bancoCacheMeta();
+    if (!db) { qualidadeAvisoCarregado = true; return true; }
+    await garantirTabelaConfig();
+    const r = await db.query(
+      "SELECT valor FROM config WHERE chave = 'qualidadeAvisoNumero'");
+    if (r.rows.length) {
+      try { qualidadeAviso = sanitizarQualidadeAviso(JSON.parse(r.rows[0].valor)); }
+      catch (e) { qualidadeAviso = sanitizarQualidadeAviso(null); }
+    }
+    qualidadeAvisoCarregado = true;
+    return true;
+  })().catch(e => {
+    // Nao leu o estado guardado: nao detecta nem sobrescreve (alerta
+    // falso e historico apagado sao piores que esperar). Rele em 1 min.
+    promessaQualidadeAviso = null;
+    console.log('erro carregando aviso de qualidade, relendo em 1 min', e.message);
+    agendarRetryEscrita(() => garantirQualidadeAviso(), 60000,
+      'reler aviso de qualidade',
+      { chave: 'reler-aviso-qualidade', preservarAposRestauracao: true });
+    return false;
+  });
+  return promessaQualidadeAviso;
+}
+async function persistirQualidadeAviso() {
+  const db = bancoCacheMeta();
+  if (!db) return false;
+  if (typeof restaurandoBackup !== 'undefined' && restaurandoBackup) return false;
+  try {
+    await garantirTabelaConfig();
+    await db.query(
+      "INSERT INTO config (chave, valor) VALUES ('qualidadeAvisoNumero',$1) " +
+      'ON CONFLICT (chave) DO UPDATE SET valor = $1',
+      [JSON.stringify(qualidadeAviso)]);
+    return true;
+  } catch (e) {
+    console.log('erro gravando aviso de qualidade, tentando de novo em 1 min', e.message);
+    agendarRetryEscrita(() => persistirQualidadeAviso(), 60000,
+      'gravar aviso de qualidade', { chave: 'gravar-aviso-qualidade' });
+    return false;
+  }
+}
+function estadoAvisoQualidadePublico() {
+  const agora = Date.now();
+  const m = qualidadeAviso.ultimaMudanca;
+  return {
+    atual: qualidadeAviso.atual,
+    desde: qualidadeAviso.desde || null,
+    alerta: !!(qualidadeAviso.atual && qualidadeAviso.atual !== 'GREEN' &&
+      agora >= (qualidadeAviso.silenciadoAte || 0)),
+    recuperacao: !!(qualidadeAviso.atual === 'GREEN' && m &&
+      m.para === 'GREEN' && m.tipo === 'subida' &&
+      qualidadeAviso.mudancaReconhecidaEm !== m.quando &&
+      agora - m.quando < 7 * 24 * 60 * 60 * 1000),
+    silenciadoAte: qualidadeAviso.silenciadoAte || null,
+    ultimaMudanca: m,
+    historico: qualidadeAviso.historico.slice(0, 10)
+  };
+}
+async function pushQualidadeAviso(titulo, corpo) {
+  try {
+    await enviarPushOperadores({ title: titulo, body: corpo,
+      tag: 'qualidade-numero', url: '/' }, 'Guaraci Mariano');
+  } catch (e) { console.log('push: erro avisando qualidade', e.message); }
+}
+// Registra uma qualidade CONFIRMADA (resposta nova da Meta ou a
+// guardada no cache). Nunca lanca erro: aviso quebrado nao pode
+// derrubar a consulta de qualidade nem virar backoff da Meta.
+async function registrarQualidadeObservada(qualidade, quando) {
+  try {
+    if (!QUALIDADE_NOTA[qualidade]) return estadoAvisoQualidadePublico();
+    if (typeof restaurandoBackup !== 'undefined' && restaurandoBackup)
+      return estadoAvisoQualidadePublico();
+    return await comTravaQualidadeAviso(async () => {
+      if (!(await garantirQualidadeAviso()))
+        return estadoAvisoQualidadePublico();
+      const agora = Date.now();
+      const tsObs = Number(quando) > 0 ? Math.min(Number(quando), agora) : agora;
+      const atual = qualidadeAviso.atual;
+      if (!atual) {
+        // Primeira observacao (instalacao nova ou backup antigo):
+        // semeia em silencio, sem inventar queda. Se ja estiver
+        // Media/Baixa a faixa aparece; lembrete so daqui a 4h.
+        qualidadeAviso.atual = qualidade;
+        qualidadeAviso.desde = tsObs;
+        qualidadeAviso.ultimoAvisoEm = agora;
+        await persistirQualidadeAviso();
+        return estadoAvisoQualidadePublico();
+      }
+      if (atual === qualidade) {
+        const base = Math.max(qualidadeAviso.ultimoAvisoEm || 0,
+          qualidadeAviso.desde || 0);
+        if (qualidade !== 'GREEN' &&
+            agora >= (qualidadeAviso.silenciadoAte || 0) &&
+            agora - base >= QUALIDADE_LEMBRETE_MS) {
+          qualidadeAviso.ultimoAvisoEm = agora;
+          await persistirQualidadeAviso();
+          await pushQualidadeAviso(
+            '⚠️ Qualidade do número segue ' + QUALIDADE_NOME[qualidade],
+            'Continua segurando o ritmo de disparos e chamadas.');
+        }
+        return estadoAvisoQualidadePublico();
+      }
+      if (tsObs < (qualidadeAviso.desde || 0))
+        return estadoAvisoQualidadePublico(); // cache velho nao volta atras
+      const caiu = QUALIDADE_NOTA[qualidade] < QUALIDADE_NOTA[atual];
+      const mudanca = { de: atual, para: qualidade, quando: tsObs,
+        tipo: caiu ? 'queda' : 'subida' };
+      qualidadeAviso.atual = qualidade;
+      qualidadeAviso.desde = tsObs;
+      qualidadeAviso.ultimaMudanca = mudanca;
+      qualidadeAviso.historico = [mudanca, ...qualidadeAviso.historico]
+        .slice(0, 20);
+      qualidadeAviso.ultimoAvisoEm = agora;
+      qualidadeAviso.silenciadoAte = 0; // mudanca nova fura o silencio
+      await persistirQualidadeAviso();
+      await pushQualidadeAviso(
+        (caiu ? '⚠️ Qualidade do número caiu pra ' : '✅ Qualidade do número subiu pra ') +
+          QUALIDADE_NOME[qualidade],
+        'Era ' + QUALIDADE_NOME[atual] + ', agora é ' + QUALIDADE_NOME[qualidade] +
+          (qualidade === 'GREEN'
+            ? '. Pode voltar ao ritmo normal, com calma.'
+            : '. Segura o ritmo de disparos e chamadas.'));
+      return estadoAvisoQualidadePublico();
+    });
+  } catch (e) {
+    console.log('erro registrando qualidade observada', e.message);
+    return estadoAvisoQualidadePublico();
+  }
+}
+async function reconhecerAvisoQualidade() {
+  return comTravaQualidadeAviso(async () => {
+    // Sem ler o estado guardado nao grava por cima dele.
+    if (!(await garantirQualidadeAviso()))
+      return estadoAvisoQualidadePublico();
+    qualidadeAviso.silenciadoAte = Date.now() + QUALIDADE_SILENCIO_MS;
+    if (qualidadeAviso.ultimaMudanca)
+      qualidadeAviso.mudancaReconhecidaEm = qualidadeAviso.ultimaMudanca.quando;
+    await persistirQualidadeAviso();
+    return estadoAvisoQualidadePublico();
+  });
+}
+// Restauracao: o estado atual vence backup velho (nao ressuscita
+// Alta escondendo Media/Baixa de agora, nem repete push ja mandado);
+// historico dos dois lados e unido. Backup mais novo num banco novo
+// (estado atual vazio) fica como veio do arquivo.
+async function reaplicarQualidadeAvisoFoto(foto) {
+  if (!foto || !QUALIDADE_NOTA[foto.atual]) return;
+  const guardado = sanitizarQualidadeAviso(foto);
+  if (!(await garantirQualidadeAviso())) return;
+  const atualVence = qualidadeAviso.atual &&
+    (qualidadeAviso.desde || 0) >= (guardado.desde || 0);
+  const base = atualVence ? qualidadeAviso : guardado;
+  const vistos = new Set();
+  const historico = [...(qualidadeAviso.historico || []),
+    ...(guardado.historico || [])].filter(h => {
+      const chave = h.quando + '|' + h.de + '|' + h.para;
+      if (vistos.has(chave)) return false;
+      vistos.add(chave); return true;
+    }).sort((a, b) => b.quando - a.quando).slice(0, 20);
+  qualidadeAviso = Object.assign({}, base, { historico: historico,
+    ultimoAvisoEm: Math.max(qualidadeAviso.ultimoAvisoEm || 0,
+      guardado.ultimoAvisoEm || 0),
+    silenciadoAte: Math.max(qualidadeAviso.silenciadoAte || 0,
+      guardado.silenciadoAte || 0) });
+  qualidadeAvisoCarregado = true;
+  await persistirQualidadeAviso();
+}
+// ===== FIM AVISO DE QUALIDADE DO NUMERO =====
 // Qualidade do numero: mesma consulta da rota existente /api/qualidade.
 // Cache persistente no banco (config), igual ao de modelos: sobrevive a
 // restart/deploy/dormida, a tela usa o guardado mesmo vencido e a
@@ -11082,6 +11402,11 @@ function garantirCacheQualidadePersistente() {
           pausaAte: tsCacheMetaPausa(guardado.pausaAte), erro: guardado.erro || '',
           falhas: guardado.falhas || 0, aguardarAte: tsCacheMetaPausa(guardado.aguardarAte)
         };
+      // Qualidade guardada alimenta o aviso (semeia em silencio na
+      // primeira vez; mudanca observada antes do restart avisa 1 vez).
+      if (cacheQualidade.dados)
+        await registrarQualidadeObservada(cacheQualidade.dados.qualidade,
+          cacheQualidade.ts || Date.now());
     })().catch(e => {
       promessaCacheQualidade = null;
       console.log('erro carregando cache de qualidade, relendo em 1 min', e.message);
@@ -11123,6 +11448,7 @@ async function consultarQualidadeMeta() {
       cacheQualidade = { ts: Date.now(), dados: resultado,
         tentativa: cacheQualidade.tentativa, pausaAte: 0, erro: '', falhas: 0, aguardarAte: 0 };
       await persistirCacheQualidade();
+      await registrarQualidadeObservada(resultado.qualidade, cacheQualidade.ts);
       return resultado;
     } catch (e) {
       if ([80007, 80008].includes(Number(e.codigoMeta))) {
@@ -11175,7 +11501,8 @@ function qualidadeComIdade(dados) {
   return Object.assign({}, dados, {
     atualizadoEm: atualizadoEm,
     idadeCacheMs: atualizadoEm ? Math.max(0, Date.now() - atualizadoEm) : null,
-    doCache: !!atualizadoEm && Date.now() - atualizadoEm > 60000
+    doCache: !!atualizadoEm && Date.now() - atualizadoEm > 60000,
+    avisoQualidade: estadoAvisoQualidadePublico()
   });
 }
 async function buscarQualidadeNumero() {
@@ -11192,6 +11519,10 @@ async function buscarQualidadeNumero() {
         agora >= cacheQualidade.pausaAte && agora >= (cacheQualidade.aguardarAte || 0) &&
         agora - cacheQualidade.tentativa >= TENTATIVA_META_MS)
       consultarQualidadeMeta().catch(() => {});
+    // Lembrete de Media/Baixa sai daqui (polling que ja existe),
+    // sem consulta nova a Meta: qualidade igual nao repete aviso.
+    await registrarQualidadeObservada(cacheQualidade.dados.qualidade,
+      cacheQualidade.ts || Date.now());
     return qualidadeComIdade(cacheQualidade.dados);
   }
   const aguardarQualidadeAte = Math.max(cacheQualidade.pausaAte || 0, cacheQualidade.aguardarAte || 0);
@@ -12971,6 +13302,9 @@ async function recarregarCachesAposRestaurar() {
   promessaCacheModelos = null; avisoModelosMeta = null;
   cacheQualidade = { ts: 0, dados: null, tentativa: 0, pausaAte: 0, erro: '', falhas: 0, aguardarAte: 0 };
   promessaCacheQualidade = null;
+  qualidadeAviso = { atual: null, desde: 0, historico: [], ultimoAvisoEm: 0,
+    silenciadoAte: 0, ultimaMudanca: null, mudancaReconhecidaEm: 0 };
+  promessaQualidadeAviso = null; qualidadeAvisoCarregado = false;
   pausaMidiaMetaAte = 0; promessaPausaMidia = null;
   cacheMetaCargaFalhou.clear();
   fichasContatos.clear(); promessaFichas = null; fichasBancoOk = false; fichasErroCarga = '';
@@ -13021,7 +13355,8 @@ async function recarregarCachesAposRestaurar() {
     garantirCacheQualidadePersistente(), garantirPausaMidiaPersistente(),
     garantirFichas(), garantirCampanhas(), garantirRobo(),
     garantirAssinatura(), garantirPush(), garantirSessoesRevogadas(),
-    conjuntoListaNegra(), garantirDecisoesWebhook()
+    conjuntoListaNegra(), garantirDecisoesWebhook(),
+    garantirQualidadeAviso()
   ]);
   // Falha em QUALQUER parte critica (campanhas, robo, lista negra,
   // sessoes, decisoes) = recarga incompleta: campanha/robo NAO retomam
@@ -13169,7 +13504,8 @@ async function fotoCampanhasParaRestauracao() {
       pausaAte: cacheQualidade.pausaAte || 0, aguardarAte: cacheQualidade.aguardarAte || 0,
       erro: cacheQualidade.erro || '', falhas: cacheQualidade.falhas || 0,
       tentativa: cacheQualidade.tentativa || 0 },
-    pausaMidiaFoto: pausaMidiaMetaAte || 0
+    pausaMidiaFoto: pausaMidiaMetaAte || 0,
+    qualidadeAvisoFoto: JSON.parse(JSON.stringify(qualidadeAviso))
   };
 }
 // Foto completa: foto de seguranca do lote A + leitura direta do banco
@@ -13554,6 +13890,10 @@ async function reaplicarFotoAposRestauracao(foto, geradoEmTsBackup) {
   if (foto.pausaMidiaFoto) {
     pausaMidiaMetaAte = Math.max(pausaMidiaMetaAte || 0, foto.pausaMidiaFoto);
     gravarConfigCacheMeta('pausaMidiaMeta', { pausaAte: pausaMidiaMetaAte }).catch(() => {});
+  }
+  if (foto.qualidadeAvisoFoto) {
+    try { await reaplicarQualidadeAvisoFoto(foto.qualidadeAvisoFoto); }
+    catch (e) { console.log('backup: aviso de qualidade atual so em memoria', e.message); }
   }
 }
 async function aguardarDrenagemRestauracao() {
@@ -14631,9 +14971,18 @@ app.get('/api/qualidade', async (req, res) => {
   catch (e) {
     // Sem qualidade guardada e Meta em pausa: responde o estado (com a
     // hora que libera) em vez de erro seco, pra tela sair do "buscando...".
-    if (e.pausaAte) return res.json({ qualidade: null, aguardandoAte: e.pausaAte, erro: erroRespostaPt(e, 'Não consegui concluir agora.') });
-    res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui concluir agora.') });
+    // O aviso vai junto com o ultimo estado conhecido: erro da Meta
+    // nao apaga alerta nem dispara alerta falso.
+    await garantirQualidadeAviso().catch(() => {});
+    const avisoQualidade = estadoAvisoQualidadePublico();
+    if (e.pausaAte) return res.json({ qualidade: null, aguardandoAte: e.pausaAte, avisoQualidade: avisoQualidade, erro: erroRespostaPt(e, 'Não consegui concluir agora.') });
+    res.status(400).json({ avisoQualidade: avisoQualidade, erro: erroRespostaPt(e, 'Não consegui concluir agora.') });
   }
+});
+app.post('/api/qualidade/entendi', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'Sem login' });
+  try { res.json({ ok: true, avisoQualidade: await reconhecerAvisoQualidade() }); }
+  catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui silenciar o aviso agora.') }); }
 });
 // Listar modelos e leitura: GET serve do cache persistente (renovacao em
 // segundo plano no maximo a cada 30 min, pausa 80008 e backoff valendo).
@@ -22111,6 +22460,7 @@ Oi, tudo bem?</div>
 <div class="cartaoTela"><h2>Conta</h2>
 <div style="display:flex;gap:12px;align-items:center"><div id="fotoOperador" title="Clica pra trocar a foto" onclick="document.getElementById('arquivoFotoOperador').click()" style="width:56px;height:56px;border-radius:50%;background:#b91c1c;color:#fff;font-size:24px;font-weight:bold;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;background-size:cover;background-position:center">${req.operador.charAt(0)}</div><input type="file" id="arquivoFotoOperador" accept="image/*" style="display:none" onchange="trocarFotoOperador(this)"><div style="min-width:0"><div style="font-weight:bold">Operador: ${req.operador}</div><div style="color:#666;font-size:14px">Empresa: Vivaz House</div><div style="color:#c81e1e;font-size:12px;cursor:pointer" onclick="document.getElementById('arquivoFotoOperador').click()">📷 Anexar foto</div></div></div>
 <div id="qualidadeNumero">Qualidade do número: carregando...</div>
+<div id="historicoQualidade" style="font-size:13.5px;line-height:1.6;color:#3b4a54;margin:6px 0 10px"></div>
 <p>Notificações push, instalar o aplicativo e sair ficam aqui, pra lista de conversas ficar livre.</p>
 <button id="btnInstalarApp" onclick="instalarApp()">📲 Instalar aplicativo</button>
 <button id="btnNotificacoes" onclick="alternarNotificacoes()">🔔 Ativar notificações</button>
