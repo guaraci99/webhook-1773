@@ -3,7 +3,7 @@ const app = express();
 // Versao da pagina: muda a cada deploy importante. O cliente compara com
 // /api/versao e AVISA que tem versao nova (sem recarga automatica: ele
 // toca em Atualizar quando quiser; PWA/iOS segura o HTML em cache).
-const VERSAO_PAINEL = '2027-01-02-auditoria-0201-242-1';
+const VERSAO_PAINEL = '2027-01-02-pacote-escolhido-243-1';
 app.disable('etag');
 app.disable('x-powered-by');
 
@@ -6293,6 +6293,9 @@ app.post('/api/atribuir', (req, res) => {
 const crypto = require('crypto');
 async function exigirSenha(req, res, next) {
   if (req.path.startsWith('/webhook')) return next();
+  if (req.path === '/correspondente' ||
+      req.path.startsWith('/correspondente/') ||
+      req.path.startsWith('/api/correspondente/')) return next();
   const operador = operadorAutenticado(req);
   if (operador) { req.operador = operador; return next(); }
   // Lote A (tudo4): Basic Auth tambem respeita a trava GLOBAL/usuario
@@ -6785,6 +6788,7 @@ async function salvarNoBanco(telefone, nome, m) {
   } finally { liberarEscrita(); }
 }
 async function salvarNoBancoInterno(telefone, nome, m) {
+  telefone = resolverAliasPacote(telefone);
   let inseriu = false;
   // Mesmo objeto nunca tenta gravar duas vezes (push repetido/retry).
   if (m._gravacaoBancoIniciada) return true; // ja gravando/gravada neste objeto
@@ -7143,6 +7147,7 @@ function registrarEnvioOperador(telefone, registro) {
   return registro;
 }
 function pegarConversa(telefone, nome, opcoesNome) {
+  telefone = resolverAliasPacote(telefone);
   if (nome) nome = String(nome).slice(0, 120);
   if (!conversas.has(telefone)) {
     const nova = { telefone, nome: nome || telefone, mensagens: [] };
@@ -12686,6 +12691,8 @@ app.get('/webhook', (req, res) => {
 });
 app.post('/webhook', async (req, res) => {
   res.sendStatus(200);
+  acompanharFundo(processarReferralPacote(req)
+    .catch(e => console.log('lead facebook: erro', e.message)));
   // Auditoria 01/01: dedupe tambem no banco (reentrega antiga apos
   // restart/poda da memoria nao duplica bolha/push nem reabre fechada).
   try {
@@ -14123,13 +14130,16 @@ const PK_BACKUP = {
   modelos_novos_midia: 'id',
   respostas_rapidas: 'id', respostas_rapidas_imagens: 'id',
   visitas_agendadas: 'id',
-  mensagens_agendadas: 'id'
+  mensagens_agendadas: 'id',
+  conversas_favoritas: 'telefone', origens_lead: 'id',
+  correspondente_acesso: 'id', duplicados_juntados: 'id',
+  contatos_alias: 'telefone_antigo'
 };
 // Push NUNCA e restaurado do arquivo: endpoint/chaves sao segredo e vem
 // mascarados no backup, entao restaurar push_subs/push_config so
 // apagava as inscricoes e trocava a chave VAPID. As tabelas atuais sao
 // preservadas como estao (criadas se nao existirem, pra push seguir).
-const TABELAS_PRESERVADAS_RESTAURAR = new Set(['push_subs', 'push_config']);
+const TABELAS_PRESERVADAS_RESTAURAR = new Set(['push_subs', 'push_config', 'correspondente_acesso']);
 async function restaurarBackup(backup) {
   const problema = validarIntegridadeBackup(backup);
   if (problema) throw new Error(problema);
@@ -18191,7 +18201,7 @@ carregarGraficosIdeias();
 })();
 </script>
 <script>setInterval(function(){if(document.hidden)return;carregarFunil();carregarFechadasFunil();if(chatAtual)carregarChatFunil()},5000);
-</script></body></html>`));
+</script>${SCRIPT_PACOTE_FUNIL}</body></html>`));
 // ===== MELHORIAS 2/3/4: CONVERSA PARADA, RESPOSTAS RAPIDAS E VISITA =====
 // 2) Parada: ultima mensagem conversacional do cliente sem resposta de
 //    atendimento do operador ha X horas (padrao 4h, ajuste em
@@ -20246,6 +20256,9 @@ async function montarResumoDia235(agoraPedido) {
     pastasReprovadasHoje: pastasReprovadasHoje,
     pastasSemBanco: pastasSemBanco,
     agendadasPendentes: agendadasPendentes,
+    primeiraRespostaHoje: (typeof temposPrimeiraRespostaPacote === 'function'
+      ? temposPrimeiraRespostaPacote(inicioHoje, agora + 1)
+      : { conversas: 0, medianaMs: null, mediaMs: null }),
     definicoes: {
       hoje: 'Hoje = dia em São Paulo (America/Sao_Paulo), da meia-noite até agora.',
       aguardando: 'Aguardando = cliente falou, você ainda não abriu nem respondeu (mesma conta do botão Aguardando). Fechada/arquivada fora.',
@@ -22381,6 +22394,15 @@ const SCRIPT_MELHORIAS_235 = `<script>
         cartaoResumo235(d.enviadasHoje, 'mensagens enviadas hoje') +
         cartaoResumo235(d.agendadasPendentes,
           'mensagens agendadas esperando') +
+        cartaoResumo235(d.primeiraRespostaHoje &&
+          d.primeiraRespostaHoje.medianaMs != null
+          ? (d.primeiraRespostaHoje.medianaMs < 60000
+            ? Math.max(1, Math.round(d.primeiraRespostaHoje.medianaMs / 1000)) + 's'
+            : Math.round(d.primeiraRespostaHoje.medianaMs / 60000) + 'min')
+          : '—',
+          'tempo de primeira resposta hoje (mediana' +
+          (d.primeiraRespostaHoje && d.primeiraRespostaHoje.conversas
+            ? ', ' + d.primeiraRespostaHoje.conversas + ' conversa(s)' : '') + ')') +
         '</div>';
       var dd = d.definicoes || {};
       defs.innerHTML = '<b>Como conto:</b><br>' +
@@ -26002,7 +26024,7 @@ return true});
 window.__aguardandoFiltradas=contagensFiltro().aguardando;
 if(filtroAguardando)filtrada=filtrada.filter(conversaAguardando);
 if(filtroParadas)filtrada=filtrada.filter(conversaParada);
-filtrada=filtrada.slice().sort(function(a,b){const d=((b.ordenacaoTs!=null?b.ordenacaoTs:(b.ultima?b.ultima.ts:0))-(a.ordenacaoTs!=null?a.ordenacaoTs:(a.ultima?a.ultima.ts:0)));return d||String(a.telefone).localeCompare(String(b.telefone))});
+filtrada=filtrada.slice().sort(function(a,b){const favA=(window.__favoritasPacote&&window.__favoritasPacote[a.telefone])?1:0;const favB=(window.__favoritasPacote&&window.__favoritasPacote[b.telefone])?1:0;if(favA!==favB)return favB-favA;const d=((b.ordenacaoTs!=null?b.ordenacaoTs:(b.ultima?b.ultima.ts:0))-(a.ordenacaoTs!=null?a.ordenacaoTs:(a.ultima?a.ultima.ts:0)));return d||String(a.telefone).localeCompare(String(b.telefone))});
 const chaveFiltro=busca+'|'+filtroValor+'|'+filtroSubValor+'|'+verArquivadas+'|'+filtroBotaoLista+'|'+(filtroAguardando?'aguardando':'')+'|'+(filtroParadas?'paradas':'');
 if(chaveFiltro!==chaveFiltroLista){chaveFiltroLista=chaveFiltro;limiteLista=120}
 totalFiltrada=filtrada.length;window.__filtradaLote=filtrada.map(function(c){return c.telefone});
@@ -26010,7 +26032,7 @@ totalFiltrada=filtrada.length;window.__filtradaLote=filtrada.map(function(c){ret
 try{montarFiltro();atualizarBotoesFechadas()}catch(e){}
 const visiveis=filtrada.slice(0,limiteLista);
 const caixaMsgsAssinatura=document.getElementById('msgs');const abertaNoFimAssinatura=atual&&caixaMsgsAssinatura&&(caixaMsgsAssinatura.scrollHeight-caixaMsgsAssinatura.scrollTop-caixaMsgsAssinatura.clientHeight<120)?1:0;
-const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)+':'+(conversaParada(c)?horasParada(c):'')}).join(';');
+const assinatura=chaveFiltro+'|'+limiteLista+'|'+filtrada.length+'|'+lista.length+'|'+atual+'|'+nomes.join(',')+'|'+nomesSub10().join(',')+'|'+visiveis.map(function(c){const fc=cacheFechadas[c.telefone];return c.telefone+':'+(c.ultima?c.ultima.ts+':'+c.ultima.de+':'+(c.ultima.status||'')+':'+(c.ultima.texto||''):'')+':'+(typeof c.qtdCliente==='number'?c.qtdCliente:(Array.isArray(c.clienteTs)?c.clienteTs.length:0))+':'+c.nome+':'+(c.operador||'')+':'+cacheMapa[c.telefone]+':'+JSON.stringify(cacheSubs[c.telefone]||{})+':'+(fc?(fc.fechada?1:0)+':'+(fc.tarefa||'')+':'+(fc.quando||''):'')+':'+(lidas[c.telefone]||0)+':'+vistoAteConversa(c)+':'+(c.ultima&&c.ultima.de==='cliente'&&Date.now()-c.ultimaClienteTs>2*60*1000?1:0)+':'+(conversaParada(c)?horasParada(c):'')+':'+((window.__favoritasPacote&&window.__favoritasPacote[c.telefone])?1:0)}).join(';');
 if(assinatura===assinaturaLista){atualizarPrazos();return}
 assinaturaLista=assinatura;
 const itens=visiveis.map(function(c){const idx=cacheMapa[c.telefone];
@@ -26030,7 +26052,7 @@ const esperandoItem=!conversaVisivelNaTela(c.telefone)&&conversaAguardando(c);
 let relogios='';if(c.ultimaClienteTs){relogios+='<div class="prazo falta contagem24" data-ts="'+c.ultimaClienteTs+'"></div>';
 if(esperandoItem)relogios+='<div class="cronometroEspera" data-ts="'+c.ultimaClienteTs+'"></div>'}
 if(conversaParada(c))relogios+='<div><span class="seloParada">⏰ Parada há '+horasParada(c)+'h</span></div>';
-return '<div class="item'+(esperandoItem?' alerta2min':'')+'" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
+return '<div class="item'+(esperandoItem?' alerta2min':'')+'" tabindex="0" role="button" aria-label="Abrir conversa de '+esc(c.nome)+'" data-telefone="'+esc(c.telefone)+'" onclick="abrir(this.dataset.telefone)"><button type="button" class="btnFavoritaPacote" title="Favoritar: fica no topo" aria-label="Favoritar conversa" onclick="event.stopPropagation();alternarFavoritaPacote(\\''+esc(c.telefone)+'\\')">'+((window.__favoritasPacote&&window.__favoritasPacote[c.telefone])?'⭐':'☆')+'</button><div class="avatar">'+esc((c.nome||'?').trim().charAt(0).toUpperCase())+'</div><div style="flex:1;min-width:0"><div class="nome">'+esc(c.nome)+'</div><div class="numero">'+esc(c.telefone)+'</div><div class="ultima">'+(c.ultima?esc(c.ultima.texto):'')+'</div>'+relogios+selo+'</div>'+(atrasada?'<div class="pontoEspera" title="Aguardando resposta"></div>':'')+(naoLida?'<div class="naoLida" title="Mensagens não lidas">'+(qtdNaoLidas>99?'99+':qtdNaoLidas)+'</div>':'')+'</div>'}).join('');
 const qtdArq=lista.filter(function(c){return arq[c.telefone]}).length;
 const filtrandoEtiqueta=filtroValor!=='todas'||filtroAguardando||filtroParadas;
 const elLista=document.getElementById('lista'),rolagemLista=elLista.scrollTop;
@@ -29592,6 +29614,7 @@ carregarAtalhosIdeias();
 </script>
 ${SCRIPT_MELHORIAS_234}
 ${SCRIPT_MELHORIAS_235}
+${SCRIPT_PACOTE}
 </body></html>`));
 
 // ===== IDEIAS: ANUNCIOS, PASTAS (CREDITO FACIL), ATALHOS E GRAFICOS =====
@@ -30525,6 +30548,1338 @@ app.post('/api/lote/modelo/previa', async (req, res) => {
     res.status(e.status || 400).json({ erro: erroRespostaPt(e, 'Não consegui contar quem vai receber agora.') });
   }
 });
+// ===== PACOTE ESCOLHIDO (13,14,16,17,34,35,36,40,54,89,105,114) =====
+// So dado registrado, nada inventado e nada enviado sozinho. Lead do
+// Facebook so etiqueta (Mario Lopes / Cliente Novo) quando o webhook
+// traz referral de anuncio comprovado e o cliente ainda nao tem
+// etiqueta. Correspondente ve SO pastas, com senha definida pelo
+// Guaraci (sem padrao), revogavel; sessao dele nao abre o painel.
+const favoritasMemoria = new Set();
+const origensMemoria = new Map(); // chave tel|origem|anuncio -> linha
+let correspondenteMemoria = null;
+let promessaTabelasPacote = null;
+function garantirTabelasPacote() {
+  if (!banco) return Promise.resolve(false);
+  if (!promessaTabelasPacote) {
+    promessaTabelasPacote = (async () => {
+      await banco.query('CREATE TABLE IF NOT EXISTS conversas_favoritas (telefone TEXT PRIMARY KEY, ts BIGINT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS origens_lead (id TEXT PRIMARY KEY, telefone TEXT, origem TEXT, detalhe TEXT, anuncio_id TEXT, anuncio_titulo TEXT, ts BIGINT)');
+      await banco.query('CREATE INDEX IF NOT EXISTS origens_lead_tel_idx ON origens_lead (telefone)');
+      await banco.query('CREATE TABLE IF NOT EXISTS correspondente_acesso (id TEXT PRIMARY KEY, nome TEXT, usuario TEXT, senha_hash TEXT, senha_salt TEXT, ativo BOOLEAN, sessao_versao INT, criado_em BIGINT, atualizado_em BIGINT, revogado_em BIGINT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS contatos_alias (telefone_antigo TEXT PRIMARY KEY, telefone_principal TEXT, criado_em BIGINT, criado_por TEXT, motivo TEXT)');
+      await banco.query('CREATE TABLE IF NOT EXISTS duplicados_juntados (id TEXT PRIMARY KEY, principal TEXT, secundario TEXT, motivo TEXT, ts BIGINT, por TEXT)');
+      return true;
+    })().catch(e => { promessaTabelasPacote = null; throw e; });
+  }
+  return promessaTabelasPacote;
+}
+function telPacote(bruto) {
+  const d = String(bruto || '').replace(/[^0-9]/g, '');
+  return /^\d{10,15}$/.test(d) ? d : null;
+}
+async function listarFavoritasPacote() {
+  if (!banco) return [...favoritasMemoria];
+  await garantirTabelasPacote();
+  const r = await banco.query('SELECT telefone FROM conversas_favoritas');
+  return r.rows.map(l => String(l.telefone)).filter(t => /^\d{10,15}$/.test(t));
+}
+app.get('/api/pacote/favoritas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try { res.json({ ok: true, semBanco: !banco, favoritas: await listarFavoritasPacote() }); }
+  catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui carregar as favoritas.') }); }
+});
+app.post('/api/pacote/favorita', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const tel = telPacote((req.body || {}).telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido.' });
+  if (!conversas.has(tel) && !fichasContatos.has(tel))
+    return res.status(400).json({ erro: 'Conversa não encontrada pra favoritar.' });
+  const favorita = !!(req.body || {}).favorita;
+  try {
+    if (!banco) { if (favorita) favoritasMemoria.add(tel); else favoritasMemoria.delete(tel); }
+    else {
+      await garantirTabelasPacote();
+      if (favorita)
+        await banco.query('INSERT INTO conversas_favoritas (telefone, ts) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET ts = $2', [tel, Date.now()]);
+      else
+        await banco.query('DELETE FROM conversas_favoritas WHERE telefone = $1', [tel]);
+    }
+    try { cacheConversas.ts = 0; } catch (e) {}
+    res.json({ ok: true, semBanco: !banco, telefone: tel, favorita: favorita });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a favorita.') }); }
+});
+// 17) Busca dentro das mensagens (texto), sem acento, com teto.
+function semAcentoPacote(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+app.get('/api/pacote/busca-mensagens', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const q = semAcentoPacote(String(req.query.q || '').trim()).slice(0, 80);
+  if (q.length < 3)
+    return res.json({ ok: true, resultados: [], aviso: 'Escreve pelo menos 3 letras pra buscar dentro das mensagens.' });
+  const resultados = [];
+  for (const c of conversas.values()) {
+    let achados = 0, ultimo = null;
+    for (const m of c.mensagens || []) {
+      if (!m || typeof m.texto !== 'string') continue;
+      if (semAcentoPacote(m.texto).includes(q)) {
+        achados++;
+        if (!ultimo || (Number(m.ts) || 0) > (Number(ultimo.ts) || 0)) ultimo = m;
+      }
+    }
+    if (achados && ultimo)
+      resultados.push({ telefone: c.telefone, nome: c.nome || c.telefone,
+        achados: achados, trecho: String(ultimo.texto).slice(0, 180),
+        de: ultimo.de === 'cliente' ? 'cliente' : 'eu',
+        ts: Number(ultimo.ts) || null });
+  }
+  resultados.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  res.json({ ok: true, total: resultados.length,
+    resultados: resultados.slice(0, 50) });
+});
+// 14) Tempo de primeira resposta: por conversa, primeira mensagem do
+// cliente no periodo e primeira resposta HUMANA depois dela.
+function temposPrimeiraRespostaPacote(inicioTs, fimTs) {
+  const tempos = [];
+  for (const c of conversas.values()) {
+    const msgs = [...(c.mensagens || [])]
+      .filter(m => m && !TIPOS_NAO_CONVERSACIONAIS.has(m.tipo))
+      .sort((a, b) => ((Number(a.ts) || 0) - (Number(b.ts) || 0)) ||
+        ((Number(a.seq) || 0) - (Number(b.seq) || 0)));
+    let primeiraCliente = null;
+    for (const m of msgs) {
+      const ts = Number(m.ts) || 0;
+      if (primeiraCliente === null) {
+        if (m.de === 'cliente' && ts >= inicioTs && ts < fimTs)
+          primeiraCliente = ts;
+        continue;
+      }
+      if (m.de === 'eu' && ehRespostaAtendimento(m) &&
+          categoriaOperadorRelatorio(m.operador) !== 'Robô' && ts >= primeiraCliente) {
+        tempos.push(ts - primeiraCliente);
+        break;
+      }
+    }
+  }
+  if (!tempos.length)
+    return { conversas: 0, medianaMs: null, mediaMs: null };
+  tempos.sort((a, b) => a - b);
+  const meio = Math.floor(tempos.length / 2);
+  const mediana = tempos.length % 2 ? tempos[meio]
+    : Math.round((tempos[meio - 1] + tempos[meio]) / 2);
+  return { conversas: tempos.length, medianaMs: mediana,
+    mediaMs: Math.round(tempos.reduce((s, t) => s + t, 0) / tempos.length) };
+}
+const fmtHoraSPPacote = (() => {
+  try {
+    return new Intl.DateTimeFormat('pt-BR',
+      { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false });
+  } catch (e) { return null; }
+})();
+function horaSaoPauloPacote(ts) {
+  if (fmtHoraSPPacote) {
+    const h = Number(fmtHoraSPPacote.format(new Date(ts)));
+    if (Number.isFinite(h)) return h % 24;
+  }
+  return new Date(ts - 3 * 3600000).getUTCHours();
+}
+async function listarOrigensPacote() {
+  if (!banco) return [...origensMemoria.values()];
+  await garantirTabelasPacote();
+  const r = await banco.query('SELECT * FROM origens_lead ORDER BY ts DESC LIMIT 5000');
+  return r.rows.map(l => ({ telefone: String(l.telefone), origem: l.origem || '',
+    detalhe: l.detalhe || '', anuncioId: l.anuncio_id || '',
+    anuncioTitulo: l.anuncio_titulo || '', ts: Number(l.ts) || null }));
+}
+// 13/35/36) Estatisticas so com dado registrado.
+app.get('/api/pacote/estatisticas', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const dias = Math.min(365, Math.max(7, Number(req.query.dias) || 90));
+    const agora = Date.now();
+    const inicioTs = agora - dias * 86400000;
+    // Horario que cliente mais responde (mensagens do cliente).
+    const porHora = Array.from({ length: 24 }, (_, h) => ({ hora: h, mensagens: 0 }));
+    let totalCliente = 0;
+    for (const c of conversas.values())
+      for (const m of c.mensagens || []) {
+        if (!m || m.de !== 'cliente' || TIPOS_NAO_CONVERSACIONAIS.has(m.tipo)) continue;
+        const ts = Number(m.ts) || 0;
+        if (ts < inicioTs) continue;
+        porHora[horaSaoPauloPacote(ts)].mensagens++;
+        totalCliente++;
+      }
+    // Modelos/campanhas: enviados e respondidos registrados.
+    const porModelo = new Map();
+    let campanhasContadas = 0;
+    try {
+      for (const camp of campanhasMem.values()) {
+        if (!camp || !Array.isArray(camp.destinatarios)) continue;
+        campanhasContadas++;
+        const chave = String(camp.modelo || '(sem modelo)');
+        if (!porModelo.has(chave))
+          porModelo.set(chave, { modelo: chave, campanhas: 0, enviados: 0, respondidos: 0 });
+        const g = porModelo.get(chave);
+        g.campanhas++;
+        for (const d of camp.destinatarios) {
+          if (d && d.enviadoEm && d.enviadoEm >= inicioTs) {
+            g.enviados++;
+            if (d.respondidoEm) g.respondidos++;
+          }
+        }
+      }
+    } catch (e) {}
+    const modelos = [...porModelo.values()]
+      .filter(g => g.enviados > 0)
+      .map(g => Object.assign({}, g,
+        { taxa: g.enviados ? Math.round(1000 * g.respondidos / g.enviados) / 10 : null }))
+      .sort((a, b) => (b.taxa || 0) - (a.taxa || 0) || b.enviados - a.enviados);
+    // Origem/anuncio: so referral registrado no webhook.
+    const origens = await listarOrigensPacote().catch(() => []);
+    const porOrigem = new Map(), porAnuncio = new Map();
+    const telsPorOrigem = new Map();
+    for (const o of origens) {
+      if (o.ts && o.ts < inicioTs) continue;
+      const rotulo = o.origem === 'facebook' ? 'Facebook (anúncio)' : (o.origem || 'Outra');
+      if (!porOrigem.has(rotulo)) {
+        porOrigem.set(rotulo, { origem: rotulo, leads: 0, responderam: 0 });
+        telsPorOrigem.set(rotulo, new Set());
+      }
+      const conj = telsPorOrigem.get(rotulo);
+      if (!conj.has(o.telefone)) {
+        conj.add(o.telefone);
+        const g = porOrigem.get(rotulo);
+        g.leads++;
+        const conv = conversas.get(o.telefone);
+        if (conv && (conv.mensagens || []).some(m => m && m.de === 'cliente'))
+          g.responderam++;
+      }
+      const tituloAnuncio = o.anuncioTitulo || (o.anuncioId ? 'Anúncio ' + o.anuncioId : '');
+      if (tituloAnuncio) {
+        if (!porAnuncio.has(tituloAnuncio))
+          porAnuncio.set(tituloAnuncio, { anuncio: tituloAnuncio, leads: 0, tels: new Set() });
+        const ga = porAnuncio.get(tituloAnuncio);
+        if (!ga.tels.has(o.telefone)) { ga.tels.add(o.telefone); ga.leads++; }
+      }
+    }
+    const hoje = diaSaoPauloGrafico(agora);
+    const inicioHoje = inicioDiaSaoPauloGrafico(hoje);
+    res.json({ ok: true, semBanco: !banco, dias: dias,
+      horarioCliente: { total: totalCliente, porHora: porHora },
+      modelos: modelos, campanhasContadas: campanhasContadas,
+      origens: [...porOrigem.values()].sort((a, b) => b.leads - a.leads),
+      anuncios: [...porAnuncio.values()].map(g => ({ anuncio: g.anuncio, leads: g.leads }))
+        .sort((a, b) => b.leads - a.leads).slice(0, 20),
+      primeiraRespostaHoje: temposPrimeiraRespostaPacote(inicioHoje, agora + 1),
+      primeiraRespostaPeriodo: temposPrimeiraRespostaPacote(inicioTs, agora + 1) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar as estatísticas.') }); }
+});
+// 105) Lead direto do Facebook: referral de anuncio (Click-to-WhatsApp)
+// no webhook. So etiqueta Mario Lopes/Cliente Novo se ainda nao tem
+// etiqueta; cliente antigo etiquetado nunca e sobrescrito. Sem
+// referral comprovado, nao etiqueta nada. Nenhuma mensagem e enviada.
+async function processarReferralPacote(req) {
+  try {
+    const achados = [];
+    for (const value of valoresWebhook(req))
+      for (const msg of listaWebhook(value.messages)) {
+        if (!msg || !msg.from || !msg.referral) continue;
+        const ref = msg.referral;
+        const tipoFonte = String(ref.source_type || '').toLowerCase();
+        // Anuncio do Facebook/Instagram chega com source_type 'ad'.
+        if (tipoFonte !== 'ad' && !ref.ctwa_clid) continue;
+        const tel = resolverAliasPacote(telPacote(msg.from));
+        if (!tel) continue;
+        achados.push({ telefone: tel,
+          anuncioId: String(ref.source_id || '').slice(0, 80),
+          anuncioTitulo: String(ref.headline || ref.body || '').slice(0, 200),
+          detalhe: String(ref.source_url || '').slice(0, 300),
+          ts: Math.min(Number(msg.timestamp) * 1000 || Date.now(), Date.now() + 5 * 60000) });
+      }
+    for (const a of achados) {
+      const idOrigem = 'fb:' + a.telefone + ':' + (a.anuncioId || 'sem-id');
+      if (!banco) {
+        if (!origensMemoria.has(idOrigem))
+          origensMemoria.set(idOrigem, { telefone: a.telefone, origem: 'facebook',
+            detalhe: a.detalhe, anuncioId: a.anuncioId,
+            anuncioTitulo: a.anuncioTitulo, ts: a.ts });
+        continue; // sem banco nao etiqueta (etiqueta vive no banco)
+      }
+      await garantirTabelasPacote();
+      const jaVisto = await banco.query('SELECT id FROM origens_lead WHERE id = $1',[idOrigem]);
+      if (jaVisto.rows.length) continue;
+      await banco.query(
+        'INSERT INTO origens_lead (id, telefone, origem, detalhe, anuncio_id, anuncio_titulo, ts) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING',
+        [idOrigem, a.telefone, 'facebook', a.detalhe, a.anuncioId, a.anuncioTitulo, a.ts]);
+      await comTravaEstado('etiqueta:' + a.telefone, async () => {
+        await garantirEtiquetasBanco();
+        const cfg = await lerConfigEtiquetasBanco();
+        const normNome = t => String(t || '').replace(/^\d+\s*-\s*/,'')
+          .normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
+        const idxProjeto = cfg.nomes.findIndex(n => normNome(n) === 'mario lopes');
+        let idxSub = (cfg.nomesSub || []).findIndex(n => normNome(n) === 'cliente novo');
+        if (idxSub < 0 && !(cfg.nomesSub || []).some(n => String(n || '').trim()))
+          idxSub = 0; // subs ainda no padrao: primeira e Cliente Novo
+        if (idxProjeto < 0 || idxSub < 0) {
+          console.log('lead facebook: projeto/sub nao achados pelo nome, nao etiquetei');
+          return;
+        }
+        const rAntes = await banco.query(
+          'SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [a.telefone]);
+        const antes = rAntes.rows.length ? indiceValido(rAntes.rows[0].etiqueta) : null;
+        if (antes !== null) return; // ja tem etiqueta: nao sobrescreve
+        await garantirHistoricoEtiquetas();
+        const clienteTx = banco.connect ? await banco.connect() : null;
+        const qTx = clienteTx || banco;
+        try {
+          if (clienteTx) await qTx.query('BEGIN');
+          await qTx.query(
+            'INSERT INTO etiquetas_conversas (telefone, etiqueta) VALUES ($1,$2) ON CONFLICT (telefone) DO UPDATE SET etiqueta = $2 WHERE etiquetas_conversas.etiqueta IS NULL',
+            [a.telefone, idxProjeto]);
+          const rConf = await qTx.query(
+            'SELECT etiqueta FROM etiquetas_conversas WHERE telefone = $1', [a.telefone]);
+          if (rConf.rows.length && indiceValido(rConf.rows[0].etiqueta) === idxProjeto)
+            await qTx.query(
+              'INSERT INTO etiquetas_historico (telefone, de, para, ts) VALUES ($1,$2,$3,$4)',
+              [a.telefone, null, idxProjeto, Date.now()]);
+          if (clienteTx) await qTx.query('COMMIT');
+        } catch (eTx) {
+          if (clienteTx) { try { await qTx.query('ROLLBACK'); } catch (e2) {} }
+          throw eTx;
+        } finally { if (clienteTx && clienteTx.release) clienteTx.release(); }
+        await salvarSubEtiquetaServidorInterno(a.telefone, idxProjeto, idxSub)
+          .catch(e => console.log('lead facebook: sub-etiqueta nao salvou', e.message));
+        console.log('lead facebook etiquetado Mario Lopes/Cliente Novo:', a.telefone);
+      });
+    }
+  } catch (e) { console.log('lead facebook: erro processando referral', e.message); }
+}
+// 54) Modo plantao (computador): aguardando + paradas + visitas hoje.
+app.get('/api/pacote/plantao', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const agenda = await montarAgenda235(1).catch(() => null);
+    const visitasHoje = agenda && agenda.grupos
+      ? (agenda.grupos.hoje || []).filter(v => v.status === 'agendada') : [];
+    res.json({ ok: true, semBanco: !banco, geradoEm: Date.now(),
+      visitasHoje: visitasHoje,
+      favoritas: await listarFavoritasPacote().catch(() => []) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui montar o plantão.') }); }
+});
+// 34) Duplicados: mesmo numero com/sem 55 ou com/sem nono digito, ou
+// mesmo CPF em pastas. Detecta e propoe; juntar so com confirmacao.
+function chaveTelefonePacote(tel) {
+  let d = String(tel || '').replace(/[^0-9]/g, '');
+  if (d.startsWith('55') && d.length >= 12) d = d.slice(2);
+  // DDD + 8 digitos (sem nono) casa com DDD + 9 + 8 digitos.
+  if (d.length === 10) return d.slice(0, 2) + '9' + d.slice(2);
+  return d;
+}
+async function telefonesConhecidosPacote() {
+  const mapa = new Map(); // tel -> {nome, mensagens}
+  for (const c of conversas.values())
+    mapa.set(c.telefone, { telefone: c.telefone, nome: c.nome || '',
+      mensagens: (c.mensagens || []).length });
+  try {
+    await garantirFichas();
+    for (const [tel, f] of fichasContatos.entries())
+      if (!mapa.has(tel))
+        mapa.set(tel, { telefone: tel, nome: (f && f.nome) || '', mensagens: 0 });
+  } catch (e) {}
+  try {
+    for (const [tel, nome] of cacheNomesSalvos.entries())
+      if (!mapa.has(tel)) mapa.set(tel, { telefone: tel, nome: nome || '', mensagens: 0 });
+  } catch (e) {}
+  return mapa;
+}
+app.get('/api/pacote/duplicados', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const conhecidos = await telefonesConhecidosPacote();
+    const grupos = new Map();
+    for (const item of conhecidos.values()) {
+      const chave = chaveTelefonePacote(item.telefone);
+      if (!grupos.has(chave)) grupos.set(chave, []);
+      grupos.get(chave).push(item);
+    }
+    const pares = [];
+    for (const lista of grupos.values()) {
+      if (lista.length < 2) continue;
+      lista.sort((a, b) => b.mensagens - a.mensagens);
+      for (let i = 1; i < lista.length; i++)
+        pares.push({ principal: lista[0], secundario: lista[i],
+          motivo: 'Mesmo número com/sem 55 ou com/sem o nono dígito' });
+    }
+    // Mesmo CPF em pastas diferentes.
+    try {
+      const pastas = await listarPastasIdeias();
+      const porCpf = new Map();
+      for (const p of pastas) {
+        const cpf = String(p.cpf || '').replace(/[^0-9]/g, '');
+        if (cpf.length !== 11) continue;
+        if (!porCpf.has(cpf)) porCpf.set(cpf, []);
+        porCpf.get(cpf).push(p);
+      }
+      for (const lista of porCpf.values()) {
+        if (lista.length < 2) continue;
+        for (let i = 1; i < lista.length; i++) {
+          const jaTem = pares.some(par =>
+            (par.principal.telefone === lista[0].telefone &&
+             par.secundario.telefone === lista[i].telefone) ||
+            (par.principal.telefone === lista[i].telefone &&
+             par.secundario.telefone === lista[0].telefone));
+          if (!jaTem)
+            pares.push({
+              principal: conhecidos.get(lista[0].telefone) ||
+                { telefone: lista[0].telefone, nome: lista[0].nome || '', mensagens: 0 },
+              secundario: conhecidos.get(lista[i].telefone) ||
+                { telefone: lista[i].telefone, nome: lista[i].nome || '', mensagens: 0 },
+              motivo: 'Mesmo CPF nas pastas de crédito' });
+        }
+      }
+    } catch (e) {}
+    res.json({ ok: true, semBanco: !banco, pares: pares.slice(0, 100) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui procurar duplicados.') }); }
+});
+// Juntar duplicado: backup antes (com banco), transacao, historico
+// inteiro vai pro principal. Linha unica por telefone (ficha, pasta,
+// etiqueta): principal fica, campo vazio dele herda do secundario.
+const TABELAS_TELEFONE_PACOTE = ['mensagens', 'etiquetas_historico',
+  'conversas_vistas', 'robo_conversas', 'envios_idempotentes',
+  'visitas_agendadas', 'mensagens_agendadas', 'modelos_novos_fila',
+  'campanha_destinatarios', 'origens_lead'];
+const TABELAS_UNICAS_PACOTE = ['etiquetas_conversas', 'contatos_ficha',
+  'nomes_salvos', 'pastas_credito', 'lista_negra', 'campanhas_optout',
+  'conversas_favoritas'];
+app.post('/api/pacote/duplicados/juntar', async (req, res) => {
+  const operador = operadorDoPedido(req);
+  if (!operador) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const principal = telPacote(corpo.principal);
+  const secundario = telPacote(corpo.secundario);
+  if (!principal || !secundario || principal === secundario)
+    return res.status(400).json({ erro: 'Escolhe dois números diferentes pra juntar.' });
+  if (corpo.confirmacao !== 'JUNTAR')
+    return res.status(400).json({ erro: 'Confirmação faltando: nada foi juntado.' });
+  if (typeof restaurandoBackup !== 'undefined' && restaurandoBackup)
+    return res.status(409).json({ erro: 'Restauração em andamento. Espera terminar.' });
+  try {
+    let backupId = null;
+    if (banco) {
+      await garantirTabelasPacote();
+      for (const c of campanhasMem.values()) {
+        if (!['enviando', 'agendada', 'pausada'].includes(c.status)) continue;
+        const pendente = (c.destinatarios || []).some(d =>
+          (d.telefone === principal || d.telefone === secundario) &&
+          ['pendente', 'enviando'].includes(d.status));
+        if (pendente) return res.status(400).json({ erro:
+          'Um dos dois está numa campanha ativa. Pausa/cancela a campanha antes de juntar, pra ninguém receber duas vezes.' });
+      }
+      const etq = await banco.query(
+        'SELECT telefone, etiqueta FROM etiquetas_conversas WHERE telefone IN ($1,$2)',
+        [principal, secundario]);
+      const etqP = etq.rows.find(l => l.telefone === principal);
+      const etqS = etq.rows.find(l => l.telefone === secundario);
+      if (etqP && etqS && etqP.etiqueta != null && etqS.etiqueta != null &&
+          Number(etqP.etiqueta) !== Number(etqS.etiqueta))
+        return res.status(400).json({ erro:
+          'Os dois estão em projetos diferentes. Tira a etiqueta de um deles antes de juntar, pra eu não escolher por você.' });
+      const pastasAmbos = await banco.query(
+        'SELECT telefone FROM pastas_credito WHERE telefone IN ($1,$2)',
+        [principal, secundario]);
+      if (pastasAmbos.rows.length > 1)
+        return res.status(400).json({ erro:
+          'Os dois têm pasta de crédito. Confere as duas pastas e deixa só uma antes de juntar, pra não misturar dado de crédito.' });
+      const backup = await gerarBackup('pre-juntar-duplicado');
+      const problema = validarIntegridadeBackup(backup);
+      if (problema)
+        throw new Error('Backup antes de juntar inválido (' + problema + '). Não juntei nada.');
+      const guardado = await guardarBackup('pre-juntar-duplicado', backup);
+      if (!guardado || !guardado.id)
+        throw new Error('Não consegui guardar o backup antes de juntar. Não juntei nada.');
+      backupId = guardado.id;
+      await garantirTabelasPacote();
+      const cliente = banco.connect ? await banco.connect() : null;
+      const q = cliente || banco;
+      try {
+        if (cliente) await q.query('BEGIN');
+        try {
+          const envP = await q.query('SELECT id_local FROM envios_idempotentes WHERE telefone = $1',[principal]);
+          const idsP = new Set(envP.rows.map(l => l.id_local));
+          const envS = await q.query('SELECT id_local FROM envios_idempotentes WHERE telefone = $1',[secundario]);
+          for (const l of envS.rows) if (idsP.has(l.id_local))
+            await q.query('DELETE FROM envios_idempotentes WHERE telefone = $1 AND id_local = $2',[secundario,l.id_local]);
+          await q.query('UPDATE envios_idempotentes SET telefone = $1 WHERE telefone = $2',[principal,secundario]);
+        } catch (e) { if (e.code !== '42P01') throw e; }
+        for (const tabela of TABELAS_TELEFONE_PACOTE) {
+          await q.query('SAVEPOINT pacote_merge');
+          try {
+            await q.query('UPDATE "' + tabela + '" SET telefone = $1 WHERE telefone = $2',
+              [principal, secundario]);
+            await q.query('RELEASE SAVEPOINT pacote_merge');
+          } catch (e) {
+            await q.query('ROLLBACK TO SAVEPOINT pacote_merge');
+            if (e.code !== '42P01') throw e;
+          }
+        }
+        for (const tabela of TABELAS_UNICAS_PACOTE) {
+          const rSec = await q.query(
+            'SELECT * FROM "' + tabela + '" WHERE telefone = $1', [secundario])
+            .catch(e => { if (cliente) throw e; return { rows: [] }; });
+          if (!rSec.rows.length) continue;
+          const rPri = await q.query(
+            'SELECT * FROM "' + tabela + '" WHERE telefone = $1', [principal]);
+          if (!rPri.rows.length) {
+            await q.query('UPDATE "' + tabela + '" SET telefone = $1 WHERE telefone = $2',
+              [principal, secundario]);
+          } else {
+            // Preenche campo vazio do principal com o do secundario.
+            const pri = rPri.rows[0], sec = rSec.rows[0];
+            for (const col of Object.keys(sec)) {
+              if (col === 'telefone') continue;
+              const vazioPri = pri[col] === null || pri[col] === undefined || pri[col] === '';
+              if (vazioPri && sec[col] !== null && sec[col] !== undefined && sec[col] !== '')
+                await q.query('UPDATE "' + tabela + '" SET "' + col + '" = $2 WHERE telefone = $1',
+                  [principal, sec[col]]);
+            }
+            await q.query('DELETE FROM "' + tabela + '" WHERE telefone = $1', [secundario]);
+          }
+        }
+        await q.query(
+          'INSERT INTO contatos_alias (telefone_antigo, telefone_principal, criado_em, criado_por, motivo) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (telefone_antigo) DO UPDATE SET telefone_principal = $2',
+          [secundario, principal, Date.now(), operador,
+           String(corpo.motivo || '').slice(0, 200)]);
+        await q.query(
+          'INSERT INTO duplicados_juntados (id, principal, secundario, motivo, ts, por) VALUES ($1,$2,$3,$4,$5,$6)',
+          ['juncao-' + Date.now() + '-' + secundario, principal, secundario,
+           String(corpo.motivo || '').slice(0, 200), Date.now(), operador]);
+        if (cliente) await q.query('COMMIT');
+      } catch (eTx) {
+        if (cliente) { try { await q.query('ROLLBACK'); } catch (e2) {} }
+        throw eTx;
+      } finally { if (cliente && cliente.release) cliente.release(); }
+    }
+    // Memoria: conversa secundaria entra na principal sem duplicar wamid.
+    const convPri = pegarConversa(principal);
+    const convSec = conversas.get(secundario);
+    let movidas = 0;
+    if (convSec) {
+      const wamidsPri = new Set(convPri.mensagens.map(m => m && m.wamid).filter(Boolean));
+      for (const m of convSec.mensagens || []) {
+        if (m && m.wamid && wamidsPri.has(m.wamid)) continue;
+        if (m) m._gravacaoBancoIniciada = true;
+        convPri.mensagens.push(m);
+        movidas++;
+      }
+      if ((!convPri.nome || convPri.nome === principal) && convSec.nome)
+        convPri.nome = convSec.nome;
+      conversas.delete(secundario);
+    }
+    try {
+      if (fichasContatos.has(secundario) && !fichasContatos.has(principal))
+        fichasContatos.set(principal, fichasContatos.get(secundario));
+      fichasContatos.delete(secundario);
+    } catch (e) {}
+    try {
+      if (cacheNomesSalvos.has(secundario) && !cacheNomesSalvos.has(principal))
+        cacheNomesSalvos.set(principal, cacheNomesSalvos.get(secundario));
+      cacheNomesSalvos.delete(secundario);
+    } catch (e) {}
+    try {
+      if (pastasMemoria.has(secundario) && !pastasMemoria.has(principal)) {
+        const linhaPasta = pastasMemoria.get(secundario);
+        linhaPasta.telefone = principal;
+        pastasMemoria.set(principal, linhaPasta);
+      }
+      pastasMemoria.delete(secundario);
+    } catch (e) {}
+    globalThis.__aliasesPacote.set(secundario, principal);
+    try{if(optoutMem.has(secundario)&&!optoutMem.has(principal))optoutMem.set(principal,Object.assign({},optoutMem.get(secundario),{telefone:principal}));optoutMem.delete(secundario);}catch(e){}
+    try{if(cacheListaNegra.has(secundario)&&!cacheListaNegra.has(principal))cacheListaNegra.set(principal,cacheListaNegra.get(secundario));cacheListaNegra.delete(secundario);}catch(e){}
+    try{for(const c of campanhasMem.values()){const temPri=(c.destinatarios||[]).some(d=>d.telefone===principal);c.destinatarios=(c.destinatarios||[]).filter(d=>!(d.telefone===secundario&&temPri&&['pendente','enviando'].includes(d.status)));for(const d of c.destinatarios)if(d.telefone===secundario)d.telefone=principal;}}catch(e){}
+    if (favoritasMemoria.has(secundario)) {
+      favoritasMemoria.add(principal);
+      favoritasMemoria.delete(secundario);
+    }
+    try { cacheConversas.ts = 0; } catch (e) {}
+    res.json({ ok: true, semBanco: !banco, principal: principal,
+      secundario: secundario, mensagensMovidas: movidas, backupId: backupId });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui juntar os contatos. Nada foi alterado se o backup falhou.') }); }
+});
+// Alias de duplicado juntado: mensagem futura pro numero antigo cai
+// na conversa principal, nao recria o duplicado.
+globalThis.__aliasesPacote = globalThis.__aliasesPacote || new Map();
+function resolverAliasPacote(tel) {
+  try {
+    let atual = String(tel || '');
+    for (let i = 0; i < 5; i++) {
+      const prox = globalThis.__aliasesPacote.get(atual);
+      if (!prox || prox === atual) break;
+      atual = prox;
+    }
+    return atual;
+  } catch (e) { return tel; }
+}
+async function carregarAliasesPacote() {
+  if (!banco) return;
+  await garantirTabelasPacote();
+  const r = await banco.query('SELECT telefone_antigo, telefone_principal FROM contatos_alias');
+  for (const l of r.rows)
+    globalThis.__aliasesPacote.set(String(l.telefone_antigo), String(l.telefone_principal));
+}
+// 89) Correspondente: acesso separado, SO pastas. Senha definida pelo
+// Guaraci (hash scrypt, sem padrao), revogar derruba sessoes.
+const COOKIE_CORRESPONDENTE = 'correspondente_sessao';
+function hashSenhaCorrespondente(senha, salt) {
+  return require('crypto').scryptSync(String(senha), salt, 64).toString('hex');
+}
+async function lerCorrespondentePacote() {
+  if (!banco) return correspondenteMemoria;
+  await garantirTabelasPacote();
+  const r = await banco.query("SELECT * FROM correspondente_acesso WHERE id = 'correspondente'");
+  return r.rows[0] || null;
+}
+function correspondentePublico(l) {
+  if (!l) return null;
+  return { nome: l.nome || '', usuario: l.usuario || '',
+    ativo: !!l.ativo, criadoEm: Number(l.criado_em) || null,
+    atualizadoEm: Number(l.atualizado_em) || null,
+    revogadoEm: Number(l.revogado_em) || null };
+}
+app.get('/api/pacote/correspondente', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json({ ok: true, semBanco: !banco,
+      correspondente: correspondentePublico(await lerCorrespondentePacote()),
+      endereco: '/correspondente' });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui ler o acesso do correspondente.') }); }
+});
+app.post('/api/pacote/correspondente', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const nome = String(corpo.nome || '').trim().slice(0, 80);
+  const usuario = String(corpo.usuario || '').trim().toLowerCase().slice(0, 40);
+  const senha = String(corpo.senha || '');
+  if (!nome) return res.status(400).json({ erro: 'Escreve o nome do correspondente.' });
+  if (!/^[a-z0-9._-]{3,40}$/.test(usuario))
+    return res.status(400).json({ erro: 'Usuário inválido: usa letras minúsculas, números, ponto, traço ou underline (3 a 40).' });
+  try {
+    const anterior = await lerCorrespondentePacote();
+    if (!anterior && senha.length < 8)
+      return res.status(400).json({ erro: 'Define uma senha de pelo menos 8 caracteres pro correspondente. Não existe senha padrão.' });
+    if (senha && senha.length < 8)
+      return res.status(400).json({ erro: 'Senha nova precisa de pelo menos 8 caracteres.' });
+    const agora = Date.now();
+    const salt = senha ? require('crypto').randomBytes(16).toString('hex')
+      : anterior.senha_salt;
+    const linha = { id: 'correspondente', nome: nome, usuario: usuario,
+      senha_hash: senha ? hashSenhaCorrespondente(senha, salt) : anterior.senha_hash,
+      senha_salt: salt, ativo: true,
+      sessao_versao: (Number(anterior && anterior.sessao_versao) || 0) + (senha ? 1 : 0),
+      criado_em: anterior && anterior.criado_em ? anterior.criado_em : agora,
+      atualizado_em: agora, revogado_em: null };
+    if (!banco) correspondenteMemoria = linha;
+    else {
+      await garantirTabelasPacote();
+      await banco.query(
+        'INSERT INTO correspondente_acesso (id,nome,usuario,senha_hash,senha_salt,ativo,sessao_versao,criado_em,atualizado_em,revogado_em) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET nome=$2,usuario=$3,senha_hash=$4,senha_salt=$5,ativo=$6,sessao_versao=$7,atualizado_em=$9,revogado_em=$10',
+        [linha.id, linha.nome, linha.usuario, linha.senha_hash, linha.senha_salt,
+         linha.ativo, linha.sessao_versao, linha.criado_em, linha.atualizado_em, null]);
+    }
+    res.json({ ok: true, semBanco: !banco,
+      correspondente: correspondentePublico(linha), endereco: '/correspondente' });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar o acesso do correspondente.') }); }
+});
+app.post('/api/pacote/correspondente/revogar', async (req, res) => {
+  if (!operadorDoPedido(req)) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    const anterior = await lerCorrespondentePacote();
+    if (!anterior) return res.status(400).json({ erro: 'Ainda não existe acesso de correspondente.' });
+    const agora = Date.now();
+    if (!banco) {
+      correspondenteMemoria.ativo = false;
+      correspondenteMemoria.revogado_em = agora;
+      correspondenteMemoria.sessao_versao = (Number(correspondenteMemoria.sessao_versao) || 0) + 1;
+    } else {
+      await garantirTabelasPacote();
+      await banco.query(
+        "UPDATE correspondente_acesso SET ativo = false, revogado_em = $1, atualizado_em = $1, sessao_versao = COALESCE(sessao_versao,0) + 1 WHERE id = 'correspondente'",
+        [agora]);
+    }
+    res.json({ ok: true, semBanco: !banco,
+      correspondente: correspondentePublico(await lerCorrespondentePacote()) });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui revogar o acesso.') }); }
+});
+function tokenCorrespondentePacote(linha) {
+  const segredo = segredoSessao();
+  if (!segredo) throw new Error('sem segredo de sessao');
+  const payload = Buffer.from(JSON.stringify({ corr: linha.usuario,
+    v: Number(linha.sessao_versao) || 0, iat: Date.now(),
+    exp: Date.now() + 7 * 24 * 3600000 })).toString('base64url');
+  const assinatura = require('crypto').createHmac('sha256', segredo)
+    .update('correspondente:' + payload).digest('base64url');
+  return payload + '.' + assinatura;
+}
+async function correspondenteDaSessaoPacote(req) {
+  try {
+    const bruto = (req.headers && req.headers.cookie) || '';
+    let token = '';
+    for (const parte of bruto.split(';')) {
+      const i = parte.indexOf('=');
+      if (i > 0 && parte.slice(0, i).trim() === COOKIE_CORRESPONDENTE)
+        token = parte.slice(i + 1).trim();
+    }
+    if (!token) return null;
+    const ponto = token.lastIndexOf('.');
+    if (ponto < 1) return null;
+    const payload = token.slice(0, ponto), assinatura = token.slice(ponto + 1);
+    const segredo = segredoSessao();
+    if (!segredo) return null;
+    const esperada = require('crypto').createHmac('sha256', segredo)
+      .update('correspondente:' + payload).digest('base64url');
+    if (!igualSeguro(assinatura, esperada)) return null;
+    const dados = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    if (!dados || !dados.exp || dados.exp < Date.now()) return null;
+    const linha = await lerCorrespondentePacote();
+    if (!linha || !linha.ativo) return null;
+    if (String(linha.usuario) !== String(dados.corr)) return null;
+    if ((Number(linha.sessao_versao) || 0) !== (Number(dados.v) || 0)) return null;
+    return linha;
+  } catch (e) { return null; }
+}
+
+function paginaCorrespondentePacote(erro) {
+  const aviso = erro
+    ? '<div class="erro">Usuário ou senha incorretos, ou acesso revogado. Confere com o Guaraci.</div>'
+    : '';
+  return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<title>Pastas de crédito — Correspondente</title><style>' +
+  '*{box-sizing:border-box}body{font-family:"Segoe UI",Arial,sans-serif;margin:0;background:#eae6df;color:#111b21}' +
+  'header{background:#4a0d10;color:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}' +
+  'header h1{font-size:19px;margin:0}main{max-width:980px;margin:0 auto;padding:18px 14px 40px}' +
+  '.caixa{background:#fff;border-radius:14px;padding:22px;box-shadow:0 4px 20px rgba(11,20,26,.12);max-width:400px;margin:40px auto}' +
+  'label{display:block;font-size:13px;font-weight:700;color:#3b4a54;margin:14px 0 6px}' +
+  'input,select,textarea{width:100%;padding:12px;border:1px solid #d1d7db;border-radius:10px;font-family:inherit;font-size:16px;background:#fff}' +
+  'button{border:0;border-radius:999px;background:#b91c1c;color:#fff;padding:12px 20px;font-weight:700;cursor:pointer;font-family:inherit}' +
+  'button.sec{background:#e9edef;color:#111b21}.erro{background:#fdecea;color:#b3261e;border-radius:10px;padding:11px;margin-bottom:12px}' +
+  '.pasta{background:#fff;border-radius:12px;padding:14px 16px;margin:10px 0;box-shadow:0 2px 10px rgba(11,20,26,.08)}' +
+  '.pasta h3{margin:0 0 4px;font-size:16px}.meta{color:#667781;font-size:13px;line-height:1.5}' +
+  '.selo{display:inline-block;padding:2px 9px;border-radius:999px;background:#ffe4e6;color:#4a0d10;font-size:12px;font-weight:700}' +
+  '.doc{display:flex;gap:8px;align-items:center;padding:6px 0;font-size:14px}.doc input{width:auto}' +
+  '.grade{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}' +
+  '</style></head><body>' +
+  '<header><h1>📁 Pastas de crédito</h1><span id="quem"></span></header>' +
+  '<main id="conteudo"><div class="caixa"><h2>Entrar</h2>' + aviso +
+  '<form method="post" action="/correspondente/login">' +
+  '<label>Usuário</label><input name="usuario" autocomplete="username" required>' +
+  '<label>Senha</label><input name="senha" type="password" autocomplete="current-password" required>' +
+  '<p><button type="submit" style="width:100%">Entrar</button></p></form>' +
+  '<p class="meta">Acesso só às pastas de crédito. Conversas e campanhas não ficam aqui.</p></div></main>' +
+  '<script>' +
+  'function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}' +
+  'var STATUS={iniciada:"Iniciada",em_analise:"Em análise",aprovada:"Aprovada",reprovada:"Reprovada"};' +
+  'var MOTIVOS={restricao_geral:"Restrição geral",restricao_interna:"Restrição interna",comprometimento_renda:"Comprometimento de renda"};' +
+  'async function api(url,op){var r=await fetch(url,Object.assign({cache:"no-store"},op||{}));var d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||"erro");return d}' +
+  'async function carregar(){try{var d=await api("/api/correspondente/pastas");' +
+  'document.getElementById("quem").innerHTML=esc(d.nome||"")+" <button class=\\"sec\\" onclick=\\"sair()\\">Sair</button>";' +
+  'var c=document.getElementById("conteudo");' +
+  'if(!d.pastas.length){c.innerHTML="<div class=\\"pasta\\">Nenhuma pasta cadastrada ainda.</div>";return}' +
+  'c.innerHTML=d.pastas.map(function(p,i){' +
+  'var docs=(p.documentos||[]).map(function(doc,j){return "<label class=\\"doc\\"><input type=\\"checkbox\\" id=\\"doc-"+i+"-"+j+"\\" data-nome=\\""+esc(doc.nome)+"\\""+(doc.recebido?" checked":"")+"> "+esc(doc.nome)+"</label>"}).join("");' +
+  'return "<section class=\\"pasta\\" data-tel=\\""+esc(p.telefone)+"\\" data-base=\\""+(p.atualizadoEm||"")+"\\">"+' +
+  '"<h3>"+esc(p.nome||p.telefone)+" <span class=\\"selo\\">"+esc(STATUS[p.status]||p.status)+"</span></h3>"+' +
+  '"<div class=\\"meta\\">WhatsApp "+esc(p.telefone)+(p.cpf?" · CPF "+esc(p.cpf):"")+(p.renda!=null?" · Renda R$ "+Number(p.renda).toLocaleString("pt-BR"):"")+(p.valorImovel!=null?" · Imóvel R$ "+Number(p.valorImovel).toLocaleString("pt-BR"):"")+"</div>"+' +
+  '"<div class=\\"grade\\"><div><label>Status</label><select id=\\"status-"+i+"\\">"+Object.keys(STATUS).map(function(s){return "<option value=\\""+s+"\\""+(p.status===s?" selected":"")+">"+STATUS[s]+"</option>"}).join("")+"</select></div>"+' +
+  '"<div><label>Motivo (se reprovada)</label><select id=\\"motivo-"+i+"\\"><option value=\\"\\">Escolhe</option>"+Object.keys(MOTIVOS).map(function(s){return "<option value=\\""+s+"\\""+(p.motivo===s?" selected":"")+">"+MOTIVOS[s]+"</option>"}).join("")+"</select></div></div>"+' +
+  '"<label>Documentos</label>"+docs+' +
+  '"<label>Anotações</label><textarea id=\\"anot-"+i+"\\" rows=\\"3\\" maxlength=\\"5000\\">"+esc(p.anotacoes||"")+"</textarea>"+' +
+  '"<p><button onclick=\\"salvar("+i+")\\">Salvar pasta</button> <span id=\\"fb-"+i+"\\"></span></p></section>"}).join("");' +
+  '}catch(e){/* sem sessao: fica a tela de entrar */}}' +
+  'async function salvar(i){var sec=document.querySelectorAll(".pasta")[i];var fb=document.getElementById("fb-"+i);' +
+  'var docs=[].map.call(sec.querySelectorAll("input[type=checkbox]"),function(el){return{nome:el.dataset.nome,recebido:el.checked}});' +
+  'try{await api("/api/correspondente/pastas",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({telefone:sec.dataset.tel,baseAtualizadoEm:sec.dataset.base?Number(sec.dataset.base):null,status:document.getElementById("status-"+i).value,motivo:document.getElementById("motivo-"+i).value,documentos:docs,anotacoes:document.getElementById("anot-"+i).value})});' +
+  'fb.textContent="✅ Salvo.";carregar()}catch(e){fb.textContent="⚠️ "+e.message}}' +
+  'async function sair(){await fetch("/correspondente/logout",{method:"POST"});location.href="/correspondente"}' +
+  'carregar();' +
+  '</script></body></html>';
+}
+app.get('/correspondente', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.type('html').send(paginaCorrespondentePacote(req.query.erro));
+});
+app.post('/correspondente/login', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const corpo = req.body || {};
+  const usuario = String(corpo.usuario || '').trim().toLowerCase();
+  if (travaLoginEstourada(req, 'corr:' + usuario))
+    return res.redirect(302, '/correspondente?erro=2');
+  try {
+    const linha = await lerCorrespondentePacote();
+    const senhaOk = linha && linha.ativo &&
+      String(linha.usuario) === usuario &&
+      igualSeguro(hashSenhaCorrespondente(String(corpo.senha || ''), linha.senha_salt),
+        linha.senha_hash);
+    if (!senhaOk) {
+      registrarFalhaLogin(req, 'corr:' + usuario);
+      return res.redirect(302, '/correspondente?erro=1');
+    }
+    limparFalhasLogin(req, 'corr:' + usuario);
+    res.set('Set-Cookie', COOKIE_CORRESPONDENTE + '=' +
+      tokenCorrespondentePacote(linha) +
+      '; Path=/; Max-Age=' + (7 * 24 * 3600) + '; HttpOnly; Secure; SameSite=Lax');
+    res.redirect(302, '/correspondente');
+  } catch (e) { res.redirect(302, '/correspondente?erro=1'); }
+});
+app.post('/correspondente/logout', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.set('Set-Cookie', COOKIE_CORRESPONDENTE +
+    '=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
+  res.redirect(302, '/correspondente');
+});
+app.get('/api/correspondente/pastas', async (req, res) => {
+  const corr = await correspondenteDaSessaoPacote(req);
+  if (!corr) return res.status(401).json({ erro: 'nao autorizado' });
+  try {
+    res.json({ ok: true, nome: corr.nome || '',
+      pastas: await listarPastasIdeias() });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui listar as pastas.') }); }
+});
+app.post('/api/correspondente/pastas', async (req, res) => {
+  const corr = await correspondenteDaSessaoPacote(req);
+  if (!corr) return res.status(401).json({ erro: 'nao autorizado' });
+  const corpo = req.body || {};
+  const tel = telefoneValidadoServidor(corpo.telefone);
+  if (!tel) return res.status(400).json({ erro: 'Telefone inválido.' });
+  if (!STATUS_PASTA.includes(corpo.status))
+    return res.status(400).json({ erro: 'Status inválido.' });
+  const motivo = corpo.status === 'reprovada' &&
+    MOTIVOS_REPROVACAO.includes(corpo.motivo) ? corpo.motivo : '';
+  if (corpo.status === 'reprovada' && !motivo)
+    return res.status(400).json({ erro: 'Pasta reprovada precisa do motivo.' });
+  try {
+    const resultado = await comTravaEstado('pasta:' + tel, async () => {
+      const anterior = await lerPastaIdeias(tel);
+      if (!anterior) return { erro: 'Pasta não encontrada.', status: 404 };
+      if (corpo.baseAtualizadoEm != null && anterior.atualizadoEm &&
+          Number(corpo.baseAtualizadoEm) !== anterior.atualizadoEm)
+        return { erro: 'Essa pasta foi alterada agora há pouco. Recarrega antes de salvar.', status: 409 };
+      let documentos = Array.isArray(corpo.documentos)
+        ? corpo.documentos.slice(0, 30) : anterior.documentos;
+      documentos = documentos.map(d => ({
+        nome: String((d && d.nome) || '').slice(0, 80),
+        recebido: !!(d && d.recebido) })).filter(d => d.nome);
+      const agora = Date.now();
+      const linha = { telefone: tel, nome: anterior.nome, cpf: anterior.cpf,
+        renda: anterior.renda, valor_imovel: anterior.valorImovel,
+        status: corpo.status, motivo: motivo,
+        documentos: JSON.stringify(documentos),
+        anotacoes: String(corpo.anotacoes == null
+          ? anterior.anotacoes : corpo.anotacoes).slice(0, 5000),
+        criado_em: anterior.criadoEm || agora, atualizado_em: agora,
+        status_em: anterior.status === corpo.status && anterior.statusEm
+          ? anterior.statusEm : agora,
+        atualizado_por: 'Correspondente: ' + (corr.nome || corr.usuario) };
+      if (!banco) pastasMemoria.set(tel, linha);
+      else {
+        await garantirTabelasIdeias();
+        await banco.query('INSERT INTO pastas_credito (telefone,nome,cpf,renda,valor_imovel,status,motivo,documentos,anotacoes,criado_em,atualizado_em,status_em,atualizado_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (telefone) DO UPDATE SET status=$6,motivo=$7,documentos=$8,anotacoes=$9,atualizado_em=$11,status_em=$12,atualizado_por=$13',
+          [linha.telefone, linha.nome, linha.cpf, linha.renda,
+           linha.valor_imovel, linha.status, linha.motivo, linha.documentos,
+           linha.anotacoes, linha.criado_em, linha.atualizado_em,
+           linha.status_em, linha.atualizado_por]);
+      }
+      return { pasta: pastaPublica(linha) };
+    });
+    if (resultado && resultado.erro)
+      return res.status(resultado.status || 400).json({ erro: resultado.erro });
+    res.json({ ok: true, pasta: resultado.pasta });
+  } catch (e) { res.status(400).json({ erro: erroRespostaPt(e, 'Não consegui salvar a pasta.') }); }
+});
+// Carrega alias/favoritas na subida (sem travar o painel se falhar).
+setTimeout(() => {
+  carregarAliasesPacote().catch(e =>
+    console.log('pacote: alias nao carregou', e.message));
+}, 3000);
+
+const SCRIPT_PACOTE = `<script>
+/* Pacote escolhido: favorita, busca nas mensagens, plantao,
+   correspondente, duplicados e alerta de lead novo. */
+(function(){
+'use strict';
+function escP(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+async function apiP(url,op){var r=await fetch(url,Object.assign({cache:'no-store'},op||{}));var d=await r.json().catch(function(){return{}});if(r.status===401){location.href='/login';throw new Error('sem login')}if(!r.ok||d.erro)throw new Error(d.erro||'erro');return d}
+function postP(url,corpo){return apiP(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(corpo)})}
+function avisarP(m){if(typeof avisoEmbaixo==='function')avisoEmbaixo(m);else alert(m)}
+var estilo=document.createElement('style');
+estilo.textContent=
+'.btnFavoritaPacote{border:0;background:transparent;font-size:19px;cursor:pointer;padding:2px 4px;flex-shrink:0;line-height:1}'+
+'#resultadosBuscaPacote{max-height:46vh;overflow:auto}'+
+'.itemBuscaPacote{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #e9edef;background:#fff;padding:9px 12px;cursor:pointer;font-family:inherit}'+
+'.itemBuscaPacote b{font-size:14px}.itemBuscaPacote span{display:block;color:#54656f;font-size:12.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'+
+'body[data-tela="plantao"] #telaPlantao{display:block}'+
+'.gradePlantao{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}'+
+'.linhaPlantao{display:flex;justify-content:space-between;gap:10px;align-items:center;border-bottom:1px solid #e9edef;padding:10px 2px;font-size:15px}'+
+'.linhaPlantao button{border:0;border-radius:999px;background:#dc2626;color:#fff;padding:8px 14px;font-weight:700;cursor:pointer;font-family:inherit}'+
+'.numPlantao{font-size:34px;font-weight:800;color:#4a0d10}'+
+'@media(max-width:768px){#menuPlantao{display:none!important}}';
+document.head.appendChild(estilo);
+
+/* 16) Favoritas */
+window.__favoritasPacote={};
+async function carregarFavoritasP(){
+  try{var d=await apiP('/api/pacote/favoritas');
+    window.__favoritasPacote={};
+    (d.favoritas||[]).forEach(function(t){window.__favoritasPacote[t]=1});
+    if(typeof desenharLista==='function'&&typeof listaAtual!=='undefined'){
+      try{assinaturaLista=''}catch(e){}
+      desenharLista(listaAtual);
+    }
+  }catch(e){}
+}
+window.alternarFavoritaPacote=async function(tel){
+  var nova=!window.__favoritasPacote[tel];
+  if(nova)window.__favoritasPacote[tel]=1;else delete window.__favoritasPacote[tel];
+  try{assinaturaLista=''}catch(e){}
+  if(typeof desenharLista==='function'&&typeof listaAtual!=='undefined')desenharLista(listaAtual);
+  try{await postP('/api/pacote/favorita',{telefone:tel,favorita:nova});
+    avisarP(nova?'⭐ Favoritada: fica no topo da lista.':'☆ Saiu das favoritas.');
+  }catch(e){
+    if(nova)delete window.__favoritasPacote[tel];else window.__favoritasPacote[tel]=1;
+    try{assinaturaLista=''}catch(err){}
+    if(typeof desenharLista==='function'&&typeof listaAtual!=='undefined')desenharLista(listaAtual);
+    avisarP('⚠️ Não consegui salvar a favorita: '+e.message);
+  }
+};
+
+/* 17) Busca dentro das mensagens, embaixo da busca pelo nome */
+var campoBusca=document.getElementById('busca');
+var caixaBuscaP=document.createElement('div');
+caixaBuscaP.id='resultadosBuscaPacote';
+if(campoBusca&&campoBusca.parentNode)
+  campoBusca.parentNode.insertBefore(caixaBuscaP,campoBusca.nextSibling);
+var timerBuscaP=null,seqBuscaP=0;
+if(campoBusca)campoBusca.addEventListener('input',function(){
+  clearTimeout(timerBuscaP);
+  var q=campoBusca.value.trim();
+  if(q.length<3){caixaBuscaP.innerHTML='';return}
+  timerBuscaP=setTimeout(async function(){
+    var minha=++seqBuscaP;
+    try{
+      var d=await apiP('/api/pacote/busca-mensagens?q='+encodeURIComponent(q));
+      if(minha!==seqBuscaP||campoBusca.value.trim()!==q)return;
+      if(!d.resultados.length){
+        caixaBuscaP.innerHTML='<div class="itemBuscaPacote">Nenhuma mensagem com “'+escP(q)+'”.</div>';
+        return;
+      }
+      caixaBuscaP.innerHTML='<div class="itemBuscaPacote" style="cursor:default;background:#f0f2f5"><b>🔎 Nas mensagens ('+d.total+')</b></div>'+
+        d.resultados.map(function(r){
+          return '<button type="button" class="itemBuscaPacote" data-tel="'+escP(r.telefone)+'"><b>'+escP(r.nome)+'</b> · '+r.achados+'x<span>'+(r.de==='cliente'?'Cliente: ':'Você: ')+escP(r.trecho)+'</span></button>';
+        }).join('');
+    }catch(e){if(minha===seqBuscaP)caixaBuscaP.innerHTML=''}
+  },450);
+});
+caixaBuscaP.addEventListener('click',function(e){
+  var alvo=e.target.closest('[data-tel]');
+  if(alvo&&typeof abrir==='function')abrir(alvo.getAttribute('data-tel'));
+});
+
+/* 114) Lead novo: som diferente, respeitando a chavinha de alertas */
+var telefonesConhecidosP=null;
+function somLeadNovoP(){
+  try{
+    if(typeof alertasLigados==='function'&&!alertasLigados())return;
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(!AC)return;
+    if(!window.__audioPacote)window.__audioPacote=new AC();
+    var ctx=window.__audioPacote;
+    if(ctx.state==='suspended'){ctx.resume().catch(function(){});return}
+    [880,1318].forEach(function(freq,i){
+      var osc=ctx.createOscillator(),ganho=ctx.createGain();
+      osc.type='sine';osc.frequency.value=freq;
+      ganho.gain.setValueAtTime(0.0001,ctx.currentTime+i*0.16);
+      ganho.gain.exponentialRampToValueAtTime(0.22,ctx.currentTime+i*0.16+0.03);
+      ganho.gain.exponentialRampToValueAtTime(0.0001,ctx.currentTime+i*0.16+0.15);
+      osc.connect(ganho);ganho.connect(ctx.destination);
+      osc.start(ctx.currentTime+i*0.16);osc.stop(ctx.currentTime+i*0.16+0.17);
+    });
+  }catch(e){}
+}
+document.addEventListener('pointerdown',function(){
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;
+    if(AC&&!window.__audioPacote)window.__audioPacote=new AC();
+    if(window.__audioPacote&&window.__audioPacote.state==='suspended')
+      window.__audioPacote.resume().catch(function(){});
+  }catch(e){}
+},{passive:true});
+if(typeof desenharLista==='function'){
+  var desenharListaOriginalP=desenharLista;
+  desenharLista=function(lista){
+    try{
+      var atuais={};
+      (lista||[]).forEach(function(c){atuais[c.telefone]=c});
+      if(telefonesConhecidosP===null){
+        telefonesConhecidosP=atuais;
+      }else{
+        var novos=(lista||[]).filter(function(c){
+          return !telefonesConhecidosP[c.telefone]&&(c.qtdCliente||0)>0;
+        });
+        telefonesConhecidosP=atuais;
+        if(novos.length){
+          somLeadNovoP();
+          if(typeof alertasLigados!=='function'||alertasLigados())
+            avisarP('🆕 Lead novo: '+novos.map(function(c){return c.nome}).join(', '));
+        }
+      }
+    }catch(e){}
+    return desenharListaOriginalP(lista);
+  };
+}
+
+/* 54) Modo plantao, so computador */
+if(typeof TELAS_PLATAFORMA!=='undefined'&&TELAS_PLATAFORMA.indexOf('plantao')===-1)
+  TELAS_PLATAFORMA.push('plantao');
+var menuP=document.getElementById('menuPlataforma');
+var btnPlantao=document.createElement('button');
+btnPlantao.className='itemMenu';btnPlantao.id='menuPlantao';
+btnPlantao.innerHTML='<span>🖥️ Plantão</span>';
+btnPlantao.onclick=function(){
+  if(typeof ehCelularPainel==='function'&&ehCelularPainel()){
+    avisarP('Plantão é tela do computador. No celular fica só Atendimento.');
+    return;
+  }
+  mostrarTela('plantao');
+};
+var menuConfigP=document.getElementById('menuConfiguracoes');
+if(menuP&&menuConfigP)menuP.insertBefore(btnPlantao,menuConfigP);
+var telaPlantao=document.createElement('section');
+telaPlantao.className='telaPlataforma';telaPlantao.id='telaPlantao';
+telaPlantao.innerHTML='<div class="telaCabecalho"><h1>🖥️ Modo plantão</h1><p>Tela grande pra deixar aberta no computador: quem aguarda, quem parou e as visitas de hoje.</p></div>'+
+'<div class="gradePlantao">'+
+'<div class="cartaoTela"><div class="numPlantao" id="plantaoAguardandoNum">–</div><h2>Aguardando resposta</h2><div id="plantaoAguardando"></div></div>'+
+'<div class="cartaoTela"><div class="numPlantao" id="plantaoParadasNum">–</div><h2>Paradas sem retorno</h2><div id="plantaoParadas"></div></div>'+
+'<div class="cartaoTela"><div class="numPlantao" id="plantaoVisitasNum">–</div><h2>Visitas de hoje</h2><div id="plantaoVisitas"></div></div>'+
+'</div><p><button class="botaoTela secundario" onclick="carregarPlantaoPacote()">↻ Atualizar plantão</button></p>';
+document.body.appendChild(telaPlantao);
+function linhaPlantaoP(c,extra){
+  return '<div class="linhaPlantao"><span><b>'+escP(c.nome||c.telefone)+'</b><br><small>'+escP(c.telefone)+(extra?' · '+escP(extra):'')+'</small></span>'+
+  '<button type="button" data-abrir-plantao="'+escP(c.telefone)+'">Abrir</button></div>';
+}
+window.carregarPlantaoPacote=async function(){
+  var lista=(typeof listaAtual!=='undefined'?listaAtual:[])||[];
+  var aguardando=lista.filter(function(c){
+    return typeof conversaAguardando==='function'&&conversaAguardando(c);
+  });
+  var paradas=lista.filter(function(c){
+    return typeof conversaParada==='function'&&conversaParada(c);
+  });
+  document.getElementById('plantaoAguardandoNum').textContent=aguardando.length;
+  document.getElementById('plantaoParadasNum').textContent=paradas.length;
+  document.getElementById('plantaoAguardando').innerHTML=aguardando.length
+    ? aguardando.slice(0,30).map(function(c){return linhaPlantaoP(c,'')}).join('')
+    : '<p>Ninguém aguardando 🎉</p>';
+  document.getElementById('plantaoParadas').innerHTML=paradas.length
+    ? paradas.slice(0,30).map(function(c){
+        return linhaPlantaoP(c,'parada há '+(typeof horasParada==='function'?horasParada(c):'?')+'h');
+      }).join('')
+    : '<p>Nenhuma parada 🎉</p>';
+  try{
+    var d=await apiP('/api/pacote/plantao');
+    var visitas=d.visitasHoje||[];
+    document.getElementById('plantaoVisitasNum').textContent=visitas.length;
+    document.getElementById('plantaoVisitas').innerHTML=visitas.length
+      ? visitas.map(function(v){
+          return linhaPlantaoP({nome:v.nome,telefone:v.telefone},
+            (v.hora||'')+(v.projeto?' · '+v.projeto:''));
+        }).join('')
+      : '<p>Nenhuma visita hoje.</p>';
+  }catch(e){
+    document.getElementById('plantaoVisitas').innerHTML='<p>⚠️ '+escP(e.message)+'</p>';
+  }
+};
+telaPlantao.addEventListener('click',function(e){
+  var alvo=e.target.closest('[data-abrir-plantao]');
+  if(!alvo)return;
+  mostrarTela('atendimento');
+  if(typeof abrir==='function')abrir(alvo.getAttribute('data-abrir-plantao'));
+});
+setInterval(function(){
+  if(document.hidden||document.body.dataset.tela!=='plantao')return;
+  carregarPlantaoPacote();
+},20000);
+
+/* Configuracoes: correspondente (89) + duplicados (34) */
+var telaConfigP=document.getElementById('telaConfiguracoes');
+if(telaConfigP){
+  var cartaoCorr=document.createElement('div');
+  cartaoCorr.className='cartaoTela';
+  cartaoCorr.innerHTML='<h2>👤 Correspondente (só pastas)</h2>'+
+  '<p>Ele entra em <b>/correspondente</b> e vê só as pastas de crédito: nada de conversa, etiqueta ou campanha. A senha é você quem define; não existe senha padrão.</p>'+
+  '<div id="corrEstadoP">Carregando...</div>'+
+  '<label class="rotuloIdeias">Nome</label><input id="corrNomeP" class="campoIdeias" maxlength="80">'+
+  '<label class="rotuloIdeias">Usuário</label><input id="corrUsuarioP" class="campoIdeias" maxlength="40" autocapitalize="none">'+
+  '<label class="rotuloIdeias">Senha (mínimo 8; em branco mantém a atual)</label><input id="corrSenhaP" type="password" class="campoIdeias" autocomplete="new-password">'+
+  '<button class="botaoTela" onclick="salvarCorrespondentePacote()">Salvar acesso</button> '+
+  '<button class="botaoTela secundario" onclick="revogarCorrespondentePacote()">Revogar acesso</button>'+
+  '<div id="corrFeedbackP" class="fichaFeedback"></div>';
+  telaConfigP.appendChild(cartaoCorr);
+  var cartaoDup=document.createElement('div');
+  cartaoDup.className='cartaoTela';
+  cartaoDup.innerHTML='<h2>👥 Contatos duplicados</h2>'+
+  '<p>Mesmo número com/sem 55 ou nono dígito, ou mesmo CPF nas pastas. Juntar só com sua confirmação, com backup antes e histórico inteiro indo pro principal.</p>'+
+  '<button class="botaoTela" onclick="carregarDuplicadosPacote()">Procurar duplicados</button>'+
+  '<div id="listaDuplicadosP"></div>';
+  telaConfigP.appendChild(cartaoDup);
+}
+window.carregarCorrespondentePacote=async function(){
+  var el=document.getElementById('corrEstadoP');if(!el)return;
+  try{
+    var d=await apiP('/api/pacote/correspondente');
+    var c=d.correspondente;
+    el.innerHTML=c
+      ? (c.ativo?'✅ Ativo: <b>'+escP(c.nome)+'</b> ('+escP(c.usuario)+') em <b>/correspondente</b>'
+        :'🚫 Revogado: <b>'+escP(c.nome)+'</b> ('+escP(c.usuario)+'). Salva de novo pra reativar.')
+      : 'Nenhum acesso criado ainda.';
+    if(c){
+      document.getElementById('corrNomeP').value=c.nome||'';
+      document.getElementById('corrUsuarioP').value=c.usuario||'';
+    }
+  }catch(e){el.textContent='⚠️ '+e.message}
+};
+window.salvarCorrespondentePacote=async function(){
+  var fb=document.getElementById('corrFeedbackP');
+  try{
+    await postP('/api/pacote/correspondente',{
+      nome:document.getElementById('corrNomeP').value,
+      usuario:document.getElementById('corrUsuarioP').value,
+      senha:document.getElementById('corrSenhaP').value});
+    document.getElementById('corrSenhaP').value='';
+    fb.textContent='✅ Acesso salvo. Passa o endereço /correspondente, usuário e senha pra ele.';
+    carregarCorrespondentePacote();
+  }catch(e){fb.textContent='⚠️ '+e.message}
+};
+window.revogarCorrespondentePacote=async function(){
+  if(!confirm('Revogar o acesso do correspondente? Ele sai na hora e não entra mais.'))return;
+  var fb=document.getElementById('corrFeedbackP');
+  try{await postP('/api/pacote/correspondente/revogar',{});
+    fb.textContent='🚫 Acesso revogado.';
+    carregarCorrespondentePacote();
+  }catch(e){fb.textContent='⚠️ '+e.message}
+};
+var paresDuplicadosP=[];
+window.carregarDuplicadosPacote=async function(){
+  var caixa=document.getElementById('listaDuplicadosP');
+  caixa.innerHTML='<p>Procurando...</p>';
+  try{
+    var d=await apiP('/api/pacote/duplicados');
+    paresDuplicadosP=d.pares||[];
+    if(!paresDuplicadosP.length){
+      caixa.innerHTML='<p>Nenhum duplicado encontrado 🎉</p>';return;
+    }
+    caixa.innerHTML=paresDuplicadosP.map(function(par,i){
+      return '<div class="linhaPlantao"><span><b>'+escP(par.principal.nome||par.principal.telefone)+'</b> '+escP(par.principal.telefone)+' ('+par.principal.mensagens+' msg)<br>'+
+      'com <b>'+escP(par.secundario.nome||par.secundario.telefone)+'</b> '+escP(par.secundario.telefone)+' ('+par.secundario.mensagens+' msg)<br><small>'+escP(par.motivo)+'</small></span>'+
+      '<button type="button" onclick="juntarDuplicadoPacote('+i+')">Juntar</button></div>';
+    }).join('');
+  }catch(e){caixa.innerHTML='<p>⚠️ '+escP(e.message)+'</p>'}
+};
+window.juntarDuplicadoPacote=async function(i){
+  var par=paresDuplicadosP[i];if(!par)return;
+  var texto='Juntar os dois contatos?\\n\\nFica: '+(par.principal.nome||'')+' '+par.principal.telefone+
+    '\\nEntra nele: '+(par.secundario.nome||'')+' '+par.secundario.telefone+
+    '\\n\\nHistórico, ficha, etiqueta, pasta e visitas vão pro principal. Backup é feito antes. Mensagem futura pro número antigo cai no principal.';
+  if(!confirm(texto))return;
+  if(!confirm('Confirma mesmo? Essa junção não desfaz sozinha (só restaurando o backup).'))return;
+  try{
+    var d=await postP('/api/pacote/duplicados/juntar',{
+      principal:par.principal.telefone,secundario:par.secundario.telefone,
+      motivo:par.motivo,confirmacao:'JUNTAR'});
+    avisarP('✅ Juntado: '+d.mensagensMovidas+' mensagem(ns) foram pro principal.');
+    carregarDuplicadosPacote();
+    if(typeof carregarLista==='function')carregarLista();
+  }catch(e){alert('Não consegui juntar: '+e.message)}
+};
+
+/* Abrir telas novas */
+if(typeof mostrarTela==='function'){
+  var mostrarTelaOriginalP=mostrarTela;
+  mostrarTela=function(nome,opcoes){
+    if(nome==='plantao'&&typeof ehCelularPainel==='function'&&ehCelularPainel())
+      nome='atendimento';
+    mostrarTelaOriginalP(nome,opcoes);
+    var telaAtual=document.body.dataset.tela;
+    if(telaAtual==='plantao')carregarPlantaoPacote();
+    if(telaAtual==='configuracoes')carregarCorrespondentePacote();
+  };
+}
+carregarFavoritasP();
+if(location.hash==='#/plantao'&&typeof mostrarTela==='function')mostrarTela('plantao');
+})();
+</script>`;
+
+const SCRIPT_PACOTE_FUNIL = `<script>
+/* Pacote no Funil: ranking de origem (13), horario do cliente (35),
+   teste A/B de modelo (36) e kanban de pastas (40). So dado
+   registrado; sem dado, diz sem dados. Nada e enviado daqui. */
+(function(){
+'use strict';
+function escF(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
+async function apiF(url,op){var r=await fetch(url,Object.assign({cache:'no-store'},op||{}));var d=await r.json().catch(function(){return{}});if(!r.ok||d.erro)throw new Error(d.erro||'erro');return d}
+var estilo=document.createElement('style');
+estilo.textContent=
+'#pacoteFunil{max-width:1120px;margin:14px auto 24px;padding:0 16px}'+
+'.cartaoPacoteF{background:linear-gradient(180deg,#fff,#fff7f7);border:1px solid #f0d7da;border-radius:18px;padding:18px;box-shadow:0 10px 28px rgba(74,13,16,.10);margin:14px 0}'+
+'.cartaoPacoteF h2{margin:0 0 4px;font-size:17px;color:#4a0d10;text-align:center}'+
+'.cartaoPacoteF .subF{margin:0 0 12px;text-align:center;color:#667781;font-size:13.5px}'+
+'.linhaRankF{display:grid;grid-template-columns:minmax(120px,1fr) 2fr 110px;gap:10px;align-items:center;padding:6px 0;font-size:14px}'+
+'.trilhoF{background:#f0e2e4;border-radius:999px;height:16px;overflow:hidden}'+
+'.barraF{background:linear-gradient(90deg,#dc2626,#4a0d10);height:100%;border-radius:999px;min-width:2px}'+
+'.horasF{display:flex;align-items:flex-end;gap:3px;height:130px;margin-top:10px}'+
+'.colHoraF{flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;height:100%;justify-content:flex-end}'+
+'.colHoraF .barraHoraF{width:100%;background:linear-gradient(180deg,#dc2626,#7f1d1d);border-radius:4px 4px 0 0;min-height:2px}'+
+'.colHoraF small{font-size:10px;color:#667781}'+
+'#kanbanPastasF{display:flex;gap:14px;overflow-x:auto;align-items:flex-start;padding:4px 0 10px}'+
+'.colPastaF{background:#f0f2f5;border:1px solid #d1d7db;border-radius:12px;width:262px;flex-shrink:0;display:flex;flex-direction:column;max-height:66vh}'+
+'.colPastaF.sobreF{outline:3px dashed #dc2626;outline-offset:-3px}'+
+'.cabPastaF{padding:12px 14px;font-weight:700;display:flex;gap:8px;align-items:center;border-bottom:1px solid #e9edef}'+
+'.cartoesPastaF{padding:10px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;min-height:56px}'+
+'.cartaoPastaF{background:#fff;border-radius:10px;padding:11px 12px;cursor:grab;box-shadow:0 1px 2px rgba(11,20,26,.14);border:1px solid #e9edef}'+
+'.cartaoPastaF select{width:100%;margin-top:8px;padding:7px;border:1px solid #d1d7db;border-radius:8px;font-family:inherit}'+
+'@media(max-width:640px){.linhaRankF{grid-template-columns:96px 1fr 84px;font-size:12.5px}}';
+document.head.appendChild(estilo);
+var secao=document.createElement('section');
+secao.id='pacoteFunil';
+secao.innerHTML=
+'<div class="cartaoPacoteF"><h2>🏆 Ranking de origem</h2><p class="subF">De onde o lead veio e se respondeu. Origem só entra quando o anúncio do Facebook é registrado pelo WhatsApp; sem registro, fica sem dados.</p><div id="rankOrigemF"><p class="graficoAviso">Carregando...</p></div></div>'+
+'<div class="cartaoPacoteF"><h2>🕐 Horário que o cliente mais responde</h2><p class="subF">Mensagens do cliente por hora do dia (São Paulo), últimos 90 dias.</p><div id="horarioF"><p class="graficoAviso">Carregando...</p></div></div>'+
+'<div class="cartaoPacoteF"><h2>🆎 Teste A/B de modelo</h2><p class="subF">Qual modelo responde mais, pelas campanhas já enviadas. Comparação só leitura: nada é enviado daqui.</p><div id="abModeloF"><p class="graficoAviso">Carregando...</p></div></div>'+
+'<div class="cartaoPacoteF"><h2>📁 Kanban de pastas</h2><p class="subF">Arrasta a pasta pra outra coluna ou troca no seletor. Reprovada pede motivo na ficha da conversa.</p><div id="kanbanPastasF"><p class="graficoAviso">Carregando pastas...</p></div></div>';
+document.body.appendChild(secao);
+function barrasRankF(itens,rotulo,valor,extra){
+  if(!itens.length)return '<p class="graficoAviso">Sem dados registrados ainda.</p>';
+  var max=Math.max.apply(null,itens.map(valor).concat([1]));
+  return itens.map(function(it){
+    var v=valor(it);
+    return '<div class="linhaRankF"><span><b>'+escF(rotulo(it))+'</b></span>'+
+    '<span class="trilhoF"><span class="barraF" style="display:block;width:'+Math.max(2,Math.round(100*v/max))+'%"></span></span>'+
+    '<span>'+escF(extra(it))+'</span></div>';
+  }).join('');
+}
+async function carregarEstatisticasF(){
+  try{
+    var d=await apiF('/api/pacote/estatisticas?dias=90');
+    var htmlOrigem=barrasRankF(d.origens||[],
+      function(o){return o.origem},function(o){return o.leads},
+      function(o){return o.leads+' lead(s), '+o.responderam+' respondeu(ram)'});
+    if((d.anuncios||[]).length)
+      htmlOrigem+='<h3 style="color:#4a0d10">Anúncios</h3>'+barrasRankF(d.anuncios,
+        function(a){return a.anuncio},function(a){return a.leads},
+        function(a){return a.leads+' lead(s)'});
+    document.getElementById('rankOrigemF').innerHTML=htmlOrigem;
+    var porHora=(d.horarioCliente&&d.horarioCliente.porHora)||[];
+    var totalH=(d.horarioCliente&&d.horarioCliente.total)||0;
+    if(!totalH){
+      document.getElementById('horarioF').innerHTML='<p class="graficoAviso">Sem mensagens de cliente no período.</p>';
+    }else{
+      var maxH=Math.max.apply(null,porHora.map(function(h){return h.mensagens}).concat([1]));
+      var melhor=porHora.slice().sort(function(a,b){return b.mensagens-a.mensagens})[0];
+      document.getElementById('horarioF').innerHTML=
+        '<p class="graficoAviso">Pico às <b>'+melhor.hora+'h</b> ('+melhor.mensagens+' mensagens de '+totalH+').</p>'+
+        '<div class="horasF">'+porHora.map(function(h){
+          return '<div class="colHoraF" title="'+h.hora+'h: '+h.mensagens+'"><div class="barraHoraF" style="height:'+Math.max(2,Math.round(100*h.mensagens/maxH))+'%"></div><small>'+h.hora+'</small></div>';
+        }).join('')+'</div>';
+    }
+    var modelos=d.modelos||[];
+    document.getElementById('abModeloF').innerHTML=modelos.length
+      ? barrasRankF(modelos,function(m){return m.modelo},
+          function(m){return m.taxa||0},
+          function(m){return (m.taxa==null?'—':String(m.taxa).replace('.',',')+'%')+' ('+m.respondidos+'/'+m.enviados+')'})
+        +'<p class="graficoAviso">Taxa = responderam ÷ enviados, por modelo. Amostra pequena engana: olha o total entre parênteses.</p>'
+      : '<p class="graficoAviso">Sem campanha enviada registrada no período.</p>';
+  }catch(e){
+    ['rankOrigemF','horarioF','abModeloF'].forEach(function(id){
+      document.getElementById(id).innerHTML='<p class="graficoAviso">⚠️ '+escF(e.message)+'</p>';
+    });
+  }
+}
+var STATUS_F=[['iniciada','📥 Iniciada','#546e7a'],['em_analise','🔎 Em análise','#b45309'],
+  ['aprovada','✅ Aprovada','#15803d'],['reprovada','🚫 Reprovada','#b91c1c']];
+var pastasF=[];
+async function carregarKanbanPastasF(){
+  var caixa=document.getElementById('kanbanPastasF');
+  try{
+    var d=await apiF('/api/pastas');
+    pastasF=d.pastas||[];
+    if(!pastasF.length){
+      caixa.innerHTML='<p class="graficoAviso">Nenhuma pasta ainda. Abre uma conversa e usa Pasta / Crédito Fácil na ficha.</p>';
+      return;
+    }
+    caixa.innerHTML=STATUS_F.map(function(st){
+      var lista=pastasF.filter(function(p){return p.status===st[0]});
+      return '<div class="colPastaF" data-status="'+st[0]+'">'+
+      '<div class="cabPastaF"><span class="bolinha" style="background:'+st[2]+'"></span>'+st[1]+
+      '<span class="qtd">'+lista.length+'</span></div><div class="cartoesPastaF">'+
+      (lista.length?lista.map(function(p){
+        var docs=p.documentos||[];
+        var recebidos=docs.filter(function(x){return x.recebido}).length;
+        return '<article class="cartaoPastaF" draggable="true" data-tel="'+escF(p.telefone)+'">'+
+        '<div class="nome">'+escF(p.nome||p.telefone)+'</div>'+
+        '<div class="numero">'+escF(p.telefone)+'</div>'+
+        '<div class="ultima">Documentos '+recebidos+'/'+docs.length+
+        (p.valorImovel!=null?' · Imóvel R$ '+Number(p.valorImovel).toLocaleString('pt-BR'):'')+'</div>'+
+        '<select data-mover-pasta="'+escF(p.telefone)+'">'+STATUS_F.map(function(s){
+          return '<option value="'+s[0]+'"'+(p.status===s[0]?' selected':'')+'>'+s[1]+'</option>';
+        }).join('')+'</select></article>';
+      }).join(''):'<div class="vazio">Nenhuma pasta aqui</div>')+
+      '</div></div>';
+    }).join('');
+    caixa.querySelectorAll('.cartaoPastaF').forEach(function(cartao){
+      cartao.addEventListener('dragstart',function(e){
+        e.dataTransfer.setData('text/plain',cartao.dataset.tel);
+        cartao.classList.add('arrastando');
+      });
+      cartao.addEventListener('dragend',function(){cartao.classList.remove('arrastando')});
+    });
+    caixa.querySelectorAll('.colPastaF').forEach(function(col){
+      col.addEventListener('dragover',function(e){e.preventDefault();col.classList.add('sobreF')});
+      col.addEventListener('dragleave',function(){col.classList.remove('sobreF')});
+      col.addEventListener('drop',function(e){
+        e.preventDefault();col.classList.remove('sobreF');
+        var tel=e.dataTransfer.getData('text/plain');
+        if(tel)moverPastaF(tel,col.dataset.status);
+      });
+    });
+  }catch(e){caixa.innerHTML='<p class="graficoAviso">⚠️ '+escF(e.message)+'</p>'}
+}
+async function moverPastaF(tel,novoStatus){
+  var pasta=pastasF.find(function(p){return p.telefone===tel});
+  if(!pasta||pasta.status===novoStatus)return;
+  if(novoStatus==='reprovada'&&!pasta.motivo){
+    alert('Pasta reprovada precisa do motivo. Abre a conversa do cliente e reprova pela ficha, escolhendo o motivo.');
+    carregarKanbanPastasF();
+    return;
+  }
+  try{
+    await apiF('/api/pastas',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({telefone:pasta.telefone,baseAtualizadoEm:pasta.atualizadoEm||null,
+        nome:pasta.nome,cpf:pasta.cpf,renda:pasta.renda,
+        valorImovel:pasta.valorImovel,status:novoStatus,motivo:pasta.motivo||'',
+        documentos:pasta.documentos,anotacoes:pasta.anotacoes})});
+    carregarKanbanPastasF();
+  }catch(e){alert('Não consegui mover a pasta: '+e.message);carregarKanbanPastasF()}
+}
+document.getElementById('kanbanPastasF').addEventListener('change',function(e){
+  var sel=e.target.closest('[data-mover-pasta]');
+  if(sel)moverPastaF(sel.getAttribute('data-mover-pasta'),sel.value);
+});
+window.carregarPacoteFunil=function(){carregarEstatisticasF();carregarKanbanPastasF()};
+carregarEstatisticasF();
+carregarKanbanPastasF();
+setInterval(function(){if(!document.hidden)carregarKanbanPastasF()},30000);
+})();
+</script>`;
+
 // Erro de corpo grande/JSON quebrado responde limpo, sem derrubar o
 // servidor nem vazar detalhe interno. Webhook acima de ~2MB: 413 e log
 // (a Meta reenvia; nada e processado pela metade).
